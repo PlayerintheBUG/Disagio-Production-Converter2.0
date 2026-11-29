@@ -34,6 +34,8 @@
    - [7.3 I reader: C standalone e Rust integrato](#73-i-reader-c-standalone-e-rust-integrato)
    - [7.4 La sessione (session.rs)](#74-la-sessione-sessionrs)
    - [7.5 Resize, inode e riavvio a parti](#75-resize-inode-e-riavvio-a-parti)
+   - [7.6 Pacing del framerate e parti inutili](#76-pacing-del-framerate-e-parti-inutili-fix-del-video-accelerato)
+   - [7.7 Video2X — motore alternativo opzionale](#77-video2x--motore-alternativo-opzionale-coresrcupscalerrs)
 8. [Impostazioni utente e percorsi sul disco](#8-impostazioni-utente-e-percorsi-sul-disco)
 9. [Test](#9-test)
 10. [Limiti noti e punti di attenzione](#10-limiti-noti-e-punti-di-attenzione)
@@ -469,6 +471,32 @@ Meccanismo elegante che trasforma un potenziale crash in una feature:
 4. `run_session` gestisce l'evento: finalizza pulitamente il file corrente (chiude lo stdin → ffmpeg scrive il trailer), riapre un reader sulla nuova shm, e riparte su un **file nuovo**: `out.mkv` → `out-parte2.mkv` (a risoluzione diversa).
 
 Risultato: un resize a metà registrazione **non distrugge il lavoro fatto** — produce una serie di file, ognuno coerente alla geometria della sua finestra. La GUI avverte comunque che la cattura segue la **dimensione della finestra**, non del video: per la risoluzione piena serve fullscreen (warning sotto 720p).
+
+### 7.6 Pacing del framerate e parti inutili (fix del "video accelerato")
+
+La prima versione pompare i frame a ffmpeg *appena arrivavano*: ma il bridge consegna un frame **ogni volta che Veyra ne presenta uno nuovo**, a un ritmo non costante (anche migliaia al secondo su scene in movimento, zero su scene ferme). Con `-framerate` fisso su `rawvideo` ogni pausa senza frame diventa un "buco" temporale → **il video risultava accorciato/accelerato** e i frame persi per overflow dell'anello (`resync` a `latest` in `bridge.rs`) spostavano in avanti la cattura.
+
+La versione attuale (in `session.rs`, loop di cattura) fa **pacing**:
+
+1. **Ancoraggio**: si attende il *primo* frame del bridge (`next_frame_timeout`, senza scrivere nulla) e si fissa l'istante `t₀`.
+2. **Un tick per frame target**: ogni `1/fps` secondi si scrive a ffmpeg l'*ultimo* frame catturato nel frattempo (drain fino al target con `next_frame_timeout`, che attende fino alla deadline senza sforare).
+3. **Duplicazione**: se in un tick non ne arriva nessuno si duplica il frame precedente — costo zero, durata reale preservata, niente buchi.
+
+`bridge.rs` espone ora `next_frame_timeout(out, cancel, max_wait)` che restituisce `Ok(None)` alla scadenza: `next_frame()` resta come wrapper ad attesa illimitata. Il risultato ha durata reale e framerate costante; l'unico compromesso è che una cattura più lenta del tempo reale (encoder sotto carico) produce un file che "raggiunge" il presente senza saltare frame.
+
+A fine sessione entra in gioco la **pulizia delle parti inutili** (`MIN_VALID_FRAMES = 5`): le parti con meno di 5 frame — l'artefatto classico di un resize avvenuto subito dopo l'avvio, che lascia un file di pochi frame — vengono eliminate; se l'output principale è junk e esiste una parte valida, quest'ultima viene promossa al nome principale. Niente più file "persi" da decifrare.
+
+### 7.7 Video2X — motore alternativo opzionale (`core/src/upscaler.rs`)
+
+Veyra richiede Proton, il layer Vulkan e una GPU NVIDIA: un ecosistema fragile. Il **secondo motore** di upscaling usa [Video2X](https://github.com/K4yt3x/video2x), upscaler AI nativo per Linux (Real-ESRGAN / Real-CUGAN / libplacebo), senza Proton né Veyra.
+
+- `Video2xParams`: binario (PATH o percorso impostato), input, output, processore, scala (2–4×), argomenti extra; `build_video2x_args` produce `-i/-o/-p/-s` (verificato da unit test).
+- `start_video2x` lancia il binario tramite il runner generico con `ProgressParser::Percent`, che interpreta l'output di video2x (`50%|█████| 25/50`) e lo traduce in `Event::Progress{percent}` per la barra di progresso della GUI (`parse_percent_from_line`, pure function testata).
+- `video2x_available` controlla il PATH (o il percorso assoluto impostato); se manca, `not_found_message` spiega che è **opzionale** e come installarlo.
+
+Il motore si sceglie con i radio **"Veyra (Proton/RTX)" | "Video2X (nativo)"** in cima al pannello di upscaling (persistito in `AppSettings.upscaler_engine`, default `veyra`) e anche nella sezione **"Upscaling (opzionale)"** delle impostazioni, che contiene pure il percorso del binario (`video2x_path`). Il pannello Video2X condivide la scelta del video (`input_for_veyra`) ma ha stato, log e progresso propri.
+
+**Regola di architettura**: Veyra, Video2X e Whisper sono tutti componenti *opzionali*. Le uniche dipendenze fondamentali del programma restano FFmpeg/FFprobe; ogni motore extra, se assente, degrada a un messaggio chiaro senza bloccare il resto dell'app.
 
 ---
 

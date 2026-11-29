@@ -243,6 +243,24 @@ impl BridgeReader {
     /// I byte in `out` sono già pronti per ffmpeg: passthrough per i formati
     /// 8/10-bit, P010 per scRGB fp16. Restituisce il numero di sequenza.
     pub fn next_frame(&mut self, out: &mut Vec<u8>, cancel: &std::sync::atomic::AtomicBool) -> Result<u64, String> {
+        // Attesa illimitata: ritenta fino a quando non arriva un frame.
+        loop {
+            if let Some(seq) = self.next_frame_timeout(out, cancel, Duration::from_secs(3600))? {
+                return Ok(seq);
+            }
+        }
+    }
+
+    /// Come [`Self::next_frame`] ma con un limite di attesa: restituisce
+    /// `Ok(None)` se il tempo scade senza che sia arrivato un frame nuovo
+    /// (né in coda né come "latest" dopo un overflow dell'anello).
+    pub fn next_frame_timeout(
+        &mut self,
+        out: &mut Vec<u8>,
+        cancel: &std::sync::atomic::AtomicBool,
+        max_wait: Duration,
+    ) -> Result<Option<u64>, String> {
+        let deadline = std::time::Instant::now() + max_wait;
         let mut seq = self.next_seq + 1;
         let mut last_poll = std::time::Instant::now();
         loop {
@@ -257,6 +275,9 @@ impl BridgeReader {
                 self.next_seq = latest - 1;
                 seq = latest;
                 break;
+            }
+            if std::time::Instant::now() >= deadline {
+                return Ok(None);
             }
             if last_poll.elapsed() >= Duration::from_millis(500) {
                 last_poll = std::time::Instant::now();
@@ -276,7 +297,7 @@ impl BridgeReader {
                 convert_scrgb_to_p010(src, self.info.width, self.info.height, out).map_err(|e| e.to_string())?
             }
         }
-        Ok(seq)
+        Ok(Some(seq))
     }
 }
 

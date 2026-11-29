@@ -107,6 +107,9 @@ pub enum ProgressParser {
     None,
     Ffmpeg,
     WhisperJson,
+    /// Progresso espresso come percentuale nella riga di output (es. "42%",
+    /// "Progress: 12.34%"). Usato da tool esterni come video2x.
+    Percent,
 }
 
 pub struct Runner;
@@ -179,6 +182,9 @@ impl Runner {
                 }
                 ProgressParser::WhisperJson => {
                     parse_whisper_stdout(stdout_stream, total_duration_s, tx_stdout);
+                }
+                ProgressParser::Percent => {
+                    parse_percent_stdout(stdout_stream, tx_stdout);
                 }
                 ProgressParser::None => {
                     let reader = BufReader::new(stdout_stream);
@@ -409,9 +415,59 @@ fn parse_stderr_lines(stream: impl Read, tx: Sender<Event>) {
     }
 }
 
+/// Parser generico per tool che stampano il progresso come percentuale nella
+/// riga di output (video2x usa barre tqdm del tipo "50%|█████| 25/50").
+fn parse_percent_stdout(stream: impl Read, tx: Sender<Event>) {
+    let reader = BufReader::new(stream);
+    for line in reader.lines().map_while(Result::ok) {
+        if let Some(percent) = parse_percent_from_line(&line) {
+            let _ = tx.send(Event::Progress {
+                time_s: 0.0,
+                percent: Some(percent),
+                speed: None,
+                fps: None,
+            });
+        } else if !line.trim().is_empty() {
+            let _ = tx.send(Event::Log { line, is_stderr: false });
+        }
+    }
+}
+
+/// Estrae l'ultima percentuale "NN%" (o "NN.N%") da una riga di output.
+/// Restituisce `None` se la riga non contiene una percentuale.
+fn parse_percent_from_line(line: &str) -> Option<f64> {
+    let idx = line.rfind('%')?;
+    // Scorri all'indietro su cifre, punto e eventuali separatori.
+    let bytes = line.as_bytes();
+    let mut end = idx;
+    while end > 0 && (bytes[end - 1] == b' ' || bytes[end - 1] == b':') {
+        end -= 1;
+    }
+    let mut start = end;
+    while start > 0 && (bytes[start - 1].is_ascii_digit() || bytes[start - 1] == b'.') {
+        start -= 1;
+    }
+    if start == end {
+        return None;
+    }
+    let num: &str = line[start..end].trim();
+    num.parse::<f64>().ok().map(|v| v.clamp(0.0, 100.0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_parse_percent_from_line() {
+        assert_eq!(parse_percent_from_line("50%|█████| 25/50"), Some(50.0));
+        assert_eq!(parse_percent_from_line("Progress: 12.34% done"), Some(12.34));
+        assert_eq!(parse_percent_from_line("100%"), Some(100.0));
+        assert_eq!(parse_percent_from_line("  7 %"), Some(7.0));
+        assert_eq!(parse_percent_from_line("nessuna percentuale qui"), None);
+        assert_eq!(parse_percent_from_line(""), None);
+        assert_eq!(parse_percent_from_line("% senza numero"), None);
+    }
 
     #[test]
     fn test_runner_short_job_success() {

@@ -288,6 +288,9 @@ fn run_session(
     let mut frames: u64 = 0;
     let mut failure: Option<String> = None;
     let mut exit_code: i32 = 0;
+    // (percorso, frame codificati) di ogni parte: serve per scartare a fine
+    // sessione le "parti inutili" (poche decine di frame) lasciate da un resize.
+    let mut part_records: Vec<(PathBuf, u64)> = Vec::new();
 
     'parts: loop {
         let info = reader.info();
@@ -384,10 +387,26 @@ fn run_session(
         }
 
         // ---- loop di cattura della parte corrente -----------------------------
+        // Il bridge consegna un frame ogni volta che Veyra ne presenta uno nuovo,
+        // a un ritmo NON costante (anche 2000+ fps quando tutto si muove, 0 fps
+        // quando la scena è ferma). Scrivere i frame "appena arrivano" a ffmpeg
+        // con -framerate fisso accorcia il video (i tick senza frame si perdono).
+        // Qui facciamo pacing: un tick per frame target (1/fps), in cui si
+        // scrive l'ultimo frame catturato; se in un tick non ne arriva nessuno
+        // si duplica il precedente. Il risultato ha durata reale e framerate
+        // costante, senza buchi né accelerazioni.
         let mut stdin = enc.stdin.take().expect("stdin ffmpeg");
         let mut frame_buf = Vec::with_capacity(info.width as usize * info.height as usize * 8);
         let mut last_report = std::time::Instant::now();
         let mut restart = false;
+        let mut part_frames: u64 = 0;
+
+        let fps_f = params.fps.max(1) as f64;
+        let tick = Duration::from_secs_f64(1.0 / fps_f);
+        // Istante di ancoraggio: parte dal primo frame del bridge.
+        let mut tick_anchor: Option<std::time::Instant> = None;
+        // Ultimo frame catturato (già convertito nel formato per ffmpeg).
+        let mut latest_frame: Vec<u8> = Vec::with_capacity(frame_buf.capacity());
 
         loop {
             if cancel_all.load(Ordering::SeqCst) {
@@ -397,32 +416,80 @@ fn run_session(
                 log("codifica interrotta dall'utente".into());
                 break;
             }
-            frame_buf.clear();
-            match reader.next_frame(&mut frame_buf, &stop_encoding) {
-                Ok(_seq) => {
-                    if stdin.write_all(&frame_buf).is_err() {
-                        failure = Some("ffmpeg ha chiuso lo stdin (encoder morto?)".into());
-                        break;
+
+            // Target del prossimo tick: se non ancora ancorati, attendi il
+            // primo frame senza scrivere nulla (non duplicare frame vuoti).
+            let target = match tick_anchor {
+                None => {
+                    frame_buf.clear();
+                    match reader.next_frame_timeout(&mut frame_buf, &stop_encoding, Duration::from_millis(200)) {
+                        Ok(Some(_)) => {
+                            latest_frame.clear();
+                            std::mem::swap(&mut latest_frame, &mut frame_buf);
+                            tick_anchor = Some(std::time::Instant::now());
+                            log(format!("primo frame ricevuto: pacing a {} fps", fps_f));
+                        }
+                        Ok(None) => {}
+                        Err(e) => {
+                            if e != "annullato" {
+                                failure = Some(format!("lettura bridge: {}", e));
+                            }
+                            break;
+                        }
                     }
-                    frames += 1;
-                    if last_report.elapsed() >= Duration::from_millis(500) {
-                        let _ = tx.send(VeyraEvent::Progress { frames, dropped: reader.dropped() });
-                        last_report = std::time::Instant::now();
-                    }
+                    continue;
                 }
-                Err(e) => {
-                    if e == SHM_RECREATED && !cancel_all.load(Ordering::SeqCst) && !stop_encoding.load(Ordering::SeqCst) {
-                        // Veyra ha ridimensionato la finestra: il layer ha ricreato
-                        // la shm. Chiudiamo la parte corrente e ripartiamo.
-                        log("la finestra di Veyra è cambiata: riavvio la cattura con la nuova geometria".into());
-                        restart = true;
-                        break;
-                    }
-                    if e != "annullato" {
-                        failure = Some(format!("lettura bridge: {}", e));
-                    }
+                Some(anchor) => anchor + tick * ((part_frames + 1) as u32),
+            };
+
+            // Drena tutti i frame disponibili fino al target del tick,
+            // conservando il più recente.
+            let mut read_err: Option<String> = None;
+            loop {
+                let now = std::time::Instant::now();
+                if now >= target {
                     break;
                 }
+                frame_buf.clear();
+                match reader.next_frame_timeout(&mut frame_buf, &stop_encoding, target - now) {
+                    Ok(Some(_)) => {
+                        std::mem::swap(&mut latest_frame, &mut frame_buf);
+                        frame_buf.clear();
+                    }
+                    Ok(None) => break,
+                    Err(e) => {
+                        read_err = Some(e);
+                        break;
+                    }
+                }
+            }
+            if let Some(e) = read_err {
+                if e == SHM_RECREATED && !cancel_all.load(Ordering::SeqCst) && !stop_encoding.load(Ordering::SeqCst) {
+                    // Veyra ha ridimensionato la finestra: il layer ha ricreato
+                    // la shm. Chiudiamo la parte corrente e ripartiamo.
+                    log("la finestra di Veyra è cambiata: riavvio la cattura con la nuova geometria".into());
+                    restart = true;
+                    break;
+                }
+                if e != "annullato" {
+                    failure = Some(format!("lettura bridge: {}", e));
+                }
+                break;
+            }
+
+            // Scrivi il frame più recente del tick (duplicato se fermo).
+            if latest_frame.is_empty() {
+                continue;
+            }
+            if stdin.write_all(&latest_frame).is_err() {
+                failure = Some("ffmpeg ha chiuso lo stdin (encoder morto?)".into());
+                break;
+            }
+            part_frames += 1;
+            frames += 1;
+            if last_report.elapsed() >= Duration::from_millis(500) {
+                let _ = tx.send(VeyraEvent::Progress { frames, dropped: reader.dropped() });
+                last_report = std::time::Instant::now();
             }
         }
         drop(stdin);
@@ -435,6 +502,8 @@ fn run_session(
             }
         };
         let _ = tx.send(VeyraEvent::Progress { frames, dropped: reader.dropped() });
+        part_records.push((out_path.clone(), part_frames));
+        log(format!("parte {} completata: {} frame codificati", part + 1, part_frames));
         if restart {
             reader = match BridgeReader::open(&shm_name, Duration::from_secs(300), &cancel_all) {
                 Ok(r) => r,
@@ -449,6 +518,36 @@ fn run_session(
             continue 'parts;
         }
         break;
+    }
+
+    // ---- pulizia delle parti inutili ----------------------------------------
+    // Una parte con pochissimi frame è un artefatto di cattura (tipicamente un
+    // resize di finestra avvenuto subito dopo l'avvio): va eliminata, altrimenti
+    // resta sul disco un video di pochi frame che sembra "perso". Se l'output
+    // principale è junk e c'è una parte valida, promuovila al nome principale.
+    const MIN_VALID_FRAMES: u64 = 5;
+    let main_frames = part_records.first().map(|(_, f)| *f).unwrap_or(0);
+    let mut valid_parts: Vec<(PathBuf, u64)> = Vec::new();
+    for (path, f) in &part_records {
+        if *f < MIN_VALID_FRAMES {
+            let _ = std::fs::remove_file(path);
+            log(format!("eliminata parte inutile {} ({} frame)", path.display(), f));
+        } else {
+            valid_parts.push((path.clone(), *f));
+        }
+    }
+    if main_frames < MIN_VALID_FRAMES {
+        if let Some((first_path, f)) = valid_parts.first() {
+            log(format!(
+                "l'output principale ha {} frame: promuovo la parte valida {} ({} frame)",
+                main_frames,
+                first_path.display(),
+                f
+            ));
+            let _ = std::fs::rename(first_path, &params.output);
+        } else {
+            log("nessun frame utile catturato: nessun file di output".into());
+        }
     }
 
     if let Some(reason) = failure {

@@ -74,6 +74,46 @@ pub fn render(ctx: &egui::Context, app: &mut FfGuiApp) {
                             });
                     });
 
+                    // ---- Upscaling (opzionale) ----
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.heading(app.t("settings.upscaling"));
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(app.t("settings.upscaling_optional_hint")).small().weak(),
+                    );
+                    ui.add_space(4.0);
+
+                    ui.horizontal(|ui| {
+                        ui.label(app.t("settings.upscaler_engine"));
+                        let is_v2x = app.settings.upscaler_engine == "video2x";
+                        if ui.radio(!is_v2x, "Veyra (Proton/RTX)").clicked() {
+                            app.settings.upscaler_engine = "veyra".into();
+                            settings_modified = true;
+                        }
+                        if ui.radio(is_v2x, "Video2X (nativo)").clicked() {
+                            app.settings.upscaler_engine = "video2x".into();
+                            settings_modified = true;
+                        }
+                    });
+
+                    ui.horizontal(|ui| {
+                        ui.label(app.t("settings.video2x_binary"));
+                        let label = app
+                            .settings
+                            .video2x_path
+                            .as_ref()
+                            .map(|p| p.display().to_string())
+                            .unwrap_or_else(|| "video2x (nel PATH)".into());
+                        ui.label(RichText::new(label).small());
+                        if ui.button("Sfoglia…").clicked() {
+                            if let Some(file) = rfd::FileDialog::new().pick_file() {
+                                app.settings.video2x_path = Some(file);
+                                settings_modified = true;
+                            }
+                        }
+                    });
+
                     ui.add_space(8.0);
                     ui.separator();
                     ui.heading(app.t("settings.general"));

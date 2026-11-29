@@ -59,6 +59,17 @@ pub struct AppSettings {
     /// Lingua della GUI ("it" | "en")
     #[serde(default = "default_ui_language")]
     pub ui_language: String,
+    /// Motore di upscaling preferito: "veyra" (Proton/RTX) o "video2x" (nativo).
+    /// Entrambi sono opzionali: il programma funziona anche con solo FFmpeg.
+    #[serde(default = "default_upscaler_engine")]
+    pub upscaler_engine: String,
+    /// Percorso del binario video2x; se None si assume che sia nel PATH.
+    #[serde(default)]
+    pub video2x_path: Option<PathBuf>,
+}
+
+fn default_upscaler_engine() -> String {
+    "veyra".to_string()
 }
 
 fn default_theme() -> String {
@@ -127,6 +138,8 @@ impl Default for AppSettings {
             vbridge_layer_dir: None,
             theme: default_theme(),
             ui_language: default_ui_language(),
+            upscaler_engine: default_upscaler_engine(),
+            video2x_path: None,
         }
     }
 }

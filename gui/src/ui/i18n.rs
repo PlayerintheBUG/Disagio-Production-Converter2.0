@@ -53,6 +53,13 @@ pub fn t(lang: Lang, key: &str) -> &'static str {
         "settings.title" => ("⚙ Impostazioni Programma", "⚙ Program Settings"),
         "settings.general" => ("Generali & Percorsi", "General & Paths"),
         "settings.appearance" => ("Aspetto & Lingua", "Appearance & Language"),
+        "settings.upscaling" => ("Upscaling (opzionale)", "Upscaling (optional)"),
+        "settings.upscaling_optional_hint" => (
+            "Questi motori sono opzionali: il programma funziona completamente anche con solo FFmpeg. Scegli quale usare per il pannello di upscaling.",
+            "These engines are optional: the program works fully with FFmpeg alone. Choose which one the upscaling panel should use.",
+        ),
+        "settings.upscaler_engine" => ("Motore di upscaling:", "Upscaling engine:"),
+        "settings.video2x_binary" => ("Binario video2x:", "video2x binary:"),
         "settings.theme" => ("Tema:", "Theme:"),
         "settings.language" => ("Lingua:", "Language:"),
         "settings.output_dir" => ("Cartella di output predefinita:", "Default output folder:"),
