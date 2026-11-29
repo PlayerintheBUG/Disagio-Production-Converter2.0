@@ -210,7 +210,6 @@ pub struct FfGuiApp {
     pub show_log_panel: bool,
 
     // Upscaling via Veyra/Proton
-    pub show_upscale_window: bool,
     pub veyra: crate::ui::upscale_panel::VeyraPanelState,
 
     // Batch v2 (Section 12)
@@ -337,7 +336,6 @@ impl FfGuiApp {
             rx_gpu_detection: Some(rx_gpu),
             show_settings_window: false,
             show_log_panel: true,
-            show_upscale_window: false,
             veyra: crate::ui::upscale_panel::VeyraPanelState::new(),
             batch_settings,
             batch_plan_v2: None,

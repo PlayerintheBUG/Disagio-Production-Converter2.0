@@ -40,186 +40,182 @@ impl VeyraPanelState {
     }
 }
 
-pub fn render(ctx: &egui::Context, app: &mut crate::app::FfGuiApp) {
-    poll(ctx, app);
-    let mut window_open = app.show_upscale_window;
+pub fn render(ui: &mut egui::Ui, app: &mut crate::app::FfGuiApp) {
+    poll(ui, app);
 
-    egui::Window::new(RichText::new("🪄 Upscaling — Veyra via Proton").strong())
-        .open(&mut window_open)
-        .default_width(520.0)
-        .default_height(420.0)
-        .show(ctx, |ui| {
-            ui.label(
-                RichText::new(
-                    "Usa le tecnologie NVIDIA di Veyra (Super Resolution/NR, RTX Video HDR, Frame Generation) \
-                     tramite Proton: il flusso migliorato viene intercettato e codificato con NVENC.",
-                )
-                .small()
-                .color(Color32::GRAY),
-            );
-            ui.add_space(6.0);
+    ui.label(
+        RichText::new(
+            "Usa le tecnologie NVIDIA di Veyra (Super Resolution/NR, RTX Video HDR, Frame Generation) \
+             tramite Proton: il flusso migliorato viene intercettato alla swapchain e codificato con NVENC.",
+        )
+        .small()
+        .color(Color32::GRAY),
+    );
+    ui.add_space(6.0);
 
-            // ---- percorsi ------------------------------------------------------
-            egui::Grid::new("veyra_paths").num_columns(3).spacing([6.0, 4.0]).show(ui, |ui| {
-                ui.label("Cartella Veyra:");
-                let path_label = app
-                    .settings
-                    .veyra_dir
-                    .as_ref()
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_else(|| "non impostata".into());
-                ui.label(RichText::new(path_label).small());
-                if ui.button("Sfoglia…").clicked() {
-                    if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                        app.settings.veyra_dir = Some(dir.clone());
-                        ffgui_core::storage::Storage::save_settings(&app.settings).ok();
-                    }
-                }
-
-                ui.label("Layer VBridge:");
-                let layer_label = app
-                    .settings
-                    .vbridge_layer_dir
-                    .as_ref()
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_else(|| default_layer_dir().display().to_string());
-                ui.label(RichText::new(layer_label).small());
-                if ui.button("Sfoglia…").clicked() {
-                    if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                        app.settings.vbridge_layer_dir = Some(dir.clone());
-                        ffgui_core::storage::Storage::save_settings(&app.settings).ok();
-                    }
-                }
-
-                ui.label("Proton (opz.):");
-                let proton_label = app
-                    .settings
-                    .proton_dir
-                    .as_ref()
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_else(|| "rilevamento automatico".into());
-                ui.label(RichText::new(proton_label).small());
-                if ui.button("Sfoglia…").clicked() {
-                    if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                        app.settings.proton_dir = Some(dir.clone());
-                        ffgui_core::storage::Storage::save_settings(&app.settings).ok();
-                    }
-                }
-            });
-
-            ui.add_space(8.0);
-            ui.separator();
-
-            // ---- file da migliorare ---------------------------------------------
-            ui.horizontal(|ui| {
-                if ui.button("📂 Video da migliorare…").clicked() {
-                    if let Some(file) = rfd::FileDialog::new().pick_file() {
-                        app.veyra.input_for_veyra = Some(file);
-                    }
-                }
-                if let Some(ref f) = &app.veyra.input_for_veyra {
-                    ui.label(RichText::new(f.display().to_string()).small());
-                } else {
-                    ui.label(RichText::new("(nessuno: apri il video manualmente in Veyra)").small().color(Color32::GRAY));
-                }
-            });
-
-            ui.add_space(6.0);
-
-            // ---- parametri codifica ---------------------------------------------
-            egui::Grid::new("veyra_enc").num_columns(2).spacing([6.0, 4.0]).show(ui, |ui| {
-                ui.label("FPS codifica:");
-                ui.add(egui::DragValue::new(&mut app.veyra.fps).range(24..=240).speed(1));
-
-                ui.label("Qualità (CQ, minore = migliore):");
-                ui.add(egui::DragValue::new(&mut app.veyra.cq).range(14..=32).speed(0.5));
-
-                ui.label("Contenitore:");
-                egui::ComboBox::from_id_salt("veyra_container")
-                    .selected_text(format!(".{}", app.veyra.container))
-                    .width(70.0)
-                    .show_ui(ui, |ui| {
-                        let mut sel = app.veyra.container.clone();
-                        ui.selectable_value(&mut sel, "mkv".to_string(), ".mkv");
-                        ui.selectable_value(&mut sel, "mp4".to_string(), ".mp4");
-                        app.veyra.container = sel;
-                    });
-                ui.end_row();
-            });
-
-            if ui.button("📁 File di uscita…").clicked() {
-                let ext = app.veyra.container.clone();
-                if let Some(file) = rfd::FileDialog::new()
-                    .set_file_name(format!("upscaled.{}", ext))
-                    .save_file()
-                {
-                    app.veyra.output_path = Some(file);
-                }
+    // ---- percorsi ----------------------------------------------------------
+    ui.heading("📂 Percorsi");
+    ui.add_space(4.0);
+    egui::Grid::new("veyra_paths").num_columns(3).spacing([6.0, 4.0]).show(ui, |ui| {
+        ui.label("Cartella Veyra (portable, con Veyra.exe):");
+        let veyra_label = app
+            .settings
+            .veyra_dir
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "non impostata".into());
+        ui.label(RichText::new(veyra_label).small());
+        if ui.button("Sfoglia…").clicked() {
+            if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                app.settings.veyra_dir = Some(dir);
+                ffgui_core::storage::Storage::save_settings(&app.settings).ok();
             }
-            if let Some(ref out) = &app.veyra.output_path {
-                ui.label(RichText::new(format!("Uscita: {}", out.display())).small());
+        }
+
+        ui.label("Cartella del layer VBridge (con libvbridge.so):");
+        let layer_label = app
+            .settings
+            .vbridge_layer_dir
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| default_layer_dir().display().to_string());
+        ui.label(RichText::new(layer_label).small());
+        if ui.button("Sfoglia…").clicked() {
+            if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                app.settings.vbridge_layer_dir = Some(dir);
+                ffgui_core::storage::Storage::save_settings(&app.settings).ok();
             }
+        }
 
-            ui.add_space(8.0);
-            ui.separator();
-
-            // ---- stato e controlli ------------------------------------------------
-            if let Some(ref info) = &app.veyra.bridge_info {
-                ui.label(format!(
-                    "🟢 Bridge attivo: {}×{} {:?} (slot {}, frame {} persi {})",
-                    info.width, info.height, info.format, info.slots, app.veyra.frames, app.veyra.dropped
-                ));
-            } else if app.veyra.session_alive {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label("In attesa del primo frame (apri un video in Veyra)…");
-                });
-            } else {
-                ui.label(RichText::new("⚪ Sessione non avviata").color(Color32::GRAY));
+        ui.label("Proton (opzionale):");
+        let proton_label = app
+            .settings
+            .proton_dir
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "rilevamento automatico".into());
+        ui.label(RichText::new(proton_label).small());
+        if ui.button("Sfoglia…").clicked() {
+            if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                app.settings.proton_dir = Some(dir);
+                ffgui_core::storage::Storage::save_settings(&app.settings).ok();
             }
+        }
+    });
 
-            ui.horizontal(|ui| {
-                if !app.veyra.session_alive {
-                    if ui.button("▶ Avvia Veyra + cattura").clicked() {
-                        start_session(app);
-                    }
-                } else {
-                    if app.veyra.encoding && ui.button("⏹ Ferma codifica (finalizza il file)").clicked() {
-                        if let Some(ref s) = &app.veyra.session {
-                            s.stop_encoding();
-                        }
-                    }
-                    if ui.button("✖ Chiudi Veyra").clicked() {
-                        app.veyra.stop_session();
-                    }
-                }
+    ui.add_space(8.0);
+    ui.separator();
+
+    // ---- sorgente e destinazione -------------------------------------------
+    ui.heading("🎞 Video da migliorare e uscita");
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        if ui.button("📁 Scegli video…").clicked() {
+            if let Some(file) = rfd::FileDialog::new().pick_file() {
+                app.veyra.input_for_veyra = Some(file);
+            }
+        }
+        if let Some(ref f) = &app.veyra.input_for_veyra {
+            ui.label(RichText::new(f.display().to_string()).small());
+        } else {
+            ui.label(RichText::new("(nessuno: apri il video manualmente in Veyra)").small().color(Color32::GRAY));
+        }
+    });
+
+    ui.add_space(6.0);
+    egui::Grid::new("veyra_enc").num_columns(2).spacing([6.0, 4.0]).show(ui, |ui| {
+        ui.label("FPS codifica:");
+        ui.add(egui::DragValue::new(&mut app.veyra.fps).range(24..=240).speed(1));
+
+        ui.label("Qualità (CQ, minore = migliore):");
+        ui.add(egui::DragValue::new(&mut app.veyra.cq).range(14..=32).speed(0.5));
+
+        ui.label("Contenitore:");
+        egui::ComboBox::from_id_salt("veyra_container")
+            .selected_text(format!(".{}", app.veyra.container))
+            .width(70.0)
+            .show_ui(ui, |ui| {
+                let mut sel = app.veyra.container.clone();
+                ui.selectable_value(&mut sel, "mkv".to_string(), ".mkv");
+                ui.selectable_value(&mut sel, "mp4".to_string(), ".mp4");
+                app.veyra.container = sel;
             });
+    });
 
-            if let Some(ref err) = &app.veyra.error {
-                ui.add_space(4.0);
-                ui.label(RichText::new(format!("⚠ {}", err)).color(Color32::RED));
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        if ui.button("📁 File di uscita…").clicked() {
+            let ext = app.veyra.container.clone();
+            if let Some(file) = rfd::FileDialog::new()
+                .set_file_name(format!("upscaled.{}", ext))
+                .save_file()
+            {
+                app.veyra.output_path = Some(file);
             }
+        }
+        if let Some(ref out) = &app.veyra.output_path {
+            ui.label(RichText::new(format!("Uscita: {}", out.display())).small());
+        }
+    });
 
-            ui.add_space(6.0);
-            ui.separator();
-            ui.label(RichText::new("Log").strong().small());
-            egui::ScrollArea::vertical()
-                .id_salt("veyra_log")
-                .max_height(120.0)
-                .stick_to_bottom(true)
-                .show(ui, |ui| {
-                    for line in &app.veyra.log_tail {
-                        ui.label(RichText::new(line).small().monospace());
-                    }
-                });
+    ui.add_space(8.0);
+    ui.separator();
+
+    // ---- stato e controlli ---------------------------------------------------
+    ui.heading("⚙ Esecuzione");
+    ui.add_space(4.0);
+    if let Some(ref info) = &app.veyra.bridge_info {
+        ui.label(format!(
+            "🟢 Bridge attivo: {}×{} {:?} (slot {}, frame {} persi {})",
+            info.width, info.height, info.format, info.slots, app.veyra.frames, app.veyra.dropped
+        ));
+    } else if app.veyra.session_alive {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label("In attesa del primo frame (apri un video in Veyra)…");
         });
+    } else {
+        ui.label(RichText::new("⚪ Sessione non avviata").color(Color32::GRAY));
+    }
 
-    app.show_upscale_window = window_open;
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        if !app.veyra.session_alive {
+            if ui.button("▶ Avvia Veyra + cattura").clicked() {
+                start_session(app);
+            }
+        } else {
+            if app.veyra.encoding && ui.button("⏹ Ferma codifica (finalizza il file)").clicked() {
+                if let Some(ref s) = &app.veyra.session {
+                    s.stop_encoding();
+                }
+            }
+            if ui.button("✖ Chiudi Veyra").clicked() {
+                app.veyra.stop_session();
+            }
+        }
+    });
+
+    if let Some(ref err) = &app.veyra.error {
+        ui.add_space(4.0);
+        ui.label(RichText::new(format!("⚠ {}", err)).color(Color32::RED));
+    }
+
+    ui.add_space(6.0);
+    ui.separator();
+    ui.label(RichText::new("Log").strong().small());
+    egui::ScrollArea::vertical()
+        .id_salt("veyra_log")
+        .max_height(140.0)
+        .stick_to_bottom(true)
+        .show(ui, |ui| {
+            for line in &app.veyra.log_tail {
+                ui.label(RichText::new(line).small().monospace());
+            }
+        });
 }
 
 fn default_layer_dir() -> PathBuf {
-    // La repo include i sorgenti del layer in veyra-bridge/; l'eseguibile va
-    // compilato lì con `make`.
     PathBuf::from("veyra-bridge")
 }
 
@@ -234,7 +230,7 @@ fn start_session(app: &mut crate::app::FfGuiApp) {
     let veyra_dir = match app.settings.veyra_dir.clone() {
         Some(d) => d,
         None => {
-            veyra.error = Some("Imposta prima la cartella di Veyra (con Veyra.exe)".into());
+            veyra.error = Some("Imposta prima la cartella di Veyra (portable, con Veyra.exe)".into());
             return;
         }
     };
@@ -282,7 +278,7 @@ fn default_output(veyra_dir: &std::path::Path, container: &str) -> PathBuf {
 }
 
 /// Drena gli eventi della sessione (chiamato a ogni frame di UI).
-fn poll(ctx: &egui::Context, app: &mut crate::app::FfGuiApp) {
+fn poll(ui: &mut egui::Ui, app: &mut crate::app::FfGuiApp) {
     let veyra = &mut app.veyra;
     let mut events = Vec::new();
     if let Some(ref rx) = veyra.rx {
@@ -317,7 +313,7 @@ fn poll(ctx: &egui::Context, app: &mut crate::app::FfGuiApp) {
             }
         }
     }
-    ctx.request_repaint();
+    ui.ctx().request_repaint();
 }
 
 fn push_log(state: &mut VeyraPanelState, line: String) {

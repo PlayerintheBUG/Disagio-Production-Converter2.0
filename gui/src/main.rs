@@ -208,7 +208,7 @@ impl eframe::App for FfGuiApp {
                     ui::batch_dialog::render_batch_page(ui, self);
                 }
                 app::MainTab::Upscaling => {
-                    ui::upscale_panel::render(ctx, self);
+                    ui::upscale_panel::render(ui, self);
                 }
             }
         });

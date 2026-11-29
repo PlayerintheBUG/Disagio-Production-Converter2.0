@@ -77,6 +77,16 @@ struct VbHeader {
     dropped: AtomicU64,
 }
 
+// Contratto layout con il layer C (struct VbHeader, layout naturale):
+// verificato a compile-time contro gli offset letti manualmente dal parser.
+const _: () = {
+    assert!(std::mem::size_of::<VbHeader>() == 56);
+    assert!(std::mem::offset_of!(VbHeader, frame_size) == 24);
+    assert!(std::mem::offset_of!(VbHeader, slots) == 32);
+    assert!(std::mem::offset_of!(VbHeader, write_seq) == 40);
+    assert!(std::mem::offset_of!(VbHeader, dropped) == 48);
+};
+
 pub struct BridgeReader {
     mmap: ShmMmap,
     info: BridgeInfo,
@@ -196,11 +206,11 @@ impl BridgeReader {
     }
 
     pub fn write_seq(&self) -> u64 {
-        self.mmap.read_u64(48)
+        self.mmap.read_u64(40)
     }
 
     pub fn dropped(&self) -> u64 {
-        self.mmap.read_u64(56)
+        self.mmap.read_u64(48)
     }
 
     fn slot_seq(&self, slot: u32) -> u64 {
