@@ -11,7 +11,7 @@ pub struct VeyraPanelState {
     pub cq: i32,
     pub container: String,
     pub output_path: Option<PathBuf>,
-    pub input_for_veyra: Option<PathBuf>,
+    pub upscale_input: Option<PathBuf>,
     pub session: Option<ffgui_core::veyra::SessionHandle>,
     pub rx: Option<std::sync::mpsc::Receiver<VeyraEvent>>,
     pub bridge_info: Option<ffgui_core::veyra::BridgeInfo>,
@@ -27,12 +27,18 @@ pub struct VeyraPanelState {
     pub v2x_scale: u32,
     pub v2x_extra_args: String,
     pub v2x_output_path: Option<PathBuf>,
+    /// Output effettivamente usato dall'ultima elaborazione (anche default):
+    /// serve per rinominare in `*.partial` un output lasciato incompleto.
+    pub v2x_output_used: Option<PathBuf>,
     pub v2x_ctrl: Option<ProcessController>,
     pub v2x_rx: Option<std::sync::mpsc::Receiver<Event>>,
     pub v2x_running: bool,
     pub v2x_percent: Option<f64>,
     pub v2x_log_tail: Vec<String>,
     pub v2x_error: Option<String>,
+    /// Cache della disponibilità del binario (path → esito): evita di scandire
+    /// il PATH a ogni frame di UI.
+    pub v2x_avail_cache: Option<(String, bool)>,
 }
 
 impl VeyraPanelState {
@@ -61,23 +67,33 @@ impl VeyraPanelState {
 /// Entrambi i motori sono opzionali: senza nessuno dei due il programma
 /// continua a funzionare normalmente con solo FFmpeg.
 pub fn render(ui: &mut egui::Ui, app: &mut crate::app::FfGuiApp) {
-    poll(ui, app);
+    poll_events(ui.ctx(), app);
 
     // ---- selettore motore ---------------------------------------------------
+    let busy = app.veyra.session_alive || app.veyra.v2x_running;
     ui.horizontal(|ui| {
-        ui.label("Motore di upscaling:");
+        ui.label(app.t("upscale.engine"));
         let is_v2x = app.settings.upscaler_engine == "video2x";
         let mut changed = false;
-        if ui.radio(!is_v2x, "Veyra (Proton/RTX)").clicked() {
+        let veyra = ui
+            .add_enabled(!busy, egui::RadioButton::new(!is_v2x, app.t("upscale.engine.veyra")))
+            .clicked();
+        let v2x = ui
+            .add_enabled(!busy, egui::RadioButton::new(is_v2x, app.t("upscale.engine.video2x")))
+            .clicked();
+        if veyra {
             app.settings.upscaler_engine = "veyra".into();
             changed = true;
         }
-        if ui.radio(is_v2x, "Video2X (nativo)").clicked() {
+        if v2x {
             app.settings.upscaler_engine = "video2x".into();
             changed = true;
         }
         if changed {
-            ffgui_core::storage::Storage::save_settings(&app.settings).ok();
+            save_settings(app);
+        }
+        if busy {
+            ui.label(RichText::new(app.t("upscale.busy_hint")).small().color(Color32::from_rgb(230, 180, 80)));
         }
     });
     ui.separator();
@@ -86,6 +102,14 @@ pub fn render(ui: &mut egui::Ui, app: &mut crate::app::FfGuiApp) {
         render_video2x(ui, app);
     } else {
         render_veyra(ui, app);
+    }
+}
+
+/// Salva le impostazioni segnalando gli errori con un toast (invece di
+/// inghiottirli con `.ok()`: un disco pieno non deve sembrare un salvataggio).
+fn save_settings(app: &mut crate::app::FfGuiApp) {
+    if let Err(e) = ffgui_core::storage::Storage::save_settings(&app.settings) {
+        app.set_toast(format!("Impossibile salvare le impostazioni: {}", e));
     }
 }
 
@@ -115,7 +139,7 @@ fn render_veyra(ui: &mut egui::Ui, app: &mut crate::app::FfGuiApp) {
         if ui.button("Sfoglia…").clicked() {
             if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                 app.settings.veyra_dir = Some(dir);
-                ffgui_core::storage::Storage::save_settings(&app.settings).ok();
+                save_settings(app);
             }
         }
 
@@ -130,7 +154,7 @@ fn render_veyra(ui: &mut egui::Ui, app: &mut crate::app::FfGuiApp) {
         if ui.button("Sfoglia…").clicked() {
             if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                 app.settings.vbridge_layer_dir = Some(dir);
-                ffgui_core::storage::Storage::save_settings(&app.settings).ok();
+                save_settings(app);
             }
         }
 
@@ -145,7 +169,7 @@ fn render_veyra(ui: &mut egui::Ui, app: &mut crate::app::FfGuiApp) {
         if ui.button("Sfoglia…").clicked() {
             if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                 app.settings.proton_dir = Some(dir);
-                ffgui_core::storage::Storage::save_settings(&app.settings).ok();
+                save_settings(app);
             }
         }
     });
@@ -159,10 +183,10 @@ fn render_veyra(ui: &mut egui::Ui, app: &mut crate::app::FfGuiApp) {
     ui.horizontal(|ui| {
         if ui.button("📁 Scegli video…").clicked() {
             if let Some(file) = rfd::FileDialog::new().pick_file() {
-                app.veyra.input_for_veyra = Some(file);
+                app.veyra.upscale_input = Some(file);
             }
         }
-        if let Some(ref f) = &app.veyra.input_for_veyra {
+        if let Some(ref f) = &app.veyra.upscale_input {
             ui.label(RichText::new(f.display().to_string()).small());
         } else {
             ui.label(RichText::new("(nessuno: apri il video manualmente in Veyra)").small().color(Color32::GRAY));
@@ -285,7 +309,7 @@ fn start_session(app: &mut crate::app::FfGuiApp) {
     let output = veyra
         .output_path
         .clone()
-        .unwrap_or_else(|| default_output(&veyra_dir, &veyra.container));
+        .unwrap_or_else(|| default_output(veyra.upscale_input.as_ref(), &veyra_dir, &veyra.container));
 
     let ffmpeg = app.settings.ffmpeg_path.as_deref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| "ffmpeg".to_string());
 
@@ -298,7 +322,7 @@ fn start_session(app: &mut crate::app::FfGuiApp) {
         cq: veyra.cq,
         container: veyra.container.clone(),
         output,
-        input: veyra.input_for_veyra.clone(),
+        input: veyra.upscale_input.clone(),
         enable_audio: false,
     };
 
@@ -316,7 +340,16 @@ fn start_session(app: &mut crate::app::FfGuiApp) {
     }
 }
 
-fn default_output(veyra_dir: &std::path::Path, container: &str) -> PathBuf {
+/// Output predefinito per Veyra: `<input>-upscaled.<ext>` accanto al video di
+/// input (come fa Video2X); solo se l'input manca si cade nella vecchia
+/// posizione nella cartella di Veyra — inquinare la cartella portable del tool
+/// non è desiderabile (mount read-only, confusione).
+fn default_output(input: Option<&PathBuf>, veyra_dir: &std::path::Path, container: &str) -> PathBuf {
+    if let Some(input) = input {
+        let stem = input.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let name = format!("{}-upscaled.{}", stem, container);
+        return input.with_file_name(name);
+    }
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -324,8 +357,11 @@ fn default_output(veyra_dir: &std::path::Path, container: &str) -> PathBuf {
     veyra_dir.join(format!("dpc-upscaling-{}.{}", stamp, container))
 }
 
-/// Drena gli eventi di entrambi i motori (chiamato a ogni frame di UI).
-fn poll(ui: &mut egui::Ui, app: &mut crate::app::FfGuiApp) {
+/// Drena gli eventi di entrambi i motori. PUBBLICA e chiamata da `update()`
+/// a ogni frame, NON solo quando la tab upscaling è attiva: altrimenti con
+/// una sessione in background i canali mpsc (unbounded) crescono illimitati
+/// e lo stato mostrato resta congelato.
+pub fn poll_events(ctx: &egui::Context, app: &mut crate::app::FfGuiApp) {
     // ---- eventi Veyra -------------------------------------------------------
     {
         let veyra = &mut app.veyra;
@@ -360,7 +396,7 @@ fn poll(ui: &mut egui::Ui, app: &mut crate::app::FfGuiApp) {
                     }
                 }
             }
-            ui.ctx().request_repaint();
+            ctx.request_repaint();
         }
     }
 
@@ -383,18 +419,62 @@ fn poll(ui: &mut egui::Ui, app: &mut crate::app::FfGuiApp) {
                         }
                     }
                     Event::Finished { exit_code } => {
-                        push_v2x_log(st, format!("video2x terminato (exit {})", exit_code));
+                        if exit_code == 0 {
+                            push_v2x_log(st, format!("video2x terminato con successo (exit {})", exit_code));
+                            st.v2x_percent = None;
+                        } else {
+                            // Uscita != 0: il file può essere incompleto, lo
+                            // marchiamo per non confonderlo con un output finito.
+                            mark_output_partial(st, &mut app.toast_message, exit_code);
+                            st.v2x_percent = None;
+                        }
                         st.v2x_running = false;
-                        st.v2x_percent = None;
                     }
                     Event::Failed { reason } => {
-                        st.v2x_error = Some(reason.clone());
-                        push_v2x_log(st, format!("ERRORE: {}", reason));
+                        // Il cancel volontario arriva come Failed ("Processo
+                        // annullato dall'utente"): non è un errore da mostrare
+                        // in rosso, è l'azione dell'utente.
+                        let cancelled = st.v2x_ctrl.as_ref().map(|c| c.is_cancelled()).unwrap_or(false);
+                        if cancelled {
+                            push_v2x_log(st, "elaborazione annullata dall'utente".to_string());
+                            mark_output_partial(st, &mut app.toast_message, 0);
+                        } else {
+                            st.v2x_error = Some(reason.clone());
+                            push_v2x_log(st, format!("ERRORE: {}", reason));
+                        }
                         st.v2x_running = false;
                     }
                 }
             }
-            ui.ctx().request_repaint();
+            ctx.request_repaint();
+        }
+    }
+}
+
+/// Rinomina l'output incompleto in `*.partial` (se esiste) e avvisa con un
+/// log + toast. `exit_code` 0 = annullato dall'utente, altro = errore.
+fn mark_output_partial(st: &mut VeyraPanelState, toast: &mut Option<(String, std::time::Instant)>, exit_code: i32) {
+    if let Some(ref out) = st.v2x_output_used {
+        if out.is_file() {
+            let partial = out.with_extension(format!(
+                "{}partial",
+                out.extension().map(|e| format!("{}.", e.to_string_lossy())).unwrap_or_default()
+            ));
+            match std::fs::rename(out, &partial) {
+                Ok(()) => {
+                    let msg = format!("Output incompleto rinominato in {}", partial.display());
+                    push_v2x_log(st, msg.clone());
+                    *toast = Some((
+                        if exit_code == 0 {
+                            format!("Elaborazione annullata: {} ", msg)
+                        } else {
+                            format!("video2x è terminato con errore (exit {}): {}", exit_code, msg)
+                        },
+                        std::time::Instant::now(),
+                    ));
+                }
+                Err(e) => push_v2x_log(st, format!("ATTENZIONE: l'output {} potrebbe essere incompleto ({}: {})", out.display(), "rinominare in .partial", e)),
+            }
         }
     }
 }
@@ -424,48 +504,43 @@ fn render_video2x(ui: &mut egui::Ui, app: &mut crate::app::FfGuiApp) {
         .as_deref()
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_else(|| "video2x".to_string());
-    let available = ffgui_core::upscaler::video2x_available(&binary);
+    // Disponibilità con cache (path → esito): il PATH non cambia durante la
+    // sessione e scandirlo a ogni frame costa decine di stat per repaint.
+    let available = match &app.veyra.v2x_avail_cache {
+        Some((cached_path, avail)) if cached_path == &binary => *avail,
+        _ => {
+            let avail = ffgui_core::upscaler::video2x_available(&binary);
+            app.veyra.v2x_avail_cache = Some((binary.clone(), avail));
+            avail
+        }
+    };
 
-    ui.label(
-        RichText::new(
-            "Upscaling AI nativo con Video2X (Real-ESRGAN / Real-CUGAN / libplacebo): \
-             non richiede Proton né Veyra. Componente OPZIONALE: senza di esso \
-             il programma continua a funzionare normalmente con solo FFmpeg.",
-        )
-        .small()
-        .color(Color32::GRAY),
-    );
+    ui.label(RichText::new(app.t("upscale.v2x.desc")).small().color(Color32::GRAY));
     ui.add_space(6.0);
 
     // ---- binario ------------------------------------------------------------
     egui::Grid::new("v2x_binary").num_columns(3).spacing([6.0, 4.0]).show(ui, |ui| {
-        ui.label("Binario video2x:");
+        ui.label(app.t("upscale.v2x.binary"));
         let label = app
             .settings
             .video2x_path
             .as_ref()
             .map(|p| p.display().to_string())
-            .unwrap_or_else(|| "video2x (nel PATH)".into());
+            .unwrap_or_else(|| app.t("upscale.v2x.path_default").to_string());
         ui.label(RichText::new(label).small());
-        if ui.button("Sfoglia…").clicked() {
+        if ui.button(app.t("upscale.browse")).clicked() {
             if let Some(file) = rfd::FileDialog::new().pick_file() {
                 app.settings.video2x_path = Some(file);
-                ffgui_core::storage::Storage::save_settings(&app.settings).ok();
+                app.veyra.v2x_avail_cache = None; // invalida la cache
+                save_settings(app);
             }
         }
     });
     ui.add_space(2.0);
     if available {
-        ui.label(RichText::new("🟢 Video2X disponibile").small().color(Color32::from_rgb(80, 200, 120)));
+        ui.label(RichText::new(app.t("upscale.v2x.available")).small().color(Color32::from_rgb(80, 200, 120)));
     } else {
-        ui.label(
-            RichText::new(
-                "⚪ Video2X non trovato: è opzionale. Installalo da github.com/K4yt3x/video2x \
-                 (release con AppImage o binario) oppure indica il percorso qui sopra.",
-            )
-            .small()
-            .color(Color32::from_rgb(230, 180, 80)),
-        );
+        ui.label(RichText::new(app.t("upscale.v2x.missing")).small().color(Color32::from_rgb(230, 180, 80)));
     }
 
     ui.add_space(8.0);
@@ -473,46 +548,47 @@ fn render_video2x(ui: &mut egui::Ui, app: &mut crate::app::FfGuiApp) {
     ui.heading("🎞 Video da migliorare e uscita");
     ui.add_space(4.0);
     ui.horizontal(|ui| {
-        if ui.button("📁 Scegli video…").clicked() {
+        if ui.button(app.t("upscale.v2x.pick_video")).clicked() {
             if let Some(file) = rfd::FileDialog::new().pick_file() {
-                app.veyra.input_for_veyra = Some(file);
+                app.veyra.upscale_input = Some(file);
             }
         }
-        if let Some(ref f) = &app.veyra.input_for_veyra {
+        if let Some(ref f) = &app.veyra.upscale_input {
             ui.label(RichText::new(f.display().to_string()).small());
         } else {
-            ui.label(RichText::new("(nessun video scelto)").small().color(Color32::GRAY));
+            ui.label(RichText::new(app.t("upscale.v2x.no_video")).small().color(Color32::GRAY));
         }
     });
 
     ui.add_space(6.0);
+    let extra_hint = app.t("upscale.v2x.extra_hint").to_string();
     egui::Grid::new("v2x_opts").num_columns(2).spacing([6.0, 4.0]).show(ui, |ui| {
-        ui.label("Processore:");
+        ui.label(app.t("upscale.v2x.processor"));
         egui::ComboBox::from_id_salt("v2x_processor")
             .selected_text(app.veyra.v2x_processor.clone())
             .width(140.0)
             .show_ui(ui, |ui| {
                 let mut sel = app.veyra.v2x_processor.clone();
-                ui.selectable_value(&mut sel, "realesrgan".into(), "realesrgan (consigliato)");
+                ui.selectable_value(&mut sel, "realesrgan".into(), app.t("upscale.v2x.realesrgan"));
                 ui.selectable_value(&mut sel, "realcugan".into(), "realcugan");
-                ui.selectable_value(&mut sel, "libplacebo".into(), "libplacebo (filtri shader)");
+                ui.selectable_value(&mut sel, "libplacebo".into(), "libplacebo");
                 app.veyra.v2x_processor = sel;
             });
 
-        ui.label("Fattore di scala:");
+        ui.label(app.t("upscale.v2x.scale"));
         ui.add(egui::DragValue::new(&mut app.veyra.v2x_scale).range(2..=4).speed(1));
 
-        ui.label("Argomenti extra (opzionali):");
+        ui.label(app.t("upscale.v2x.extra"));
         ui.add(
             egui::TextEdit::singleline(&mut app.veyra.v2x_extra_args)
                 .desired_width(280.0)
-                .hint_text("es. --verbose"),
+                .hint_text(extra_hint),
         );
     });
 
     ui.add_space(6.0);
     ui.horizontal(|ui| {
-        if ui.button("📁 File di uscita…").clicked() {
+        if ui.button(app.t("upscale.v2x.output")).clicked() {
             if let Some(file) = rfd::FileDialog::new()
                 .set_file_name("upscaled.mp4")
                 .save_file()
@@ -521,13 +597,13 @@ fn render_video2x(ui: &mut egui::Ui, app: &mut crate::app::FfGuiApp) {
             }
         }
         if let Some(ref out) = &app.veyra.v2x_output_path {
-            ui.label(RichText::new(format!("Uscita: {}", out.display())).small());
+            ui.label(RichText::new(format!("{}: {}", app.t("upscale.v2x.out_label"), out.display())).small());
         }
     });
 
     ui.add_space(8.0);
     ui.separator();
-    ui.heading("⚙ Esecuzione");
+    ui.heading(app.t("upscale.v2x.exec"));
     ui.add_space(4.0);
     if app.veyra.v2x_running {
         ui.horizontal(|ui| {
@@ -541,21 +617,21 @@ fn render_video2x(ui: &mut egui::Ui, app: &mut crate::app::FfGuiApp) {
                     );
                 }
                 None => {
-                    ui.label("Elaborazione in corso…");
+                    ui.label(app.t("upscale.v2x.processing"));
                 }
             }
         });
     } else {
-        ui.label(RichText::new("⚪ Nessuna elaborazione in corso").color(Color32::GRAY));
+        ui.label(RichText::new(app.t("upscale.v2x.idle")).color(Color32::GRAY));
     }
 
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         if !app.veyra.v2x_running {
-            if ui.button("▶ Avvia Video2X").clicked() {
+            if ui.button(app.t("upscale.v2x.start")).clicked() {
                 start_video2x_session(app);
             }
-        } else if ui.button("⏹ Ferma").clicked() {
+        } else if ui.button(app.t("upscale.v2x.stop")).clicked() {
             if let Some(ref ctrl) = app.veyra.v2x_ctrl {
                 ctrl.cancel();
             }
@@ -587,7 +663,7 @@ fn start_video2x_session(app: &mut crate::app::FfGuiApp) {
     st.v2x_percent = None;
     st.v2x_log_tail.clear();
 
-    let input = match st.input_for_veyra.clone() {
+    let input = match st.upscale_input.clone() {
         Some(f) => f,
         None => {
             st.v2x_error = Some("Scegli prima il video da migliorare".into());
@@ -615,6 +691,7 @@ fn start_video2x_session(app: &mut crate::app::FfGuiApp) {
         scale: Some(st.v2x_scale),
         extra_args: st.v2x_extra_args.split_whitespace().map(|s| s.to_string()).collect(),
     };
+    st.v2x_output_used = Some(params.output.clone());
 
     match ffgui_core::upscaler::start_video2x(&params) {
         Ok((ctrl, rx)) => {

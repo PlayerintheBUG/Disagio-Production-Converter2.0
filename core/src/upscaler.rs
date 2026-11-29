@@ -50,10 +50,12 @@ pub fn video2x_available(binary: &str) -> bool {
         return false;
     }
     let p = Path::new(binary);
-    if p.is_absolute() {
+    if p.is_absolute() || p.components().count() > 1 {
+        // Percorso con directory (anche relativo, es. "./video2x" o
+        // "bin/video2x"): risolto rispetto al CWD, non nel PATH.
         p.is_file()
     } else {
-        // Nome relativo: cerchiamo il primo componente nel PATH.
+        // Solo nome: cerchiamo il primo componente nel PATH.
         if let Ok(path_var) = std::env::var("PATH") {
             std::env::split_paths(&path_var)
                 .map(|dir| dir.join(p))
@@ -110,6 +112,15 @@ pub fn start_video2x(
     if !params.input.is_file() {
         return Err(format!("file di input non trovato: {}", params.input.display()));
     }
+    // Stessa regola del resto del progetto (validate.rs): l'output non può
+    // coincidere con il sorgente — video2x troncherebbe l'input.
+    if crate::validate::paths_refer_to_same_file(&params.input, &params.output) {
+        return Err(
+            "Il file di uscita coincide con il sorgente: l'upscaling sovrascriverebbe \
+             il video originale in modo irreversibile. Scegli un file di uscita diverso."
+                .into(),
+        );
+    }
     let args = build_video2x_args(params);
     Runner::start_process(&params.binary, &args, None, ProgressParser::Percent)
         .map_err(|e| format!("avvio video2x: {}", e))
@@ -139,8 +150,27 @@ mod tests {
     }
 
     #[test]
+    fn test_build_video2x_args_omissions() {
+        // processor assente → niente -p; scale assente o <=1 → niente -s
+        let params = Video2xParams {
+            binary: "video2x".into(),
+            input: PathBuf::from("/tmp/in.mp4"),
+            output: PathBuf::from("/tmp/out.mp4"),
+            processor: None,
+            scale: None,
+            extra_args: vec![],
+        };
+        assert_eq!(build_video2x_args(&params), vec!["-i", "/tmp/in.mp4", "-o", "/tmp/out.mp4"]);
+
+        let params = Video2xParams { scale: Some(1), ..params };
+        assert_eq!(build_video2x_args(&params), vec!["-i", "/tmp/in.mp4", "-o", "/tmp/out.mp4"]);
+    }
+
+    #[test]
     fn test_video2x_available() {
         assert!(!video2x_available(""));
         assert!(!video2x_available("/percorso/inesistente/video2x"));
+        // percorso relativo con separatore: risolto rispetto al CWD, non nel PATH
+        assert!(!video2x_available("./binario_che_non_esiste"));
     }
 }

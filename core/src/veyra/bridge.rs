@@ -97,6 +97,11 @@ pub struct BridgeReader {
     frame_size: usize,
     data_base: usize,
     next_seq: u64,
+    /// Ultimo controllo del path shm: campo persistente (a differenza di una
+    /// variabile locale alla chiamata) così il rilevamento del resize funziona
+    /// anche quando il pacing chiama `next_frame_timeout` con attese brevi,
+    /// che non restano mai vive per i 500 ms del check.
+    last_shm_check: std::time::Instant,
 }
 
 /// mmap di sola lettura via libc (evita dipendenze extra).
@@ -203,14 +208,20 @@ impl BridgeReader {
         if frame_size != width as usize * height as usize * format.bytes_pp() {
             return Err("frame_size incoerente con la geometria dichiarata".into());
         }
-        Ok(Self {
+        let mut reader = Self {
             mmap,
             shm_path: path,
             info: BridgeInfo { width, height, format, slots },
             frame_size,
             data_base: VB_HEADER_SIZE + slots as usize * VB_SLOT_META,
             next_seq: 0,
-        })
+            last_shm_check: std::time::Instant::now(),
+        };
+        // Alla (ri)apertura ripartiamo dal frame presente, non dall'inizio
+        // dell'anello: evita di leggere i primi `slots` frame in ordine di
+        // rotazione (fuori cronologia) quando il reader si riattacca dopo un resize.
+        reader.next_seq = reader.write_seq();
+        Ok(reader)
     }
 
     /// true se il file su /dev/shm è stato ricreato dal layer (resize della
@@ -262,7 +273,6 @@ impl BridgeReader {
     ) -> Result<Option<u64>, String> {
         let deadline = std::time::Instant::now() + max_wait;
         let mut seq = self.next_seq + 1;
-        let mut last_poll = std::time::Instant::now();
         loop {
             if cancel.load(Ordering::SeqCst) {
                 return Err("annullato".into());
@@ -279,8 +289,11 @@ impl BridgeReader {
             if std::time::Instant::now() >= deadline {
                 return Ok(None);
             }
-            if last_poll.elapsed() >= Duration::from_millis(500) {
-                last_poll = std::time::Instant::now();
+            // Check persistente tra le chiamate: con attese brevi (pacing) la
+            // deadline scatta prima dei 500 ms, ma last_shm_check continua a
+            // crescere e prima o poi il check parte comunque.
+            if self.last_shm_check.elapsed() >= Duration::from_millis(500) {
+                self.last_shm_check = std::time::Instant::now();
                 if self.shm_recreated() {
                     return Err(SHM_RECREATED.into());
                 }
@@ -296,6 +309,16 @@ impl BridgeReader {
             BridgeFormat::Rgba16f => {
                 convert_scrgb_to_p010(src, self.info.width, self.info.height, out).map_err(|e| e.to_string())?
             }
+        }
+        // La copia da mmap non è atomica rispetto al layer: se lo slot è stato
+        // riscritto mentre copiavamo, il frame per ffmpeg può essere strappato
+        // e sarebbe "nel futuro" rispetto a `seq` (ordine sbagliato). Scarto il
+        // tick e risincronizzo al presente: il pacing duplicherà il frame
+        // precedente, nessuna perdita temporale.
+        if self.slot_seq(slot as u32) >= seq + 1 {
+            out.clear();
+            self.next_seq = self.write_seq().saturating_sub(1);
+            return Ok(None);
         }
         Ok(Some(seq))
     }

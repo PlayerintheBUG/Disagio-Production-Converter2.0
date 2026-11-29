@@ -36,6 +36,7 @@
    - [7.5 Resize, inode e riavvio a parti](#75-resize-inode-e-riavvio-a-parti)
    - [7.6 Pacing del framerate e parti inutili](#76-pacing-del-framerate-e-parti-inutili-fix-del-video-accelerato)
    - [7.7 Video2X — motore alternativo opzionale](#77-video2x--motore-alternativo-opzionale-coresrcupscalerrs)
+   - [7.8 Come si usa Video2X (guida pratica)](#78-come-si-usa-video2x-guida-pratica)
 8. [Impostazioni utente e percorsi sul disco](#8-impostazioni-utente-e-percorsi-sul-disco)
 9. [Test](#9-test)
 10. [Limiti noti e punti di attenzione](#10-limiti-noti-e-punti-di-attenzione)
@@ -389,7 +390,7 @@ Punti chiave del ciclo di vita:
 
 ### 6.4 Temi e multi-lingua
 
-**Temi** (`gui/src/ui/theme.rs`): 9 preset di `egui::Visuals` — `dark`, `light`, `midnight` (default), `synthwave`, `dracula`, `nord`, `matrix`, `sunset`, `ocean`. Ogni tema ridefinisce `panel_fill`/`window_fill`/sfondi estremi + una palette widget con un **colore accent** (synthwave rosa, matrix verde, dracula ciano…). `apply_theme(ctx, id)` è applicabile **a runtime**; id sconosciuto → fallback `dark()`. Applicato all'avvio da `settings.theme` e live dal selettore nel dialog impostazioni.
+**Temi** (`gui/src/ui/theme.rs`): 10 preset di `egui::Visuals` — `dark`, `light`, `midnight` (default), `synthwave`, `dracula`, `nord`, `matrix`, `sunset`, `ocean`, `cyberpunk` (notti quasi nere, ciano neon `rgb(0,240,255)` per gli accenti, selezione magenta `rgb(255,42,109)`). Ogni tema ridefinisce `panel_fill`/`window_fill`/sfondi estremi + una palette widget con un **colore accent** (synthwave rosa, matrix verde, cyberpunk ciano…). `apply_theme(ctx, id)` è applicabile **a runtime**; id sconosciuto → fallback `dark()`. Applicato all'avvio da `settings.theme` e live dal selettore nel dialog impostazioni. Il test `test_every_theme_differs_from_dark_fallback` (in `theme.rs`) coglie l'errore classico di aggiungere la voce a `THEMES` senza il braccio in `theme_visuals` — che renderebbe Dark in silenzio, visto che i due non sono collegati a compile-time.
 
 **i18n** (`gui/src/ui/i18n.rs`): dizionario IT/EN in un `match` statico (zero allocazioni, `&'static str`). `Lang::from_setting("en")` → `En`, qualunque altro valore → `It`. Accesso da pannelli: `app.t("chiave")`. Chiave assente → stringa vuota + warning su stderr in debug (evita fughe di costanti sbagliate). Copertura attuale: header, tab, finestra impostazioni, toast di salvataggio — i pannelli di lavoro restano in italiano.
 
@@ -451,7 +452,7 @@ Il reader espone anche `write_seq()` / `dropped()` per il progress in GUI, e l'e
 
 ### 7.4 La sessione (`core/src/veyra/session.rs`)
 
-`veyra::start(StartParams, tx)` avvia un thread dedicato (`run_session`, `session.rs:140`) che:
+`veyra::start(StartParams, tx)` avvia un thread dedicato (`run_session`, `session.rs:145`) che:
 
 1. **Prepara l'ambiente Proton** (calco del launcher verificato): `STEAM_COMPAT_DATA_PATH`, `PROTON_ENABLE_NVAPI=1`, e — punto delicato — `WINEDLLOVERRIDES="dxgi=n;d3d12=n;d3d11=n;nvapi64=n;nvcuda=n,b;…"`: disabilita le DLL native che turherebbero la pipeline (bypass dell'export NVENC interno di Veyra). Per Proton CachyOS: `PROTON_NVIDIA_LIBS=1`. Poi l'**iniezione del layer**: `VBRIDGE_ENABLE=1`, `VBRIDGE_SHM=/veyra-dpc-{pid}`, `VK_LAYER_PATH=<layer_dir>`, `VK_INSTANCE_LAYERS=VK_LAYER_VBridge_present`.
 2. **Cattura il log di Veyra+layer** su `<output>.veyra.log` — senza, un layer che non si attacca è indistinguibile da un bridge muto.
@@ -467,12 +468,12 @@ Meccanismo elegante che trasforma un potenziale crash in una feature:
 
 1. Ridimensionare la finestra di Veyra (o cambiare aspect ratio) fa **ricreare la swapchain**;
 2. il layer rileva la nuova geometria in `vb_publish` e **ricrea la shm** con `shm_unlink` + `shm_open(O_CREAT|O_EXCL)` → per forza di cose un **nuovo inode**;
-3. il `BridgeReader`, mentre attende frame, rifà `stat()` sul path ogni 500 ms e confronta `dev/ino` con quelli mappati (`shm_recreated`, `bridge.rs:268`) → se cambiato, ritorna `SHM_RECREATED`;
+3. il `BridgeReader`, mentre attende frame, rifà `stat()` sul path ogni 500 ms e confronta `dev/ino` con quelli mappati (`shm_recreated`, `bridge.rs:218`) → se cambiato, ritorna `SHM_RECREATED`;
 4. `run_session` gestisce l'evento: finalizza pulitamente il file corrente (chiude lo stdin → ffmpeg scrive il trailer), riapre un reader sulla nuova shm, e riparte su un **file nuovo**: `out.mkv` → `out-parte2.mkv` (a risoluzione diversa).
 
 Risultato: un resize a metà registrazione **non distrugge il lavoro fatto** — produce una serie di file, ognuno coerente alla geometria della sua finestra. La GUI avverte comunque che la cattura segue la **dimensione della finestra**, non del video: per la risoluzione piena serve fullscreen (warning sotto 720p).
 
-### 7.6 Pacing del framerate e parti inutili (fix del "video accelerato")
+### 7.6 Pacing del framerate, drift e parti inutili (fix del "video accelerato")
 
 La prima versione pompare i frame a ffmpeg *appena arrivavano*: ma il bridge consegna un frame **ogni volta che Veyra ne presenta uno nuovo**, a un ritmo non costante (anche migliaia al secondo su scene in movimento, zero su scene ferme). Con `-framerate` fisso su `rawvideo` ogni pausa senza frame diventa un "buco" temporale → **il video risultava accorciato/accelerato** e i frame persi per overflow dell'anello (`resync` a `latest` in `bridge.rs`) spostavano in avanti la cattura.
 
@@ -481,22 +482,68 @@ La versione attuale (in `session.rs`, loop di cattura) fa **pacing**:
 1. **Ancoraggio**: si attende il *primo* frame del bridge (`next_frame_timeout`, senza scrivere nulla) e si fissa l'istante `t₀`.
 2. **Un tick per frame target**: ogni `1/fps` secondi si scrive a ffmpeg l'*ultimo* frame catturato nel frattempo (drain fino al target con `next_frame_timeout`, che attende fino alla deadline senza sforare).
 3. **Duplicazione**: se in un tick non ne arriva nessuno si duplica il frame precedente — costo zero, durata reale preservata, niente buchi.
+4. **Recupero del drift**: se l'encoder va lento (write bloccanti, conversione CPU pesante) e il pacing resta indietro rispetto ai tick attesi, i tick mancanti vengono riempiti con duplicati finché il ritardo ≤ 5 s (log visibile "encoder in ritardo di N tick"); oltre, si ri-ancora per non generare minuti di freeze (con log che quantifica l'accorciamento).
 
-`bridge.rs` espone ora `next_frame_timeout(out, cancel, max_wait)` che restituisce `Ok(None)` alla scadenza: `next_frame()` resta come wrapper ad attesa illimitata. Il risultato ha durata reale e framerate costante; l'unico compromesso è che una cattura più lenta del tempo reale (encoder sotto carico) produce un file che "raggiunge" il presente senza saltare frame.
+`bridge.rs` espone ora `next_frame_timeout(out, cancel, max_wait)` che restituisce `Ok(None)` alla scadenza: `next_frame()` resta come wrapper ad attesa illimitata. **Dettaglio critico** (regressione trovata in review e corretta): il check del resize (`shm_recreated`) usa il campo persistente `last_shm_check` invece di un `Instant` locale alla chiamata — con attese da pacing (≤ 41 ms a 24 fps) una variabile locale non arriva mai ai 500 ms e il resize passerebbe inosservato → video congelato all'infinito. Inoltre la copia del frame da mmap viene **rivestificata** (`slot_seq >= seq+1`): se il layer ha riscritto lo slot durante la copia (frame strappato), il tick viene scartato e risincronizzato al presente. Alla (ri)apertura, `next_seq` parte da `write_seq()` così i frame non vengono letti in ordine di rotazione dell'anello.
 
-A fine sessione entra in gioco la **pulizia delle parti inutili** (`MIN_VALID_FRAMES = 5`): le parti con meno di 5 frame — l'artefatto classico di un resize avvenuto subito dopo l'avvio, che lascia un file di pochi frame — vengono eliminate; se l'output principale è junk e esiste una parte valida, quest'ultima viene promossa al nome principale. Niente più file "persi" da decifrare.
+A fine sessione entra in gioco la **pulizia e ricomposizione delle parti** (`MIN_VALID_FRAMES = 5`):
+
+- le parti con meno di 5 frame — l'artefatto classico di un resize avvenuto subito dopo l'avvio — vengono eliminate (con log dell'eventuale fallimento);
+- le parti valide con la **stessa geometria** vengono ricomposte in un unico file con il demuxer concat di ffmpeg (`-c copy`, senza ricodifica — `concat_parts` in `session.rs`), scrivendo prima su un file temporaneo per non distruggere mai l'output principale;
+- geometrie diverse → le parti restano file separati con log esplicito (unirle richiederebbe una ricodifica);
+- se l'output principale è junk, una parte valida ne prende il posto.
+
+L'encoder ffmpeg è registrato nel campo `encoder` di `SessionHandle`: così `cancel()` lo può uccidere anche quando il thread di sessione è bloccato in `write_all` su una pipe morta (il kill rompe la pipe, il write fallisce e il loop si sblocca). Un exit != 0 di ffmpeg non dovuto a uno stop volontario viene segnalato come `Failed`. I drop dei frame vengono **accumulati tra i reader** (non azzerati al resize).
 
 ### 7.7 Video2X — motore alternativo opzionale (`core/src/upscaler.rs`)
 
 Veyra richiede Proton, il layer Vulkan e una GPU NVIDIA: un ecosistema fragile. Il **secondo motore** di upscaling usa [Video2X](https://github.com/K4yt3x/video2x), upscaler AI nativo per Linux (Real-ESRGAN / Real-CUGAN / libplacebo), senza Proton né Veyra.
 
-- `Video2xParams`: binario (PATH o percorso impostato), input, output, processore, scala (2–4×), argomenti extra; `build_video2x_args` produce `-i/-o/-p/-s` (verificato da unit test).
-- `start_video2x` lancia il binario tramite il runner generico con `ProgressParser::Percent`, che interpreta l'output di video2x (`50%|█████| 25/50`) e lo traduce in `Event::Progress{percent}` per la barra di progresso della GUI (`parse_percent_from_line`, pure function testata).
-- `video2x_available` controlla il PATH (o il percorso assoluto impostato); se manca, `not_found_message` spiega che è **opzionale** e come installarlo.
+- `Video2xParams`: binario (PATH o percorso impostato), input, output, processore, scala (2–4× nel pannello GUI; il core accetta qualsiasi valore > 1), argomenti extra; `build_video2x_args` produce `-i/-o/-p/-s` (verificato da unit test, inclusi i rami di omissione).
+- `start_video2x`: guardie in ordine — binario disponibile, input esistente, **output ≠ sorgente** (stessa regola del resto del progetto: `validate::paths_refer_to_same_file`; senza questo guard video2x troncherebbe il video originale).
+- `video2x_available`: PATH per i soli nomi semplici; un percorso **con separatori** (anche relativo, `./tools/video2x`) viene risolto rispetto al CWD, come farebbe `Command::new`.
+- Il binario viene lanciato tramite il runner generico con `ProgressParser::Percent` e in un **process group dedicato** (`Command::process_group(0)`): il pulsante ⏹ Ferma fa `killpg` e portarsi dietro anche i worker spawnati da video2x, che altrimenti resterebbero orfani attivi.
+- **Progresso**: video2x usa barre tqdm/indicatif su **stderr** ridisegnate con `\r` (senza newline fino a fine job). Il parser Percent usa quindi lo stesso spezzatore `\r`/`\n` di ffmpeg (`for_each_line_cr_aware` in `runner.rs`, UTF-8 lossy) su **entrambi** gli stream, e la funzione `parse_percent_from_line` è conservativa per evitare falsi positivi: accetta solo (1) barre tqdm `NN%|`, (2) righe con parola "progress", (3) righe composte *solo* da una percentuale — "model loaded 100%" resta un log e non fa ballare la barra.
+- `not_found_message` spiega che è **opzionale** e come installarlo.
 
-Il motore si sceglie con i radio **"Veyra (Proton/RTX)" | "Video2X (nativo)"** in cima al pannello di upscaling (persistito in `AppSettings.upscaler_engine`, default `veyra`) e anche nella sezione **"Upscaling (opzionale)"** delle impostazioni, che contiene pure il percorso del binario (`video2x_path`). Il pannello Video2X condivide la scelta del video (`input_for_veyra`) ma ha stato, log e progresso propri.
+Il motore si sceglie con i radio **"Veyra (Proton/RTX)" | "Video2X (nativo)"** in cima al pannello di upscaling (persistito in `AppSettings.upscaler_engine`, default `veyra`) e anche nella sezione **"Upscaling (opzionale)"** delle impostazioni, che contiene pure il percorso del binario (`video2x_path`). Il valore letto dal disco viene **normalizzato** (`Storage::normalize_upscaler_engine`: trim + minuscole, valori sconosciuti → `veyra`). I radio sono **disabilitati mentre una sessione è attiva** (cambiare motore nasconderebbe i controlli di stop) e la **tab dell'upscaling mostra sempre il motore attivo** (`main.rs`: "🪄 Upscaling · Veyra" o "· Video2X"). Il pannello Video2X condivide la scelta del video (`upscale_input`) ma ha stato, log e progresso propri; `video2x_available` è messo in cache (path → esito) per non scandire il PATH a ogni frame.
 
-**Regola di architettura**: Veyra, Video2X e Whisper sono tutti componenti *opzionali*. Le uniche dipendenze fondamentali del programma restano FFmpeg/FFprobe; ogni motore extra, se assente, degrada a un messaggio chiaro senza bloccare il resto dell'app.
+**Regola di architettura**: Veyra, Video2X e Whisper sono tutti componenti *opzionali*. Le uniche dipendenze fondamentali del programma restano FFmpeg/FFprobe; ogni motore extra, se assente, degrada a un messaggio chiaro senza bloccare il resto dell'app. Alla chiusura dell'app, `Drop for FfGuiApp` (`main.rs`) ferma le sessioni attive per non lasciare processi orfani. Gli output incompleti (annullati o terminati con errore) vengono **rinominati `*.partial`** con log + toast, per non confonderli con elaborazioni finite.
+
+### 7.8 Come si usa Video2X (guida pratica)
+
+**1. Installazione (una volta sola, opzionale)**
+
+- Scarica la release da <https://github.com/K4yt3x/video2x/releases> (pacchetto Linux: `video2x-<ver>-linux-x86_64.tar.gz` con binario + modelli).
+- Scompatta dove vuoi, ad esempio `~/opt/video2x/`, e rendi eseguibile il binario: `chmod +x video2x`.
+- Oppure mettilo nel `PATH` (es. `~/.local/bin/`) e non devi configurare nulla.
+- Dipendenze interne: video2x porta con sé i modelli; ha bisogno di una GPU con driver Vulkan (o CPU per libplacebo) — nessuna dipendenza aggiuntiva per il resto di DPC.
+
+**2. Configurazione in DPC**
+
+- Pannello 🪄 Upscaling → radio **Video2X (nativo)** in cima (oppure ⚙ Impostazioni → sezione "Upscaling (opzionale)").
+- Se non è nel PATH: **"Binario video2x:" → Sfoglia…** e punta al binario (o AppImage). La label passa a "🟢 Video2X disponibile".
+
+**3. Uso dalla GUI**
+
+1. "📁 Scegli video…" → il sorgente (il campo è condiviso con Veyra: si chiama `upscale_input`).
+2. Opzionalmente "📁 File di uscita…": altrimenti viene usato `<input>-upscaled.<ext>` accanto al sorgente. **L'uscita non può coincidere con il sorgente** (errore bloccante, protegge l'originale).
+3. Scegli il **processore** (`realesrgan` consigliato per qualità/giù bilanciato; `realcugan` per anime/disegni; `libplacebo` per upscale "classico" via shader), il **fattore di scala** (2×–4×) ed eventuali **argomenti extra** (verbatim al binario, es. `--verbose`).
+4. **▶ Avvia Video2X**: la barra mostra il progresso letto dalle barre tqdm; il log sotto mostra l'output completo. **⏹ Ferma** interrompe l'intero process group; un output incompleto viene rinominato `*.partial`.
+5. Nota: Video2X usa i modelli a seconda dell'impostazione nel suo file YAML/config (`~/.config/video2x/video2x.yaml`): i preset di DPC selezionano solo il processore, i parametri fine restano al tool.
+
+**4. Equivalente da terminale** (cosa fa DPC, per debug):
+
+```bash
+video2x -i input.mp4 -o output-upscaled.mp4 -p realesrgan -s 2
+```
+
+**5. Risoluzione dei problemi**
+
+- *"Video2X non trovato"* → componente opzionale: installalo o imposta il percorso; il resto del programma funziona comunque.
+- Spawn fallito su un file "disponibile" → verifica il bit eseguibile (`chmod +x`) e che l'AppImage abbia i suoi FUSE.
+- Errore al primo avvio con `-s` → alcune versioni 6.x collocano il fattore di scala nel file YAML per-processore: rimuovi lo scala dal pannello (lascia 2) e configuralo nel YAML, oppure passa gli argomenti corretti nel campo "Argomenti extra".
+- Processo apparentemente vivo ma barra ferma → guarda il log nel pannello: i log arrivano anche quando la percentuale no (righe senza pattern riconosciuti).
 
 ---
 

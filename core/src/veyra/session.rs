@@ -47,6 +47,10 @@ pub struct SessionHandle {
     cancel_all: Arc<AtomicBool>,
     stop_encoding: Arc<AtomicBool>,
     children: Arc<Mutex<Vec<Child>>>,
+    /// L'encoder ffmpeg corrente: registrato qui per poterlo uccidere anche
+    /// quando il thread di sessione è bloccato in write_all su una pipe morta
+    /// (kill → pipe rotta → il write fallisce e il loop si sblocca).
+    encoder: Arc<Mutex<Option<Child>>>,
 }
 
 impl SessionHandle {
@@ -59,6 +63,11 @@ impl SessionHandle {
     pub fn cancel(&self) {
         self.cancel_all.store(true, Ordering::SeqCst);
         self.stop_encoding();
+        if let Ok(mut enc) = self.encoder.lock() {
+            if let Some(ref mut c) = *enc {
+                let _ = c.kill();
+            }
+        }
         if let Ok(mut kids) = self.children.lock() {
             for c in kids.iter_mut() {
                 let _ = c.kill();
@@ -121,11 +130,13 @@ pub fn start(params: StartParams, sender: Sender<VeyraEvent>) -> Result<SessionH
     let cancel_all = Arc::new(AtomicBool::new(false));
     let stop_encoding = Arc::new(AtomicBool::new(false));
     let children = Arc::new(Mutex::new(Vec::<Child>::new()));
+    let encoder: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
 
     let handle = SessionHandle {
         cancel_all: cancel_all.clone(),
         stop_encoding: stop_encoding.clone(),
         children: children.clone(),
+        encoder: encoder.clone(),
     };
 
     let tx = sender;
@@ -134,7 +145,7 @@ pub fn start(params: StartParams, sender: Sender<VeyraEvent>) -> Result<SessionH
     std::thread::Builder::new()
         .name("veyra-session".into())
         .spawn(move || {
-            run_session(thread_params, proton, veyra_exe, layer_dir_for_thread, shm_name, tx, cancel_all, stop_encoding, children);
+            run_session(thread_params, proton, veyra_exe, layer_dir_for_thread, shm_name, tx, cancel_all, stop_encoding, children, encoder);
         })
         .map_err(|e| format!("impossibile avviare il thread di sessione: {}", e))?;
 
@@ -152,6 +163,7 @@ fn run_session(
     cancel_all: Arc<AtomicBool>,
     stop_encoding: Arc<AtomicBool>,
     children: Arc<Mutex<Vec<Child>>>,
+    encoder: Arc<Mutex<Option<Child>>>,
 ) {
     let log = |line: String| {
         let _ = tx.send(VeyraEvent::Log { line });
@@ -286,11 +298,13 @@ fn run_session(
     // ---- cattura + encoding, con riavvio se Veyra ridimensiona la finestra ---
     let mut part: u32 = 0;
     let mut frames: u64 = 0;
+    let mut dropped_total: u64 = 0;
     let mut failure: Option<String> = None;
     let mut exit_code: i32 = 0;
-    // (percorso, frame codificati) di ogni parte: serve per scartare a fine
-    // sessione le "parti inutili" (poche decine di frame) lasciate da un resize.
-    let mut part_records: Vec<(PathBuf, u64)> = Vec::new();
+    // (percorso, frame codificati, geometria) di ogni parte: serve per scartare
+    // a fine sessione le "parti inutili" (poche decine di frame) lasciate da un
+    // resize e per decidere se le parti valide si possono concatenare.
+    let mut part_records: Vec<(PathBuf, u64, (u32, u32))> = Vec::new();
 
     'parts: loop {
         let info = reader.info();
@@ -386,6 +400,12 @@ fn run_session(
             });
         }
 
+        let mut stdin = enc.stdin.take().expect("stdin ffmpeg");
+        // Registra l'encoder nel campo killabile dal `cancel()`: se il thread
+        // resta bloccato in write_all su una pipe morta, il kill rompe la pipe
+        // e il write fallisce subito invece di bloccare la sessione per sempre.
+        *encoder.lock().expect("encoder mutex") = Some(enc);
+
         // ---- loop di cattura della parte corrente -----------------------------
         // Il bridge consegna un frame ogni volta che Veyra ne presenta uno nuovo,
         // a un ritmo NON costante (anche 2000+ fps quando tutto si muove, 0 fps
@@ -395,7 +415,6 @@ fn run_session(
         // scrive l'ultimo frame catturato; se in un tick non ne arriva nessuno
         // si duplica il precedente. Il risultato ha durata reale e framerate
         // costante, senza buchi né accelerazioni.
-        let mut stdin = enc.stdin.take().expect("stdin ffmpeg");
         let mut frame_buf = Vec::with_capacity(info.width as usize * info.height as usize * 8);
         let mut last_report = std::time::Instant::now();
         let mut restart = false;
@@ -407,6 +426,23 @@ fn run_session(
         let mut tick_anchor: Option<std::time::Instant> = None;
         // Ultimo frame catturato (già convertito nel formato per ffmpeg).
         let mut latest_frame: Vec<u8> = Vec::with_capacity(frame_buf.capacity());
+
+        // Gestione uniforme degli errori del bridge: SHM_RECREATED → riavvio
+        // della parte con nuova geometria (in QUALSIASI fase, anche durante
+        // l'attesa del primo frame); "annullato" → silenzioso; altro → failure.
+        let bridge_err = |e: String, restart: &mut bool, failure: &mut Option<String>| -> bool {
+            if e == SHM_RECREATED && !cancel_all.load(Ordering::SeqCst) && !stop_encoding.load(Ordering::SeqCst) {
+                // Veyra ha ridimensionato la finestra: il layer ha ricreato
+                // la shm. Chiudiamo la parte corrente e ripartiamo.
+                log("la finestra di Veyra è cambiata: riavvio la cattura con la nuova geometria".into());
+                *restart = true;
+                return false; // non fatale
+            }
+            if e != "annullato" {
+                *failure = Some(format!("lettura bridge: {}", e));
+            }
+            true // fatale (o richiesta di stop): esce dal loop
+        };
 
         loop {
             if cancel_all.load(Ordering::SeqCst) {
@@ -431,9 +467,9 @@ fn run_session(
                         }
                         Ok(None) => {}
                         Err(e) => {
-                            if e != "annullato" {
-                                failure = Some(format!("lettura bridge: {}", e));
-                            }
+                            // SHM_RECREATED → restart=true e si esce: il codice
+                            // dopo il loop riapre il bridge e riparte.
+                            bridge_err(e, &mut restart, &mut failure);
                             break;
                         }
                     }
@@ -464,16 +500,7 @@ fn run_session(
                 }
             }
             if let Some(e) = read_err {
-                if e == SHM_RECREATED && !cancel_all.load(Ordering::SeqCst) && !stop_encoding.load(Ordering::SeqCst) {
-                    // Veyra ha ridimensionato la finestra: il layer ha ricreato
-                    // la shm. Chiudiamo la parte corrente e ripartiamo.
-                    log("la finestra di Veyra è cambiata: riavvio la cattura con la nuova geometria".into());
-                    restart = true;
-                    break;
-                }
-                if e != "annullato" {
-                    failure = Some(format!("lettura bridge: {}", e));
-                }
+                bridge_err(e, &mut restart, &mut failure);
                 break;
             }
 
@@ -487,13 +514,47 @@ fn run_session(
             }
             part_frames += 1;
             frames += 1;
+
+            // Recupero del drift: se l'encoder è andato lento (write bloccanti,
+            // conversione CPU pesante) e siamo indietro rispetto ai tick attesi,
+            // riempiamo i tick mancanti con duplicati: la durata resta quella
+            // reale invece di accelerare. Se il ritardo è enorme (> 5 s), è
+            // meglio ri-ancorare che generare minuti di freeze consecutivi.
+            if let Some(anchor) = tick_anchor {
+                let expected = ((anchor.elapsed().as_secs_f64()) * fps_f).floor() as u64;
+                if expected > part_frames + 1 {
+                    let gap = expected - (part_frames + 1);
+                    let max_gap = (fps_f as u64) * 5;
+                    if gap <= max_gap {
+                        if gap >= 2 {
+                            log(format!("encoder in ritardo di {} tick: recupero con frame duplicati", gap));
+                        }
+                        for _ in 0..gap {
+                            if stdin.write_all(&latest_frame).is_err() {
+                                failure = Some("ffmpeg ha chiuso lo stdin (encoder morto?)".into());
+                                break;
+                            }
+                            part_frames += 1;
+                            frames += 1;
+                        }
+                    } else {
+                        log(format!(
+                            "encoder indietro di {:.1} s: ri-ancoro il pacing (il video risultrà accorciato di tale lasso)",
+                            (gap as f64) / fps_f
+                        ));
+                        tick_anchor = Some(std::time::Instant::now() - tick * (part_frames as u32));
+                    }
+                }
+            }
+
             if last_report.elapsed() >= Duration::from_millis(500) {
-                let _ = tx.send(VeyraEvent::Progress { frames, dropped: reader.dropped() });
+                let _ = tx.send(VeyraEvent::Progress { frames, dropped: dropped_total + reader.dropped() });
                 last_report = std::time::Instant::now();
             }
         }
         drop(stdin);
 
+        let mut enc = encoder.lock().expect("encoder mutex").take().expect("encoder non registrato");
         exit_code = match enc.wait() {
             Ok(status) => status.code().unwrap_or(-1),
             Err(e) => {
@@ -501,10 +562,18 @@ fn run_session(
                 return;
             }
         };
-        let _ = tx.send(VeyraEvent::Progress { frames, dropped: reader.dropped() });
-        part_records.push((out_path.clone(), part_frames));
+        if exit_code != 0 && failure.is_none() && !cancel_all.load(Ordering::SeqCst) && !stop_encoding.load(Ordering::SeqCst) {
+            // ffmpeg è morto da solo a metà parte (write sempre riusciti): non
+            // è uno stop volontario, va segnalato come fallimento.
+            failure = Some(format!("encoder ffmpeg terminato con codice {} (parte {})", exit_code, part + 1));
+        }
+        let _ = tx.send(VeyraEvent::Progress { frames, dropped: dropped_total + reader.dropped() });
+        part_records.push((out_path.clone(), part_frames, (info.width, info.height)));
         log(format!("parte {} completata: {} frame codificati", part + 1, part_frames));
         if restart {
+            // I drop del reader chiuso vanno sommati al totale della sessione
+            // (i progress della prossima parte mostrerebbero solo i propri).
+            dropped_total += reader.dropped();
             reader = match BridgeReader::open(&shm_name, Duration::from_secs(300), &cancel_all) {
                 Ok(r) => r,
                 Err(e) => {
@@ -520,33 +589,73 @@ fn run_session(
         break;
     }
 
-    // ---- pulizia delle parti inutili ----------------------------------------
+    // ---- pulizia delle parti inutili e ricomposizione -----------------------
     // Una parte con pochissimi frame è un artefatto di cattura (tipicamente un
     // resize di finestra avvenuto subito dopo l'avvio): va eliminata, altrimenti
-    // resta sul disco un video di pochi frame che sembra "perso". Se l'output
-    // principale è junk e c'è una parte valida, promuovila al nome principale.
+    // resta sul disco un video di pochi frame che sembra "perso". Le parti
+    // valide vengono poi ricomposte: se hanno la STESSA geometria si concatenano
+    // con il demuxer concat di ffmpeg (-c copy, senza ricodifica); se le
+    // geometrie differiscono restano file separati (un concat richiederebbe
+    // il rescale, che qui non è desiderato) con un log che lo spiega.
     const MIN_VALID_FRAMES: u64 = 5;
-    let main_frames = part_records.first().map(|(_, f)| *f).unwrap_or(0);
-    let mut valid_parts: Vec<(PathBuf, u64)> = Vec::new();
-    for (path, f) in &part_records {
+    let main_frames = part_records.first().map(|(_, f, _)| *f).unwrap_or(0);
+    let mut valid_parts: Vec<(PathBuf, u64, (u32, u32))> = Vec::new();
+    for (path, f, geo) in &part_records {
         if *f < MIN_VALID_FRAMES {
-            let _ = std::fs::remove_file(path);
-            log(format!("eliminata parte inutile {} ({} frame)", path.display(), f));
+            if std::fs::remove_file(path).is_ok() {
+                log(format!("eliminata parte inutile {} ({} frame)", path.display(), f));
+            } else {
+                log(format!("ATTENZIONE: impossibile eliminare la parte inutile {}", path.display()));
+            }
         } else {
-            valid_parts.push((path.clone(), *f));
+            valid_parts.push((path.clone(), *f, *geo));
         }
     }
-    if main_frames < MIN_VALID_FRAMES {
-        if let Some((first_path, f)) = valid_parts.first() {
-            log(format!(
-                "l'output principale ha {} frame: promuovo la parte valida {} ({} frame)",
-                main_frames,
-                first_path.display(),
-                f
-            ));
-            let _ = std::fs::rename(first_path, &params.output);
+
+    let same_geometry = valid_parts.iter().all(|(_, _, g)| *g == valid_parts.first().map(|(_, _, g)| *g).unwrap_or_default());
+    if valid_parts.len() >= 2 && !same_geometry {
+        log(
+            "le parti valide hanno geometrie diverse (resize): restano file separati, unirle richiederebbe una ricodifica".into(),
+        );
+    }
+
+    let mut removed_parts: Vec<PathBuf> = Vec::new();
+
+    if valid_parts.len() >= 2 && same_geometry {
+        let parts: Vec<PathBuf> = valid_parts.iter().map(|(p, _, _)| p.clone()).collect();
+        match concat_parts(&params.ffmpeg, &parts, &params.output) {
+            Ok(()) => {
+                log(format!("ricomposte {} parti valide in {}", parts.len(), params.output.display()));
+                removed_parts = parts;
+            }
+            Err(e) => {
+                log(format!("concat delle parti fallito ({}): le parti restano file separati", e));
+            }
+        }
+    }
+
+    if main_frames < MIN_VALID_FRAMES && !removed_parts.contains(&params.output) {
+        if let Some((first_path, f, _)) = valid_parts.first() {
+            if std::fs::rename(first_path, &params.output).is_ok() {
+                log(format!(
+                    "l'output principale ha {} frame: promuovo la parte valida {} ({} frame)",
+                    main_frames,
+                    first_path.display(),
+                    f
+                ));
+                removed_parts.push(first_path.clone());
+            } else {
+                log(format!("ATTENZIONE: impossibile promuovere la parte {}", first_path.display()));
+            }
         } else {
             log("nessun frame utile catturato: nessun file di output".into());
+        }
+    }
+
+    // Rimuovi le parti consumate dalla concat (mai il file di output stesso).
+    for p in removed_parts {
+        if p != params.output {
+            let _ = std::fs::remove_file(&p);
         }
     }
 
@@ -565,4 +674,60 @@ fn part_path(out: &std::path::Path, part: u32) -> PathBuf {
         None => format!("{}-parte{}", stem, part + 1),
     };
     out.with_file_name(name)
+}
+
+/// Concatena le parti valide con il demuxer concat di ffmpeg (`-c copy`, senza
+/// ricodifica): le parti sono coerenti tra loro per costruzione (stesso encoder
+/// e, precondizione del chiamante, stessa geometria). Scrive su un file
+/// temporaneo e promuove a `output` solo se la concat è riuscita, così un
+/// errore non distrugge mai l'output principale.
+fn concat_parts(ffmpeg: &str, parts: &[PathBuf], output: &std::path::Path) -> Result<(), String> {
+    let list_path = output.with_extension("concat-list.txt");
+    let mut list = String::new();
+    for p in parts {
+        // escaping alla sintassi delle direttive ffmpeg: apostrofo raddoppiato
+        let quoted = format!("'{}'", p.display().to_string().replace('\'', "'\\''"));
+        list.push_str(&format!("file {}\n", quoted));
+    }
+    std::fs::write(&list_path, &list).map_err(|e| format!("lista concat: {}", e))?;
+
+    let ext = output
+        .extension()
+        .map(|e| e.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "mkv".into());
+    let tmp = output.with_file_name(format!(
+        "{}-concat-tmp.{}",
+        output.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+        ext
+    ));
+
+    let status = Command::new(ffmpeg)
+        .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i"])
+        .arg(&list_path)
+        .arg("-c")
+        .arg("copy")
+        .arg(&tmp)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+
+    let _ = std::fs::remove_file(&list_path);
+
+    match status {
+        Ok(s) if s.success() => {
+            std::fs::rename(&tmp, output).map_err(|e| {
+                let _ = std::fs::remove_file(&tmp);
+                format!("promozione output: {}", e)
+            })?;
+            Ok(())
+        }
+        Ok(s) => {
+            let _ = std::fs::remove_file(&tmp);
+            Err(format!("ffmpeg concat exit {}", s.code().unwrap_or(-1)))
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            Err(e.to_string())
+        }
+    }
 }

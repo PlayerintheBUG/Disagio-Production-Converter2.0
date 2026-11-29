@@ -86,14 +86,26 @@ pub fn render(ctx: &egui::Context, app: &mut FfGuiApp) {
 
                     ui.horizontal(|ui| {
                         ui.label(app.t("settings.upscaler_engine"));
+                        // Cambiare motore mentre una sessione è attiva nasconderebbe
+                        // i controlli di stop: meglio disabilitare la scelta.
+                        let busy = app.veyra.session_alive || app.veyra.v2x_running;
                         let is_v2x = app.settings.upscaler_engine == "video2x";
-                        if ui.radio(!is_v2x, "Veyra (Proton/RTX)").clicked() {
+                        if ui
+                            .add_enabled(!busy, egui::RadioButton::new(!is_v2x, app.t("upscale.engine.veyra")))
+                            .clicked()
+                        {
                             app.settings.upscaler_engine = "veyra".into();
                             settings_modified = true;
                         }
-                        if ui.radio(is_v2x, "Video2X (nativo)").clicked() {
+                        if ui
+                            .add_enabled(!busy, egui::RadioButton::new(is_v2x, app.t("upscale.engine.video2x")))
+                            .clicked()
+                        {
                             app.settings.upscaler_engine = "video2x".into();
                             settings_modified = true;
+                        }
+                        if busy {
+                            ui.label(RichText::new(app.t("upscale.busy_hint")).small().weak());
                         }
                     });
 

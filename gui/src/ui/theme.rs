@@ -14,11 +14,19 @@ pub const THEMES: &[(&str, &str)] = &[
     ("matrix", "🟢 Matrix"),
     ("sunset", "🌅 Sunset"),
     ("ocean", "🌊 Ocean"),
+    ("cyberpunk", "⚡ Cyberpunk"),
 ];
 
 /// Applica il tema con il dato id. Sconosciuto → default scuro di egui.
 pub fn apply_theme(ctx: &egui::Context, theme_id: &str) {
-    let visuals = match theme_id {
+    ctx.set_visuals(theme_visuals(theme_id));
+}
+
+/// Visuals del tema richiesto. Separato da `apply_theme` per poterlo testare:
+/// THEMES e il match su stringa non sono collegati a compile-time e un id
+/// senza braccio renderebbe Dark in silenzio.
+pub fn theme_visuals(theme_id: &str) -> Visuals {
+    match theme_id {
         "light" => light(),
         "midnight" => midnight(),
         "synthwave" => synthwave(),
@@ -27,9 +35,29 @@ pub fn apply_theme(ctx: &egui::Context, theme_id: &str) {
         "matrix" => matrix(),
         "sunset" => sunset(),
         "ocean" => ocean(),
+        "cyberpunk" => cyberpunk(),
         _ => dark(),
-    };
-    ctx.set_visuals(visuals);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Ogni tema in THEMES deve produrre Visuals DIVERSE dal fallback dark
+    /// (tranne "dark" stesso): coglie l'errore classico di aggiungere la voce
+    /// a THEMES senza il braccio nel match, che rende Dark senza errori.
+    #[test]
+    fn test_every_theme_differs_from_dark_fallback() {
+        let fallback = format!("{:?}", dark());
+        for (id, _label) in THEMES {
+            if *id == "dark" {
+                continue;
+            }
+            let visuals = format!("{:?}", theme_visuals(id));
+            assert_ne!(visuals, fallback, "il tema '{}' rende identico al fallback dark: braccio mancante in theme_visuals?", id);
+        }
+    }
 }
 
 fn base(mut v: Visuals) -> Visuals {
@@ -153,5 +181,23 @@ fn ocean() -> Visuals {
     v.hyperlink_color = Color32::from_rgb(0, 200, 220);
     v.widgets = widgets(Color32::from_rgb(14, 56, 70), Color32::from_rgb(18, 72, 90), Color32::from_rgb(0, 200, 220));
     select(&mut v, Color32::from_rgb(0, 200, 220));
+    base(v)
+}
+
+/// Cyberpunk: notti notturne quasi nere, ciano neon per gli accenti e
+/// magenta/giallo per selezione e link. Ispirato a Cyberpunk 2077.
+fn cyberpunk() -> Visuals {
+    let mut v = Visuals::dark();
+    v.panel_fill = Color32::from_rgb(12, 10, 26);
+    v.window_fill = Color32::from_rgb(18, 14, 34);
+    v.extreme_bg_color = Color32::from_rgb(8, 6, 18);
+    v.faint_bg_color = Color32::from_rgb(24, 18, 44);
+    v.hyperlink_color = Color32::from_rgb(0, 240, 255);
+    v.widgets = widgets(
+        Color32::from_rgb(34, 26, 62),
+        Color32::from_rgb(48, 36, 88),
+        Color32::from_rgb(0, 240, 255),
+    );
+    select(&mut v, Color32::from_rgb(255, 42, 109));
     base(v)
 }

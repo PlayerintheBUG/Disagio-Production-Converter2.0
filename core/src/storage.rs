@@ -227,12 +227,26 @@ impl Storage {
         Self::config_dir().join("settings.json")
     }
 
+    /// Normalizza il valore di `upscaler_engine` letto dal disco: accetta solo
+    /// "veyra" e "video2x" (trim + minuscole); qualsiasi altro valore corrotto
+    /// torna al default "veyra" senza riscrivere il file.
+    pub fn normalize_upscaler_engine(settings: &mut AppSettings) {
+        let engine = settings.upscaler_engine.trim().to_lowercase();
+        settings.upscaler_engine = match engine.as_str() {
+            "video2x" => "video2x".to_string(),
+            _ => "veyra".to_string(),
+        };
+    }
+
     pub fn load_settings() -> AppSettings {
         let path = Self::settings_file_path();
         if path.exists() {
             if let Ok(content) = fs::read_to_string(&path) {
-                match serde_json::from_str(&content) {
-                    Ok(settings) => return settings,
+                match serde_json::from_str::<AppSettings>(&content) {
+                    Ok(mut settings) => {
+                        Self::normalize_upscaler_engine(&mut settings);
+                        return settings;
+                    }
                     Err(e) => {
                         eprintln!(
                             "Warning: Failed to parse settings.json ({}), backing up to settings.json.bak",
@@ -357,6 +371,21 @@ mod tests {
         let deserialized: AppSettings = serde_json::from_str(old).unwrap();
         assert_eq!(deserialized.theme, "midnight");
         assert_eq!(deserialized.ui_language, "it");
+        // retrocompatibilità dei campi upscaling aggiunti dopo
+        assert_eq!(deserialized.upscaler_engine, "veyra");
+        assert_eq!(deserialized.video2x_path, None);
+    }
+
+    #[test]
+    fn test_upscaler_engine_normalization() {
+        let mut s = AppSettings::default();
+        s.upscaler_engine = "  Video2X ".into();
+        Storage::normalize_upscaler_engine(&mut s);
+        assert_eq!(s.upscaler_engine, "video2x");
+
+        s.upscaler_engine = "valore-corrotto".into();
+        Storage::normalize_upscaler_engine(&mut s);
+        assert_eq!(s.upscaler_engine, "veyra");
     }
 
     #[test]
