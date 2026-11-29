@@ -36,6 +36,21 @@ make                                 # produce libvbridge.so e vbridge_reader
 python3 tools/test_reader.py        # smoke test del reader (nessuna GPU richiesta)
 ```
 
+## Integrazione in DPC 2.0 (GUI)
+
+DPC 2.0 include il bridge nativamente: la tab **🪄 Upscaling (Veyra)** della GUI
+avvia Veyra sotto Proton, aggancia il layer e codifica con NVENC senza passare
+dallo script. I percorsi (cartella Veyra, Proton, layer compilato) si impostano
+nel pannello e vengono salvati nelle impostazioni.
+
+```fish
+# compila il layer e il reader, poi lancia la GUI
+cd veyra-bridge && make; cd ..
+cargo run -p ffgui
+```
+
+Lo script fish qui sotto resta utile per debug manuale o uso da terminale.
+
 ## Uso (fish)
 
 ```fish
