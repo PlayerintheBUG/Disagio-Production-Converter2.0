@@ -12,6 +12,9 @@ pub const VB_MAGIC: u32 = 0x4752_4256; // 'VBRG' little endian
 const VB_HEADER_SIZE: usize = 4096;
 const VB_SLOT_META: usize = 64;
 
+/// Errore distintivo: il layer ha ricreato la shm (resize) e va riaperta.
+pub const SHM_RECREATED: &str = "shm ricreata (geometria cambiata)";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BridgeFormat {
     Bgra8,
@@ -89,6 +92,7 @@ const _: () = {
 
 pub struct BridgeReader {
     mmap: ShmMmap,
+    shm_path: String,
     info: BridgeInfo,
     frame_size: usize,
     data_base: usize,
@@ -99,6 +103,8 @@ pub struct BridgeReader {
 struct ShmMmap {
     ptr: *mut u8,
     len: usize,
+    dev: u64,
+    ino: u64,
 }
 
 unsafe impl Send for ShmMmap {}
@@ -111,13 +117,18 @@ impl ShmMmap {
         if len < VB_HEADER_SIZE + 2 * VB_SLOT_META {
             return Err("shm troppo piccola".into());
         }
+        let (dev, ino) = {
+            use std::os::unix::fs::MetadataExt;
+            let m = file.metadata().map_err(|e| e.to_string())?;
+            (m.dev(), m.ino())
+        };
         let ptr = unsafe {
             libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_SHARED, file.as_raw_fd(), 0)
         };
         if ptr == libc::MAP_FAILED {
             return Err("mmap fallita".into());
         }
-        Ok(Self { ptr: ptr as *mut u8, len })
+        Ok(Self { ptr: ptr as *mut u8, len, dev, ino })
     }
 
     fn as_slice(&self) -> &[u8] {
@@ -194,11 +205,22 @@ impl BridgeReader {
         }
         Ok(Self {
             mmap,
+            shm_path: path,
             info: BridgeInfo { width, height, format, slots },
             frame_size,
             data_base: VB_HEADER_SIZE + slots as usize * VB_SLOT_META,
             next_seq: 0,
         })
+    }
+
+    /// true se il file su /dev/shm è stato ricreato dal layer (resize della
+    /// finestra di Veyra): la nostra mmap punta ancora alla vecchia.
+    fn shm_recreated(&self) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        match std::fs::metadata(&self.shm_path) {
+            Ok(m) => m.ino() != self.mmap.ino || m.dev() != self.mmap.dev,
+            Err(_) => false,
+        }
     }
 
     pub fn info(&self) -> BridgeInfo {
@@ -222,6 +244,7 @@ impl BridgeReader {
     /// 8/10-bit, P010 per scRGB fp16. Restituisce il numero di sequenza.
     pub fn next_frame(&mut self, out: &mut Vec<u8>, cancel: &std::sync::atomic::AtomicBool) -> Result<u64, String> {
         let mut seq = self.next_seq + 1;
+        let mut last_poll = std::time::Instant::now();
         loop {
             if cancel.load(Ordering::SeqCst) {
                 return Err("annullato".into());
@@ -234,6 +257,12 @@ impl BridgeReader {
                 self.next_seq = latest - 1;
                 seq = latest;
                 break;
+            }
+            if last_poll.elapsed() >= Duration::from_millis(500) {
+                last_poll = std::time::Instant::now();
+                if self.shm_recreated() {
+                    return Err(SHM_RECREATED.into());
+                }
             }
             std::thread::sleep(Duration::from_micros(500));
         }

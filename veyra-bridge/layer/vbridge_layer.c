@@ -66,7 +66,8 @@ struct VbSwapchainState {
     VkFormat format;
     uint32_t fourcc;
     uint32_t bytes_pp;
-    struct VbSwapchainState *next;
+    struct VbDevice *owner;
+    struct VbSwapchainState *next; /* registro globale g_scs */
 };
 
 struct VbDevice {
@@ -108,13 +109,14 @@ struct VbDevice {
     uint8_t *shm;
     size_t shm_size;
     struct VbHeader *hdr;
-    pthread_mutex_t lock;
     struct VbDevice *next;
 };
 
 static struct VbDevice *g_devices;
+static struct VbSwapchainState *g_scs; /* registro globale: sotto winevulkan gli handle di coda si condividono tra device, il lookup per-device trova il device sbagliato */
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static PFN_vkGetInstanceProcAddr g_next_gipa;
+static VkInstance g_instance; /* per lookup di funzioni physical-device tramite la catena */
 static int g_verbose = -1;
 
 static void vb_log(const char *fmt, ...) {
@@ -157,8 +159,8 @@ static struct VbDevice *vb_find_device(VkDevice dev) {
     return NULL;
 }
 
-static struct VbSwapchainState *vb_find_swapchain(struct VbDevice *d, VkSwapchainKHR sc) {
-    for (struct VbSwapchainState *s = d->swapchains; s; s = s->next)
+static struct VbSwapchainState *vb_find_swapchain_global(VkSwapchainKHR sc) {
+    for (struct VbSwapchainState *s = g_scs; s; s = s->next)
         if (s->handle == sc) return s;
     return NULL;
 }
@@ -184,10 +186,10 @@ static int vb_queue_family_of(struct VbDevice *d, VkQueue queue, uint32_t *famil
 
 /* Fallback: first queue family exposing GRAPHICS | TRANSFER. */
 static void vb_resolve_fallback_family(struct VbDevice *d) {
-    if (d->family_resolved || !d->physical || !g_next_gipa) return;
+    if (d->family_resolved || !d->physical || !g_next_gipa || !g_instance) return;
     d->family_resolved = 1;
     PFN_vkGetPhysicalDeviceQueueFamilyProperties gq = (PFN_vkGetPhysicalDeviceQueueFamilyProperties)g_next_gipa(
-        (VkInstance)(uintptr_t)d->physical, "vkGetPhysicalDeviceQueueFamilyProperties");
+        g_instance, "vkGetPhysicalDeviceQueueFamilyProperties");
     if (!gq) return;
     uint32_t n = 0;
     gq(d->physical, &n, NULL);
@@ -200,6 +202,16 @@ static void vb_resolve_fallback_family(struct VbDevice *d) {
             break;
         }
     free(props);
+}
+
+static void vb_shm_close(struct VbDevice *d) {
+    if (d->shm) {
+        munmap(d->shm, d->shm_size);
+        d->shm = NULL;
+        d->shm_size = 0;
+    }
+    d->hdr = NULL;
+    d->shm_ok = 0;
 }
 
 static int vb_shm_open_for(struct VbDevice *d, struct VbSwapchainState *s) {
@@ -259,6 +271,7 @@ static int vb_prepare_staging(struct VbDevice *d, uint32_t w, uint32_t h, uint32
     VkCommandPoolCreateInfo pci = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     pci.queueFamilyIndex = family;
     pci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+    vb_log("staging: CreateCommandPool...");
     r = d->next_CreateCommandPool(d->device, &pci, NULL, &d->cmd_pool);
     if (r != VK_SUCCESS) {
         vb_log("CreateCommandPool failed %d", r);
@@ -275,11 +288,17 @@ static int vb_prepare_staging(struct VbDevice *d, uint32_t w, uint32_t h, uint32
     }
     d->staging_bytes = (uint64_t)w * h * bytes_pp;
     d->staging_family = family;
+    vb_log("staging: GetPhysicalDeviceMemoryProperties...");
+    if (!g_next_gipa || !g_instance) {
+        vb_log("staging: catena istanza non disponibile");
+        return 0;
+    }
     PFN_vkGetPhysicalDeviceMemoryProperties gmp = (PFN_vkGetPhysicalDeviceMemoryProperties)g_next_gipa(
-        (VkInstance)(uintptr_t)d->physical, "vkGetPhysicalDeviceMemoryProperties");
+        g_instance, "vkGetPhysicalDeviceMemoryProperties");
     VkPhysicalDeviceMemoryProperties mp;
     if (gmp) gmp(d->physical, &mp);
     for (int i = 0; i < 2; i++) {
+        vb_log("staging[%d]: CreateBuffer...", i);
         VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         bi.size = d->staging_bytes;
         bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
@@ -307,6 +326,7 @@ static int vb_prepare_staging(struct VbDevice *d, uint32_t w, uint32_t h, uint32
             return 0;
         }
         ai.memoryTypeIndex = type;
+        vb_log("staging[%d]: AllocateMemory %zu...", i, (size_t)mr.size);
         r = d->next_AllocateMemory(d->device, &ai, NULL, &d->staging_mem[i]);
         if (r != VK_SUCCESS) {
             vb_log("AllocateMemory failed %d", r);
@@ -320,6 +340,8 @@ static int vb_prepare_staging(struct VbDevice *d, uint32_t w, uint32_t h, uint32
         if (!map) return 0;
         map(d->device, d->staging_mem[i], 0, VK_WHOLE_SIZE, 0, &d->staging_ptr[i]);
         VkFenceCreateInfo fi = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        // Segnalata: il primo WaitForFences in vb_copy_frame deve ritornare subito.
+        fi.flags = VK_FENCE_CREATE_SIGNALED_BIT;
         r = d->next_CreateFence(d->device, &fi, NULL, &d->fences[i]);
         if (r != VK_SUCCESS) {
             vb_log("CreateFence failed %d", r);
@@ -334,15 +356,22 @@ static int vb_prepare_staging(struct VbDevice *d, uint32_t w, uint32_t h, uint32
 static int vb_copy_frame(struct VbDevice *d, VkQueue queue, VkImage image, uint32_t w, uint32_t h,
                          uint32_t bytes_pp, void *dst) {
     uint32_t family;
+    static int logged_unknown_queue;
     if (!vb_queue_family_of(d, queue, &family)) {
+        if (!logged_unknown_queue) {
+            logged_unknown_queue = 1;
+            vb_log("copy: queue %p non registrata, uso family di fallback", (void *)queue);
+        }
         vb_resolve_fallback_family(d);
         family = d->capture_family;
     }
+    if (d->frame_seq < 3) vb_log("copy: frame %llu family=%u", (unsigned long long)d->frame_seq, family);
     if (!vb_prepare_staging(d, w, h, bytes_pp, family)) return 0;
 
     static uint32_t rotating;
     uint32_t idx = rotating++ & 1;
 
+    if (d->frame_seq < 3) vb_log("copy: attendo fence idx=%u (primo uso: deve essere segnalata)", idx);
     d->next_WaitForFences(d->device, 1, &d->fences[idx], VK_TRUE, UINT64_MAX);
     d->next_ResetFences(d->device, 1, &d->fences[idx]);
     d->next_ResetCommandBuffer(d->cmd_bufs[idx], 0);
@@ -385,21 +414,41 @@ static int vb_copy_frame(struct VbDevice *d, VkQueue queue, VkImage image, uint3
     VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
     si.commandBufferCount = 1;
     si.pCommandBuffers = &d->cmd_bufs[idx];
-    if (d->next_QueueSubmit(queue, 1, &si, d->fences[idx]) != VK_SUCCESS) return 0;
-    if (d->next_WaitForFences(d->device, 1, &d->fences[idx], VK_TRUE, 250000000ull) != VK_SUCCESS) return 0;
+    if (d->next_QueueSubmit(queue, 1, &si, d->fences[idx]) != VK_SUCCESS) {
+        vb_log("QueueSubmit fallito");
+        return 0;
+    }
+    if (d->frame_seq < 3) vb_log("copy: submit ok, attendo fence idx=%u", idx);
+    if (d->next_WaitForFences(d->device, 1, &d->fences[idx], VK_TRUE, 250000000ull) != VK_SUCCESS) {
+        vb_log("wait fence timeout/gpu hang");
+        return 0;
+    }
     memcpy(dst, d->staging_ptr[idx], (size_t)w * h * bytes_pp);
+    if (d->frame_seq < 3) vb_log("copy: ok");
     return 1;
 }
 
 static void vb_publish(struct VbDevice *d, VkQueue queue, struct VbSwapchainState *s, uint32_t image_index) {
-    if (!d->shm_ok && !vb_shm_open_for(d, s)) return;
-    struct VbHeader *h = d->hdr;
-    if (h->width != s->width || h->height != s->height || h->fourcc != s->fourcc) return;
-    if (image_index >= s->image_count) return;
     if (s->fourcc == 0) {
         if (d->frame_seq == 0) vb_log("unsupported swapchain format %d, capture skipped", s->format);
         return;
     }
+    // La finestra di Veyra si ridimensiona (control-bar, aspect): Veyra ricrea
+    // la swapchain. Ricreiamo la shm con la nuova geometria; il reader la
+    // rileva (cambio inode) e la sessione riavvia l'encoder.
+    if (d->shm_ok && d->hdr &&
+        (d->hdr->width != s->width || d->hdr->height != s->height || d->hdr->fourcc != s->fourcc)) {
+        vb_log("geometria cambiata %ux%u -> %ux%u: ricreo la shm", d->hdr->width, d->hdr->height, s->width,
+               s->height);
+        vb_shm_close(d);
+        if (d->staging_ready && d->staging_bytes < (uint64_t)s->width * s->height * s->bytes_pp) {
+            d->staging_ready = 0; /* la prossima copy rialloca */
+        }
+    }
+    if (!d->shm_ok && !vb_shm_open_for(d, s)) return;
+    struct VbHeader *h = d->hdr;
+    if (h->width != s->width || h->height != s->height || h->fourcc != s->fourcc) return;
+    if (image_index >= s->image_count) return;
     uint64_t seq = h->write_seq + 1;
     uint32_t slot = (uint32_t)(seq % h->slots);
     uint64_t meta_off = VB_HEADER_SIZE + (uint64_t)slot * VB_SLOT_META;
@@ -408,6 +457,8 @@ static void vb_publish(struct VbDevice *d, VkQueue queue, struct VbSwapchainStat
     void *data = d->shm + data_off;
     if (!vb_copy_frame(d, queue, s->images[image_index], s->width, s->height, s->bytes_pp, data)) {
         atomic_fetch_add(&h->dropped, 1);
+        if (d->frame_seq == 0 && atomic_load(&h->dropped) == 1)
+            vb_log("prima copy fallita (verranno tentate le prossime)");
         return;
     }
     __atomic_store_n(slot_seq, seq, __ATOMIC_RELEASE);
@@ -431,6 +482,7 @@ static VkResult VKAPI_PTR vb_CreateInstance(const VkInstanceCreateInfo *info, co
     if (r == VK_SUCCESS) {
         pthread_mutex_lock(&g_lock);
         g_next_gipa = next_gipa;
+        g_instance = *out;
         pthread_mutex_unlock(&g_lock);
         vb_log("instance created, chain ok");
     }
@@ -442,7 +494,6 @@ static VkResult VKAPI_PTR vb_CreateDevice(VkPhysicalDevice physical, const VkDev
     struct VbDevice *d = calloc(1, sizeof(*d));
     if (!d) return VK_ERROR_OUT_OF_HOST_MEMORY;
     d->physical = physical;
-    pthread_mutex_init(&d->lock, NULL);
 
     VkLayerDeviceCreateInfo *ldc = (VkLayerDeviceCreateInfo *)(uintptr_t)info->pNext;
     while (ldc && !(ldc->sType == VK_STRUCTURE_TYPE_LOADER_DEVICE_CREATE_INFO && ldc->function == VK_LAYER_LINK_INFO))
@@ -506,10 +557,11 @@ static VkResult VKAPI_PTR vb_CreateSwapchainKHR(VkDevice device, const VkSwapcha
         s->format = info->imageFormat;
         s->fourcc = fourcc;
         s->bytes_pp = bpp;
-        pthread_mutex_lock(&d->lock);
-        s->next = d->swapchains;
-        d->swapchains = s;
-        pthread_mutex_unlock(&d->lock);
+        s->owner = d;
+        pthread_mutex_lock(&g_lock);
+        s->next = g_scs;
+        g_scs = s;
+        pthread_mutex_unlock(&g_lock);
         vb_log("swapchain %ux%u fmt=%d fourcc=%u", s->width, s->height, s->format, fourcc);
     }
     return r;
@@ -521,7 +573,7 @@ static VkResult VKAPI_PTR vb_GetSwapchainImagesKHR(VkDevice device, VkSwapchainK
     PFN_vkGetSwapchainImagesKHR next = (PFN_vkGetSwapchainImagesKHR)d->next_gdpa(device, "vkGetSwapchainImagesKHR");
     VkResult r = next(device, sc, count, images);
     if (r == VK_SUCCESS && images && d) {
-        struct VbSwapchainState *s = vb_find_swapchain(d, sc);
+        struct VbSwapchainState *s = vb_find_swapchain_global(sc);
         if (s && *count <= VB_MAX_IMAGES) {
             memcpy(s->images, images, *count * sizeof(VkImage));
             s->image_count = *count;
@@ -531,48 +583,61 @@ static VkResult VKAPI_PTR vb_GetSwapchainImagesKHR(VkDevice device, VkSwapchainK
 }
 
 static void VKAPI_PTR vb_DestroySwapchainKHR(VkDevice device, VkSwapchainKHR sc, const VkAllocationCallbacks *alloc) {
-    struct VbDevice *d = vb_find_device(device);
-    if (d) {
-        pthread_mutex_lock(&d->lock);
-        struct VbSwapchainState **pp = &d->swapchains;
-        while (*pp && (*pp)->handle != sc) pp = &(*pp)->next;
-        if (*pp) {
-            struct VbSwapchainState *dead = *pp;
-            *pp = dead->next;
-            free(dead);
-        }
-        pthread_mutex_unlock(&d->lock);
+    pthread_mutex_lock(&g_lock);
+    struct VbSwapchainState **pp = &g_scs;
+    while (*pp && (*pp)->handle != sc) pp = &(*pp)->next;
+    if (*pp) {
+        struct VbSwapchainState *dead = *pp;
+        *pp = dead->next;
+        free(dead);
     }
-    PFN_vkDestroySwapchainKHR next = (PFN_vkDestroySwapchainKHR)d->next_gdpa(device, "vkDestroySwapchainKHR");
+    pthread_mutex_unlock(&g_lock);
+    PFN_vkDestroySwapchainKHR next = (PFN_vkDestroySwapchainKHR)vb_find_device(device)->next_gdpa(device, "vkDestroySwapchainKHR");
     next(device, sc, alloc);
 }
 
 static void VKAPI_PTR vb_GetDeviceQueue(VkDevice device, uint32_t family, uint32_t index, VkQueue *queue) {
     PFN_vkGetDeviceQueue next = (PFN_vkGetDeviceQueue)vb_find_device(device)->next_gdpa(device, "vkGetDeviceQueue");
     next(device, family, index, queue);
-    if (*queue) vb_set_queue_family(device, *queue, family);
+    if (*queue) {
+        vb_log("GetDeviceQueue family=%u index=%u -> %p", family, index, (void *)*queue);
+        vb_set_queue_family(device, *queue, family);
+    }
 }
 
 static void VKAPI_PTR vb_GetDeviceQueue2(VkDevice device, VkDeviceQueueInfo2 *info, VkQueue *queue) {
     PFN_vkGetDeviceQueue2 next = (PFN_vkGetDeviceQueue2)vb_find_device(device)->next_gdpa(device, "vkGetDeviceQueue2");
     next(device, info, queue);
-    if (*queue) vb_set_queue_family(device, *queue, info->queueFamilyIndex);
+    if (*queue) {
+        vb_log("GetDeviceQueue2 family=%u index=%u -> %p", info->queueFamilyIndex, info->queueIndex, (void *)*queue);
+        vb_set_queue_family(device, *queue, info->queueFamilyIndex);
+    }
 }
 
 static VkResult VKAPI_PTR vb_QueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *info) {
+    static int logged_present;
+    if (!logged_present) {
+        logged_present = 1;
+        vb_log("QueuePresent hook chiamato (queue=%p)", (void *)queue);
+    }
     struct VbDevice *d = NULL;
-    for (struct VbDevice *it = g_devices; it && !d; it = it->next)
-        for (uint32_t i = 0; i < it->queue_count; i++)
-            if (it->queues[i].queue == queue) { d = it; break; }
+    for (uint32_t i = 0; i < info->swapchainCount && !d; i++) {
+        struct VbSwapchainState *s = vb_find_swapchain_global(info->pSwapchains[i]);
+        if (s) d = s->owner;
+    }
+    if (!d) {
+        /* coda di un device senza swapchain tracciate: risaliamo dal handle coda */
+        for (struct VbDevice *it = g_devices; it && !d; it = it->next)
+            for (uint32_t i = 0; i < it->queue_count; i++)
+                if (it->queues[i].queue == queue) { d = it; break; }
+    }
     if (!d) d = g_devices;
     if (vb_enabled() && d && info->swapchainCount > 0) {
-        pthread_mutex_lock(&d->lock);
         for (uint32_t i = 0; i < info->swapchainCount; i++) {
-            struct VbSwapchainState *s = vb_find_swapchain(d, info->pSwapchains[i]);
+            struct VbSwapchainState *s = vb_find_swapchain_global(info->pSwapchains[i]);
             if (s && s->image_count > 0 && s->fourcc)
                 vb_publish(d, queue, s, info->pImageIndices[i]);
         }
-        pthread_mutex_unlock(&d->lock);
     }
     if (!d) return VK_SUCCESS;
     PFN_vkQueuePresentKHR next = (PFN_vkQueuePresentKHR)d->next_gdpa(d->device, "vkQueuePresentKHR");

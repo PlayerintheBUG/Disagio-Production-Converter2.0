@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::hide_console_window;
-use crate::veyra::bridge::{BridgeInfo, BridgeReader};
+use crate::veyra::bridge::{BridgeInfo, BridgeReader, SHM_RECREATED};
 
 #[derive(Debug, Clone)]
 pub struct StartParams {
@@ -167,7 +167,9 @@ fn run_session(
     let mut cmd = Command::new(&proton);
     cmd.arg("run")
         .arg(&veyra_exe)
-        .args(params.input.iter().flatten())
+        // iter() su Option, NON flatten(): iterare un Path lo spezza nei
+        // componenti ("/", "tmp", ...) e Veyra riceve il file a pezzi.
+        .args(params.input.iter())
         .env("STEAM_COMPAT_DATA_PATH", &compat_data)
         .env("STEAM_COMPAT_CLIENT_INSTALL_PATH", PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share/Steam"))
         .env("PROTON_ENABLE_NVAPI", "1")
@@ -179,6 +181,28 @@ fn run_session(
         .env("VK_INSTANCE_LAYERS", "VK_LAYER_VBridge_present");
     if params.proton_dir.as_deref().map(|p| p.to_string_lossy().contains("cachyos")).unwrap_or(proton.to_string_lossy().contains("cachyos")) {
         cmd.env("PROTON_NVIDIA_LIBS", "1").env("PROTON_NVIDIA_LIBS_NO_32BIT", "1");
+    }
+    // stdout/stderr di Veyra (dove il layer VBridge logga "[vbridge] ...") su un
+    // file accanto all'output: senza questa cattura un layer che non si attacca
+    // è indistinguibile da un bridge muto.
+    let veyra_log_path = params.output.with_extension("veyra.log");
+    match std::fs::File::create(&veyra_log_path) {
+        Ok(f) => {
+            match f.try_clone() {
+                Ok(out) => {
+                    cmd.stdout(Stdio::from(out));
+                }
+                Err(_) => {
+                    cmd.stdout(Stdio::null());
+                }
+            }
+            cmd.stderr(Stdio::from(f));
+            log(format!("log Veyra+layer: {}", veyra_log_path.display()));
+        }
+        Err(e) => {
+            cmd.stdout(Stdio::null()).stderr(Stdio::null());
+            log(format!("impossibile creare {} ({e}); stderr di Veyra non catturato", veyra_log_path.display()));
+        }
     }
     hide_console_window(&mut cmd);
 
@@ -223,140 +247,223 @@ fn run_session(
     }
 
     // ---- attesa shm + ffmpeg -------------------------------------------------
-    let mut reader = match BridgeReader::open(&shm_name, Duration::from_secs(120), &cancel_all) {
+    // Veyra a freddo (ProtonFixes, NGX, shader cache) può metterci più di due
+    // minuti prima del primo present: timeout largo e feedback periodico.
+    let wait_cancel = Arc::new(AtomicBool::new(false));
+    let wait_started = std::time::Instant::now();
+    let wait_log = std::thread::spawn({
+        let tx = tx.clone();
+        let wait_cancel = wait_cancel.clone();
+        move || {
+            while !wait_cancel.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_secs(30));
+                if wait_cancel.load(Ordering::SeqCst) {
+                    break;
+                }
+                let _ = tx.send(VeyraEvent::Log {
+                    line: format!(
+                        "attendo il bridge da {}s (Veyra deve arrivare al primo frame presentato)...",
+                        wait_started.elapsed().as_secs()
+                    ),
+                });
+            }
+        }
+    });
+    let mut reader = match BridgeReader::open(&shm_name, Duration::from_secs(300), &cancel_all) {
         Ok(r) => r,
         Err(e) => {
+            wait_cancel.store(true, Ordering::SeqCst);
+            let _ = wait_log.join();
             let _ = tx.send(VeyraEvent::Failed {
                 reason: format!("bridge non pronto (layer attaccato a Veyra?): {}", e),
             });
             return;
         }
     };
-    let info = reader.info();
-    let _ = tx.send(VeyraEvent::BridgeReady { info });
-    log(format!(
-        "bridge pronto: {}x{} fourcc={:?} slots={}",
-        info.width, info.height, info.format, info.slots
-    ));
+    wait_cancel.store(true, Ordering::SeqCst);
+    let _ = wait_log.join();
 
-    let hdr_args: Vec<&str> = if info.format.is_hdr() {
-        vec![
-            "-profile:v", "main10",
-            "-color_primaries", "bt2020",
-            "-color_trc", "smpte2084",
-            "-colorspace", "bt2020nc",
-            "-color_range", "tv",
-        ]
-    } else {
-        vec![]
-    };
-    let vcodec = "hevc_nvenc";
-    let mut enc = match Command::new(&params.ffmpeg)
-        .args([
-            "-hide_banner",
-            "-loglevel",
-            "warning",
-            "-y",
-            "-f",
-            "rawvideo",
-            "-pixel_format",
-            info.format.pix_fmt(),
-            "-video_size",
-            &format!("{}x{}", info.width, info.height),
-            "-framerate",
-            &params.fps.to_string(),
-            "-i",
-            "pipe:0",
-            "-c:v",
-            vcodec,
-            "-preset",
-            "p5",
-            "-rc",
-            "vbr",
-            "-cq",
-            &params.cq.to_string(),
-            "-pix_fmt",
-            if info.format.is_hdr() { "p010le" } else { "yuv420p" },
-        ])
-        .args(&hdr_args)
-        .arg(&params.output)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-    {
-        Ok(c) => c,
-        Err(e) => {
-            let _ = tx.send(VeyraEvent::Failed { reason: format!("spawn ffmpeg: {}", e) });
-            return;
-        }
-    };
-
-    // stderr di ffmpeg in un thread di log
-    if let Some(err) = enc.stderr.take() {
-        let tx2 = tx.clone();
-        let stop2 = stop_encoding.clone();
-        std::thread::spawn(move || {
-            use std::io::BufRead;
-            let reader = std::io::BufReader::new(err);
-            for line in reader.lines().flatten() {
-                if stop2.load(Ordering::SeqCst) {
-                    break;
-                }
-                let _ = tx2.send(VeyraEvent::Log { line });
-            }
-        });
-    }
-
-    // ---- loop di cattura ------------------------------------------------------
-    let mut stdin = enc.stdin.take().expect("stdin ffmpeg");
-    let mut frame_buf = Vec::with_capacity(info.width as usize * info.height as usize * 8);
+    // ---- cattura + encoding, con riavvio se Veyra ridimensiona la finestra ---
+    let mut part: u32 = 0;
     let mut frames: u64 = 0;
-    let mut last_report = std::time::Instant::now();
     let mut failure: Option<String> = None;
+    let mut exit_code: i32 = 0;
 
-    loop {
-        if cancel_all.load(Ordering::SeqCst) {
-            break;
+    'parts: loop {
+        let info = reader.info();
+        let _ = tx.send(VeyraEvent::BridgeReady { info });
+        log(format!(
+            "bridge pronto: {}x{} fourcc={:?} slots={}",
+            info.width, info.height, info.format, info.slots
+        ));
+        // La cattura usa la swapchain di presentazione, quindi la dimensione
+        // della finestra di Veyra: per la risoluzione piena va allargata/fullscreen.
+        if info.width < 1280 || info.height < 720 {
+            log(format!(
+                "attenzione: cattura a {}x{} (dimensione della finestra di Veyra); allarga o fullscreen la finestra per la risoluzione piena",
+                info.width, info.height
+            ));
         }
-        if stop_encoding.load(Ordering::SeqCst) {
-            log("codifica interrotta dall'utente".into());
-            break;
-        }
-        frame_buf.clear();
-        match reader.next_frame(&mut frame_buf, &stop_encoding) {
-            Ok(_seq) => {
-                if stdin.write_all(&frame_buf).is_err() {
-                    failure = Some("ffmpeg ha chiuso lo stdin (encoder morto?)".into());
-                    break;
-                }
-                frames += 1;
-                if last_report.elapsed() >= Duration::from_millis(500) {
-                    let _ = tx.send(VeyraEvent::Progress { frames, dropped: reader.dropped() });
-                    last_report = std::time::Instant::now();
-                }
-            }
+
+        let out_path = if part == 0 {
+            params.output.clone()
+        } else {
+            part_path(&params.output, part)
+        };
+
+        let hdr_args: Vec<&str> = if info.format.is_hdr() {
+            vec![
+                "-profile:v", "main10",
+                "-color_primaries", "bt2020",
+                "-color_trc", "smpte2084",
+                "-colorspace", "bt2020nc",
+                "-color_range", "tv",
+            ]
+        } else {
+            vec![]
+        };
+        let vcodec = "hevc_nvenc";
+        let size_arg = format!("{}x{}", info.width, info.height);
+        let fps_arg = params.fps.to_string();
+        let cq_arg = params.cq.to_string();
+        let mut enc = match Command::new(&params.ffmpeg)
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "warning",
+                "-y",
+                "-f",
+                "rawvideo",
+                "-pixel_format",
+                info.format.pix_fmt(),
+                "-video_size",
+                &size_arg,
+                "-framerate",
+                &fps_arg,
+                "-i",
+                "pipe:0",
+                "-c:v",
+                vcodec,
+                "-preset",
+                "p5",
+                "-rc",
+                "vbr",
+                "-cq",
+                &cq_arg,
+                "-pix_fmt",
+                if info.format.is_hdr() { "p010le" } else { "yuv420p" },
+            ])
+            .args(&hdr_args)
+            .arg(&out_path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+        {
+            Ok(c) => c,
             Err(e) => {
-                if e != "annullato" {
-                    failure = Some(format!("lettura bridge: {}", e));
+                let _ = tx.send(VeyraEvent::Failed { reason: format!("spawn ffmpeg: {}", e) });
+                return;
+            }
+        };
+
+        // stderr di ffmpeg in un thread di log
+        if let Some(err) = enc.stderr.take() {
+            let tx2 = tx.clone();
+            let stop2 = stop_encoding.clone();
+            std::thread::spawn(move || {
+                use std::io::BufRead;
+                let reader = std::io::BufReader::new(err);
+                for line in reader.lines().flatten() {
+                    if stop2.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let _ = tx2.send(VeyraEvent::Log { line });
                 }
+            });
+        }
+
+        // ---- loop di cattura della parte corrente -----------------------------
+        let mut stdin = enc.stdin.take().expect("stdin ffmpeg");
+        let mut frame_buf = Vec::with_capacity(info.width as usize * info.height as usize * 8);
+        let mut last_report = std::time::Instant::now();
+        let mut restart = false;
+
+        loop {
+            if cancel_all.load(Ordering::SeqCst) {
                 break;
             }
+            if stop_encoding.load(Ordering::SeqCst) {
+                log("codifica interrotta dall'utente".into());
+                break;
+            }
+            frame_buf.clear();
+            match reader.next_frame(&mut frame_buf, &stop_encoding) {
+                Ok(_seq) => {
+                    if stdin.write_all(&frame_buf).is_err() {
+                        failure = Some("ffmpeg ha chiuso lo stdin (encoder morto?)".into());
+                        break;
+                    }
+                    frames += 1;
+                    if last_report.elapsed() >= Duration::from_millis(500) {
+                        let _ = tx.send(VeyraEvent::Progress { frames, dropped: reader.dropped() });
+                        last_report = std::time::Instant::now();
+                    }
+                }
+                Err(e) => {
+                    if e == SHM_RECREATED && !cancel_all.load(Ordering::SeqCst) && !stop_encoding.load(Ordering::SeqCst) {
+                        // Veyra ha ridimensionato la finestra: il layer ha ricreato
+                        // la shm. Chiudiamo la parte corrente e ripartiamo.
+                        log("la finestra di Veyra è cambiata: riavvio la cattura con la nuova geometria".into());
+                        restart = true;
+                        break;
+                    }
+                    if e != "annullato" {
+                        failure = Some(format!("lettura bridge: {}", e));
+                    }
+                    break;
+                }
+            }
         }
-    }
-    drop(stdin);
+        drop(stdin);
 
-    let exit_code = match enc.wait() {
-        Ok(status) => status.code().unwrap_or(-1),
-        Err(e) => {
-            let _ = tx.send(VeyraEvent::Failed { reason: format!("wait ffmpeg: {}", e) });
-            return;
+        exit_code = match enc.wait() {
+            Ok(status) => status.code().unwrap_or(-1),
+            Err(e) => {
+                let _ = tx.send(VeyraEvent::Failed { reason: format!("wait ffmpeg: {}", e) });
+                return;
+            }
+        };
+        let _ = tx.send(VeyraEvent::Progress { frames, dropped: reader.dropped() });
+        if restart {
+            reader = match BridgeReader::open(&shm_name, Duration::from_secs(300), &cancel_all) {
+                Ok(r) => r,
+                Err(e) => {
+                    let _ = tx.send(VeyraEvent::Failed {
+                        reason: format!("bridge non tornato dopo il resize: {}", e),
+                    });
+                    return;
+                }
+            };
+            part += 1;
+            continue 'parts;
         }
-    };
-    let _ = tx.send(VeyraEvent::Progress { frames, dropped: reader.dropped() });
+        break;
+    }
+
     if let Some(reason) = failure {
         let _ = tx.send(VeyraEvent::Failed { reason });
     } else {
         let _ = tx.send(VeyraEvent::Finished { exit_code });
     }
+}
+
+/// Nome del file per le parti successive al primo resize.
+fn part_path(out: &std::path::Path, part: u32) -> PathBuf {
+    let stem = out.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = match out.extension() {
+        Some(e) => format!("{}-parte{}.{}", stem, part + 1, e.to_string_lossy()),
+        None => format!("{}-parte{}", stem, part + 1),
+    };
+    out.with_file_name(name)
 }
