@@ -6,4 +6,5 @@ pub mod stream_panel;
 pub mod batch_dialog;
 pub mod settings_dialog;
 pub mod upscale_panel;
-
+pub mod theme;
+pub mod i18n;

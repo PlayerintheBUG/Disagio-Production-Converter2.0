@@ -53,6 +53,20 @@ pub struct AppSettings {
     /// Cartella del layer VBridge compilato (libvbridge.so + manifest)
     #[serde(default)]
     pub vbridge_layer_dir: Option<PathBuf>,
+    /// Tema della GUI (id tra quelli in gui::ui::theme::THEMES)
+    #[serde(default = "default_theme")]
+    pub theme: String,
+    /// Lingua della GUI ("it" | "en")
+    #[serde(default = "default_ui_language")]
+    pub ui_language: String,
+}
+
+fn default_theme() -> String {
+    "midnight".to_string()
+}
+
+fn default_ui_language() -> String {
+    "it".to_string()
 }
 
 fn default_log_level() -> String {
@@ -111,6 +125,8 @@ impl Default for AppSettings {
             veyra_dir: None,
             proton_dir: None,
             vbridge_layer_dir: None,
+            theme: default_theme(),
+            ui_language: default_ui_language(),
         }
     }
 }
@@ -319,6 +335,15 @@ mod tests {
         let deserialized: AppSettings = serde_json::from_str(&json).unwrap();
         assert_eq!(deserialized.log_level, "info");
         assert_eq!(deserialized.preferred_whisper_model, "base");
+    }
+
+    /// Un settings.json vecchio senza i campi tema/lingua deve caricare con i default.
+    #[test]
+    fn test_settings_backward_compat_theme_language() {
+        let old = r#"{"log_level": "warning"}"#;
+        let deserialized: AppSettings = serde_json::from_str(old).unwrap();
+        assert_eq!(deserialized.theme, "midnight");
+        assert_eq!(deserialized.ui_language, "it");
     }
 
     #[test]
