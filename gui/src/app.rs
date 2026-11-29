@@ -25,6 +25,7 @@ pub enum MainTab {
     #[default]
     SingleFile,
     Batch,
+    Upscaling,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -208,6 +209,9 @@ pub struct FfGuiApp {
     pub show_settings_window: bool,
     pub show_log_panel: bool,
 
+    // Upscaling via Veyra/Proton
+    pub veyra: crate::ui::upscale_panel::VeyraPanelState,
+
     // Batch v2 (Section 12)
     pub batch_settings: BatchSettings,
     pub batch_plan_v2: Option<BatchPlan>,
@@ -258,6 +262,9 @@ impl FfGuiApp {
             s.spacing.button_padding = eframe::egui::vec2(10.0, 5.0);
             s.spacing.combo_height = 360.0;
         });
+
+        // Tema grafico salvato dall'utente
+        crate::ui::theme::apply_theme(&cc.egui_ctx, &settings.theme);
 
         // Load catalog from embedded codecs and user config
         let catalog = Catalog::load_default(false);
@@ -332,6 +339,7 @@ impl FfGuiApp {
             rx_gpu_detection: Some(rx_gpu),
             show_settings_window: false,
             show_log_panel: true,
+            veyra: crate::ui::upscale_panel::VeyraPanelState::new(),
             batch_settings,
             batch_plan_v2: None,
             batch_discovered_exts: Vec::new(),
@@ -379,6 +387,16 @@ impl FfGuiApp {
 
     pub fn set_toast(&mut self, msg: impl Into<String>) {
         self.toast_message = Some((msg.into(), std::time::Instant::now()));
+    }
+
+    /// Lingua attiva della GUI (dalle impostazioni).
+    pub fn lang(&self) -> crate::ui::i18n::Lang {
+        crate::ui::i18n::Lang::from_setting(&self.settings.ui_language)
+    }
+
+    /// Traduzione della chiave nella lingua attiva.
+    pub fn t(&self, key: &str) -> &'static str {
+        crate::ui::i18n::t(self.lang(), key)
     }
 
     pub fn set_mode(&mut self, new_mode: AppMode) {

@@ -22,12 +22,19 @@ fn main() -> eframe::Result<()> {
 }
 
 impl eframe::App for FfGuiApp {
+    /// Chiusura dell'app (Drop alla fine dello shutdown): ferma le sessioni di
+    /// upscaling per non lasciare processi orfani (Proton/Veyra, encoder NVENC,
+    /// video2x e i suoi worker) che continuerebbero a scrivere l'output.
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Poll runner events & async tasks
         self.poll_runner_events();
         self.poll_probe();
         self.poll_gpu_detection();
         self.poll_batch_scan();
+        // Eventi di upscaling (Veyra e Video2X) anche FUORI dalla loro tab:
+        // senza drain i canali mpsc crescono illimitati e la sessione resta
+        // invisibile/congelata finché non si torna sul pannello.
+        ui::upscale_panel::poll_events(ctx, self);
 
         // Repaint periodically while a job is running or background tasks active (Section 3.2)
         if self.is_running
@@ -36,6 +43,9 @@ impl eframe::App for FfGuiApp {
             || self.rx_events.is_some()
             || !self.running_tasks.is_empty()
             || self.is_batch_scanning
+            // sessioni di upscaling attive: progresso/logs anche su altre tab
+            || self.veyra.session_alive
+            || self.veyra.v2x_running
         {
             ctx.request_repaint_after(Duration::from_millis(50));
         }
@@ -56,11 +66,25 @@ impl eframe::App for FfGuiApp {
             }
         });
 
+        // Etichette tradotte (calcolate prima dei borrow mutabili)
+        let lbl_tagline = self.t("app.tagline");
+        let lbl_tab_single = self.t("tab.single");
+        let lbl_tab_batch = self.t("tab.batch");
+        // L'etichetta della tab upscaling mostra sempre il motore attivo
+        // (Veyra o Video2X), così la selezione fatta nel pannello è visibile.
+        let lbl_tab_upscale = {
+            let engine = if self.settings.upscaler_engine == "video2x" { "Video2X" } else { "Veyra" };
+            RichText::new(format!("{} · {}", self.t("tab.upscaling"), engine)).strong()
+        };
+        let lbl_settings = self.t("btn.settings");
+        let lbl_show_term = self.t("btn.show_terminal");
+        let lbl_hide_term = self.t("btn.hide_terminal");
+
         // Top Header
         egui::TopBottomPanel::top("top_header").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.heading(RichText::new("ffgui").strong().color(Color32::from_rgb(0, 180, 255)));
-                ui.label(RichText::new("– Interfaccia trasparente per FFmpeg").italics().color(Color32::GRAY));
+                ui.label(RichText::new(lbl_tagline).italics().color(Color32::GRAY));
 
                 ui.add_space(16.0);
 
@@ -68,7 +92,7 @@ impl eframe::App for FfGuiApp {
                 let single_btn = ui.selectable_value(
                     &mut self.active_tab,
                     app::MainTab::SingleFile,
-                    RichText::new("🎬 File Singolo").strong(),
+                    RichText::new(lbl_tab_single).strong(),
                 );
                 if single_btn.clicked() {
                     self.active_tab = app::MainTab::SingleFile;
@@ -77,7 +101,7 @@ impl eframe::App for FfGuiApp {
                 let batch_btn = ui.selectable_value(
                     &mut self.active_tab,
                     app::MainTab::Batch,
-                    RichText::new("📁 Conversione Batch").strong(),
+                    RichText::new(lbl_tab_batch).strong(),
                 );
                 if batch_btn.clicked() {
                     self.active_tab = app::MainTab::Batch;
@@ -86,10 +110,19 @@ impl eframe::App for FfGuiApp {
                     }
                 }
 
+                let upscale_btn = ui.selectable_value(
+                    &mut self.active_tab,
+                    app::MainTab::Upscaling,
+                    lbl_tab_upscale,
+                );
+                if upscale_btn.clicked() {
+                    self.active_tab = app::MainTab::Upscaling;
+                }
+
                 ui.add_space(12.0);
 
                 // Settings button
-                if ui.button("⚙ Impostazioni").clicked() {
+                if ui.button(lbl_settings).clicked() {
                     self.show_settings_window = true;
                 }
 
@@ -97,9 +130,9 @@ impl eframe::App for FfGuiApp {
 
                 // Log Panel toggle button
                 let log_text = if self.show_log_panel {
-                    RichText::new("🖥 Nascondi Terminale").color(Color32::from_rgb(100, 220, 255))
+                    RichText::new(lbl_hide_term).color(Color32::from_rgb(100, 220, 255))
                 } else {
-                    RichText::new("🖥 Mostra Terminale").strong().color(Color32::from_rgb(255, 200, 80))
+                    RichText::new(lbl_show_term).strong().color(Color32::from_rgb(255, 200, 80))
                 };
                 if ui.button(log_text).clicked() {
                     self.show_log_panel = !self.show_log_panel;
@@ -198,7 +231,22 @@ impl eframe::App for FfGuiApp {
                 app::MainTab::Batch => {
                     ui::batch_dialog::render_batch_page(ui, self);
                 }
+                app::MainTab::Upscaling => {
+                    ui::upscale_panel::render(ui, self);
+                }
             }
         });
+    }
+}
+
+/// All'uscita (anche per chiusura finestra) fermiamo le sessioni di upscaling:
+/// senza questo Proton/Veyra, l'encoder NVENC e video2x resterebbero processi
+/// orfani che continuano a scrivere il file di output.
+impl Drop for FfGuiApp {
+    fn drop(&mut self) {
+        self.veyra.stop_session();
+        if let Some(ref ctrl) = self.veyra.v2x_ctrl {
+            ctrl.cancel();
+        }
     }
 }

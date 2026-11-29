@@ -139,7 +139,7 @@ impl FfmpegBackend {
         }
 
         if is_default {
-            args.push("-disposition:s:s:0".to_string());
+            args.push("-disposition:s:0".to_string());
             args.push("default".to_string());
         }
 
@@ -252,5 +252,17 @@ mod tests {
         let joined = args.join(" ");
         assert!(joined.contains("-map 0:a:2"));
         assert!(joined.contains("-c:a pcm_s16le"));
+    }
+
+    #[test]
+    fn test_build_mux_subtitles_args() {
+        let video = Path::new("video.mp4");
+        let subs = Path::new("subs.srt");
+        let out = Path::new("out.mkv");
+        let args = FfmpegBackend::build_mux_subtitles_args(video, subs, out, Some("it"), true);
+        let joined = args.join(" ");
+        assert!(joined.contains("-disposition:s:0 default"));
+        assert!(!joined.contains("-disposition:s:s:0"));
+        assert!(joined.contains("-metadata:s:s:0 language=ita"));
     }
 }

@@ -91,6 +91,14 @@ impl ProcessController {
             thread::sleep(Duration::from_millis(2500));
             if let Ok(mut lock) = child_lock.lock() {
                 if let Some(ref mut child) = *lock {
+                    // Il processo è stato avviato in un proprio process group
+                    // (start_process): SIGKILL all'intero gruppo per non lasciare
+                    // orfani attivi tra i subprocess (es. i worker di video2x).
+                    #[cfg(unix)]
+                    unsafe {
+                        libc::killpg(child.id() as libc::pid_t, libc::SIGKILL);
+                    }
+                    #[cfg(not(unix))]
                     let _ = child.kill();
                 }
             }
@@ -107,6 +115,9 @@ pub enum ProgressParser {
     None,
     Ffmpeg,
     WhisperJson,
+    /// Progresso espresso come percentuale nella riga di output (es. "42%",
+    /// "Progress: 12.34%"). Usato da tool esterni come video2x.
+    Percent,
 }
 
 pub struct Runner;
@@ -156,6 +167,13 @@ impl Runner {
     ) -> Result<(ProcessController, Receiver<Event>), std::io::Error> {
         let mut cmd = Command::new(program);
         cmd.args(args);
+        // Process group dedicato: il cancel può fare killpg e portarsi dietro
+        // anche i subprocess spawnati dal tool (i worker di video2x, ad esempio).
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
         crate::hide_console_window(&mut cmd);
         let mut child = cmd
             .stdin(Stdio::piped())
@@ -180,6 +198,9 @@ impl Runner {
                 ProgressParser::WhisperJson => {
                     parse_whisper_stdout(stdout_stream, total_duration_s, tx_stdout);
                 }
+                ProgressParser::Percent => {
+                    parse_percent_stdout(stdout_stream, tx_stdout);
+                }
                 ProgressParser::None => {
                     let reader = BufReader::new(stdout_stream);
                     for line in reader.lines().map_while(Result::ok) {
@@ -195,8 +216,15 @@ impl Runner {
         // Stderr reader thread (splits on both \n and \r)
         let tx_stderr = tx.clone();
         let handle_stderr = stderr.map(|stderr_stream| {
-            thread::spawn(move || {
-                parse_stderr_lines(stderr_stream, tx_stderr);
+            thread::spawn(move || match progress_parser {
+                // I tool che stampano il progresso come percentuale (video2x con
+                // barre tqdm) usano tipicamente stderr e ridisegnano con \r.
+                ProgressParser::Percent => {
+                    parse_percent_stderr(stderr_stream, tx_stderr);
+                }
+                _ => {
+                    parse_stderr_lines(stderr_stream, tx_stderr);
+                }
             })
         });
 
@@ -366,7 +394,10 @@ fn parse_whisper_stdout(
     }
 }
 
-fn parse_stderr_lines(stream: impl Read, tx: Sender<Event>) {
+/// Legge lo stream spezzando le righe su `\n` E `\r` (tqdm/indicatif ridisegna
+/// la barra di progresso con `\r` senza newline) e invoca il gestore per ogni
+/// riga completa non vuota. Helper condiviso tra i parser stderr/stdout.
+fn for_each_line_cr_aware(stream: impl Read, mut handle: impl FnMut(&str)) {
     let mut buffer = Vec::new();
     let mut byte_buf = [0u8; 1024];
     let mut reader = BufReader::new(stream);
@@ -381,10 +412,7 @@ fn parse_stderr_lines(stream: impl Read, tx: Sender<Event>) {
                             let raw_line = String::from_utf8_lossy(&buffer);
                             let line_str = raw_line.trim_end_matches(&['\r', '\n'][..]);
                             if !line_str.trim().is_empty() {
-                                let _ = tx.send(Event::Log {
-                                    line: line_str.to_string(),
-                                    is_stderr: true,
-                                });
+                                handle(line_str);
                             }
                             buffer.clear();
                         }
@@ -401,17 +429,106 @@ fn parse_stderr_lines(stream: impl Read, tx: Sender<Event>) {
         let raw_line = String::from_utf8_lossy(&buffer);
         let line_str = raw_line.trim_end_matches(&['\r', '\n'][..]);
         if !line_str.trim().is_empty() {
-            let _ = tx.send(Event::Log {
-                line: line_str.to_string(),
-                is_stderr: true,
-            });
+            handle(line_str);
         }
     }
+}
+
+fn parse_stderr_lines(stream: impl Read, tx: Sender<Event>) {
+    for_each_line_cr_aware(stream, |line| {
+        let _ = tx.send(Event::Log {
+            line: line.to_string(),
+            is_stderr: true,
+        });
+    });
+}
+
+/// Parser generico per tool che stampano il progresso come percentuale
+/// (video2x usa barre tqdm su stderr: "50%|█████| 25/50").
+fn parse_percent_stdout(stream: impl Read, tx: Sender<Event>) {
+    for_each_line_cr_aware(stream, |line| dispatch_percent_line(line, &tx, false));
+}
+
+/// Come [`parse_percent_stdout`] ma per stderr (dove tqdm di solito scrive).
+fn parse_percent_stderr(stream: impl Read, tx: Sender<Event>) {
+    for_each_line_cr_aware(stream, |line| dispatch_percent_line(line, &tx, true));
+}
+
+fn dispatch_percent_line(line: &str, tx: &Sender<Event>, is_stderr: bool) {
+    if let Some(percent) = parse_percent_from_line(line) {
+        let _ = tx.send(Event::Progress {
+            time_s: 0.0,
+            percent: Some(percent),
+            speed: None,
+            fps: None,
+        });
+    } else {
+        let _ = tx.send(Event::Log {
+            line: line.to_string(),
+            is_stderr,
+        });
+    }
+}
+
+use std::sync::OnceLock;
+
+/// Estrae la percentuale da una riga di output, in modo conservativo per
+/// evitare falsi positivi (es. "model loaded 100%" deve restare un log):
+///
+/// 1. barra tqdm/indicatif: `50%|█████     | 25/50` → il primo numero prima
+///    di `%|` (non l'ultimo `%` della riga, che può essere un postifix
+///    come `loss=0.5%`);
+/// 2. parola "progress"/"Progress" seguita da `NN%`;
+/// 3. riga composta SOLO da una percentuale (`  42%`).
+fn parse_percent_from_line(line: &str) -> Option<f64> {
+    fn tqdm_re() -> &'static regex::Regex {
+        static RE: OnceLock<regex::Regex> = OnceLock::new();
+        RE.get_or_init(|| regex::Regex::new(r"(\d+(?:\.\d+)?)\s*%\s*\|").expect("regex valida"))
+    }
+    fn progress_re() -> &'static regex::Regex {
+        static RE: OnceLock<regex::Regex> = OnceLock::new();
+        RE.get_or_init(|| regex::Regex::new(r"(?i)progress[^0-9]*(\d+(?:\.\d+)?)\s*%").expect("regex valida"))
+    }
+    fn solo_re() -> &'static regex::Regex {
+        static RE: OnceLock<regex::Regex> = OnceLock::new();
+        RE.get_or_init(|| regex::Regex::new(r"^\s*(\d+(?:\.\d+)?)\s*%\s*$").expect("regex valida"))
+    }
+
+    let caps = tqdm_re()
+        .captures(line)
+        .or_else(|| progress_re().captures(line))
+        .or_else(|| solo_re().captures(line))?;
+    let caps = caps.get(1)?;
+    line[caps.start()..caps.end()]
+        .parse::<f64>()
+        .ok()
+        .map(|v| v.clamp(0.0, 100.0))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_parse_percent_from_line() {
+        // barra tqdm/indicatif
+        assert_eq!(parse_percent_from_line("50%|█████| 25/50"), Some(50.0));
+        assert_eq!(
+            parse_percent_from_line("50%|█████     | 25/50 [00:10<00:10, 8.15it/s, loss=0.5%]"),
+            Some(50.0)
+        );
+        // parola "progress"
+        assert_eq!(parse_percent_from_line("Progress: 12.34% done"), Some(12.34));
+        assert_eq!(parse_percent_from_line("progress 7%"), Some(7.0));
+        // riga con solo percentuale
+        assert_eq!(parse_percent_from_line("100%"), Some(100.0));
+        assert_eq!(parse_percent_from_line("  7 %"), Some(7.0));
+        // falsi positivi da scartare (restano log)
+        assert_eq!(parse_percent_from_line("model loaded 100%"), None);
+        assert_eq!(parse_percent_from_line("nessuna percentuale qui"), None);
+        assert_eq!(parse_percent_from_line(""), None);
+        assert_eq!(parse_percent_from_line("% senza numero"), None);
+    }
 
     #[test]
     fn test_runner_short_job_success() {
