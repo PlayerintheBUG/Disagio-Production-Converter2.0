@@ -259,6 +259,9 @@ impl FfGuiApp {
             s.spacing.combo_height = 360.0;
         });
 
+        // Tema grafico salvato dall'utente
+        crate::ui::theme::apply_theme(&cc.egui_ctx, &settings.theme);
+
         // Load catalog from embedded codecs and user config
         let catalog = Catalog::load_default(false);
         let user_presets = Storage::list_presets();
@@ -379,6 +382,16 @@ impl FfGuiApp {
 
     pub fn set_toast(&mut self, msg: impl Into<String>) {
         self.toast_message = Some((msg.into(), std::time::Instant::now()));
+    }
+
+    /// Lingua attiva della GUI (dalle impostazioni).
+    pub fn lang(&self) -> crate::ui::i18n::Lang {
+        crate::ui::i18n::Lang::from_setting(&self.settings.ui_language)
+    }
+
+    /// Traduzione della chiave nella lingua attiva.
+    pub fn t(&self, key: &str) -> &'static str {
+        crate::ui::i18n::t(self.lang(), key)
     }
 
     pub fn set_mode(&mut self, new_mode: AppMode) {
