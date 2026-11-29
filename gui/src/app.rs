@@ -25,6 +25,7 @@ pub enum MainTab {
     #[default]
     SingleFile,
     Batch,
+    Upscaling,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -208,6 +209,9 @@ pub struct FfGuiApp {
     pub show_settings_window: bool,
     pub show_log_panel: bool,
 
+    // Upscaling via Veyra/Proton
+    pub veyra: crate::ui::upscale_panel::VeyraPanelState,
+
     // Batch v2 (Section 12)
     pub batch_settings: BatchSettings,
     pub batch_plan_v2: Option<BatchPlan>,
@@ -332,6 +336,7 @@ impl FfGuiApp {
             rx_gpu_detection: Some(rx_gpu),
             show_settings_window: false,
             show_log_panel: true,
+            veyra: crate::ui::upscale_panel::VeyraPanelState::new(),
             batch_settings,
             batch_plan_v2: None,
             batch_discovered_exts: Vec::new(),

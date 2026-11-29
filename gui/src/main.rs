@@ -86,6 +86,15 @@ impl eframe::App for FfGuiApp {
                     }
                 }
 
+                let upscale_btn = ui.selectable_value(
+                    &mut self.active_tab,
+                    app::MainTab::Upscaling,
+                    RichText::new("🪄 Upscaling (Veyra)").strong(),
+                );
+                if upscale_btn.clicked() {
+                    self.active_tab = app::MainTab::Upscaling;
+                }
+
                 ui.add_space(12.0);
 
                 // Settings button
@@ -197,6 +206,9 @@ impl eframe::App for FfGuiApp {
                 }
                 app::MainTab::Batch => {
                     ui::batch_dialog::render_batch_page(ui, self);
+                }
+                app::MainTab::Upscaling => {
+                    ui::upscale_panel::render(ui, self);
                 }
             }
         });

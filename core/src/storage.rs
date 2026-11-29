@@ -44,6 +44,15 @@ pub struct AppSettings {
     /// Audio bitrate mode for the single-file panel
     #[serde(default)]
     pub audio_quality: AudioQualityMode,
+    /// Cartella di Veyra (con Veyra.exe) per il pannello di upscaling Proton
+    #[serde(default)]
+    pub veyra_dir: Option<PathBuf>,
+    /// Override del percorso di Proton per il pannello di upscaling
+    #[serde(default)]
+    pub proton_dir: Option<PathBuf>,
+    /// Cartella del layer VBridge compilato (libvbridge.so + manifest)
+    #[serde(default)]
+    pub vbridge_layer_dir: Option<PathBuf>,
 }
 
 fn default_log_level() -> String {
@@ -99,6 +108,9 @@ impl Default for AppSettings {
             max_gpu_sessions: default_max_gpu_sessions(),
             video_quality: QualityMode::default(),
             audio_quality: AudioQualityMode::default(),
+            veyra_dir: None,
+            proton_dir: None,
+            vbridge_layer_dir: None,
         }
     }
 }
