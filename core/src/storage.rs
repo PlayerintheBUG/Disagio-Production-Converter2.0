@@ -44,10 +44,24 @@ pub struct AppSettings {
     /// Audio bitrate mode for the single-file panel
     #[serde(default)]
     pub audio_quality: AudioQualityMode,
+    /// Tema della GUI (id tra quelli in gui::ui::theme::THEMES)
+    #[serde(default = "default_theme")]
+    pub theme: String,
+    /// Lingua della GUI ("it" | "en")
+    #[serde(default = "default_ui_language")]
+    pub ui_language: String,
 }
 
 fn default_log_level() -> String {
     "info".to_string()
+}
+
+fn default_theme() -> String {
+    "midnight".to_string()
+}
+
+fn default_ui_language() -> String {
+    "it".to_string()
 }
 
 fn default_whisper_model() -> String {
@@ -98,7 +112,8 @@ impl Default for AppSettings {
             auto_cpu_fallback: default_auto_cpu_fallback(),
             max_gpu_sessions: default_max_gpu_sessions(),
             video_quality: QualityMode::default(),
-            audio_quality: AudioQualityMode::default(),
+            audio_quality: AudioQualityMode::default(),            theme: default_theme(),
+            ui_language: default_ui_language(),
         }
     }
 }
@@ -307,6 +322,15 @@ mod tests {
         let deserialized: AppSettings = serde_json::from_str(&json).unwrap();
         assert_eq!(deserialized.log_level, "info");
         assert_eq!(deserialized.preferred_whisper_model, "base");
+    }
+
+    /// Un settings.json vecchio senza i campi tema/lingua deve caricare con i default.
+    #[test]
+    fn test_settings_backward_compat_theme_language() {
+        let old = r#"{"log_level": "warning"}"#;
+        let deserialized: AppSettings = serde_json::from_str(old).unwrap();
+        assert_eq!(deserialized.theme, "midnight");
+        assert_eq!(deserialized.ui_language, "it");
     }
 
     #[test]

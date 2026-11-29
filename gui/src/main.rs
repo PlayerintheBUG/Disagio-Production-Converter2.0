@@ -56,11 +56,19 @@ impl eframe::App for FfGuiApp {
             }
         });
 
+        // Etichette tradotte (calcolate prima dei borrow mutabili)
+        let lbl_tagline = self.t("app.tagline");
+        let lbl_tab_single = self.t("tab.single");
+        let lbl_tab_batch = self.t("tab.batch");
+        let lbl_settings = self.t("btn.settings");
+        let lbl_show_term = self.t("btn.show_terminal");
+        let lbl_hide_term = self.t("btn.hide_terminal");
+
         // Top Header
         egui::TopBottomPanel::top("top_header").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.heading(RichText::new("ffgui").strong().color(Color32::from_rgb(0, 180, 255)));
-                ui.label(RichText::new("– Interfaccia trasparente per FFmpeg").italics().color(Color32::GRAY));
+                ui.label(RichText::new(lbl_tagline).italics().color(Color32::GRAY));
 
                 ui.add_space(16.0);
 
@@ -68,7 +76,7 @@ impl eframe::App for FfGuiApp {
                 let single_btn = ui.selectable_value(
                     &mut self.active_tab,
                     app::MainTab::SingleFile,
-                    RichText::new("🎬 File Singolo").strong(),
+                    RichText::new(lbl_tab_single).strong(),
                 );
                 if single_btn.clicked() {
                     self.active_tab = app::MainTab::SingleFile;
@@ -77,7 +85,7 @@ impl eframe::App for FfGuiApp {
                 let batch_btn = ui.selectable_value(
                     &mut self.active_tab,
                     app::MainTab::Batch,
-                    RichText::new("📁 Conversione Batch").strong(),
+                    RichText::new(lbl_tab_batch).strong(),
                 );
                 if batch_btn.clicked() {
                     self.active_tab = app::MainTab::Batch;
@@ -89,7 +97,7 @@ impl eframe::App for FfGuiApp {
                 ui.add_space(12.0);
 
                 // Settings button
-                if ui.button("⚙ Impostazioni").clicked() {
+                if ui.button(lbl_settings).clicked() {
                     self.show_settings_window = true;
                 }
 
@@ -97,9 +105,9 @@ impl eframe::App for FfGuiApp {
 
                 // Log Panel toggle button
                 let log_text = if self.show_log_panel {
-                    RichText::new("🖥 Nascondi Terminale").color(Color32::from_rgb(100, 220, 255))
+                    RichText::new(lbl_hide_term).color(Color32::from_rgb(100, 220, 255))
                 } else {
-                    RichText::new("🖥 Mostra Terminale").strong().color(Color32::from_rgb(255, 200, 80))
+                    RichText::new(lbl_show_term).strong().color(Color32::from_rgb(255, 200, 80))
                 };
                 if ui.button(log_text).clicked() {
                     self.show_log_panel = !self.show_log_panel;
