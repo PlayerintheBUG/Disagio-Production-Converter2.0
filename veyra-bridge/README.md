@@ -22,28 +22,28 @@ Componenti:
 | Componente | Cosa fa |
 |---|---|
 | `libvbridge.so` | Layer Vulkan esplicito: aggancia `vkCreateSwapchainKHR` (aggiunge `TRANSFER_SRC` usage), `vkGetSwapchainImagesKHR`, `vkGetDeviceQueue(2)` (mappa coda→famiglia) e `vkQueuePresentKHR`. A ogni present: barrier `PRESENT_SRC→TRANSFER_SRC`, `vkCmdCopyImageToBuffer` su buffer host-visible, barrier di ritorno, copia nell'anello di shared memory. |
-| `vbridge_reader` | Legge l'anello, converte e scrive rawvideo su stdout. BGRA/RGBA passthrough; scRGB fp16 → P010 (BT.2020, OETF PQ via LUT, matrice non-constant-luminance sui canali PQ, croma mediata 2×2, range limitato). |
-| `scripts/veyra-capture.sh` | Orchestratore: Proton (env del `Veyra.sh` verificato) + iniezione layer + reader + ffmpeg NVENC + audio PipeWire opzionale. |
+| `vbridge_reader` | Legge l'anello e scrive rawvideo su stdout o su `--out FILE|FIFO` (apertura non-bloccante con retry). BGRA/RGBA passthrough; scRGB fp16 → P010 (BT.2020, OETF PQ via LUT, matrice non-constant-luminance sui canali PQ, croma mediata 2×2, range limitato). |
+| `scripts/veyra-capture.fish` | Orchestratore in fish: Proton (env del `Veyra.sh` verificato) + iniezione layer + reader + ffmpeg NVENC + audio PipeWire opzionale. |
 
 Formati supportati dalla swapchain: `B8G8R8A8` (SDR), `R8G8B8A8` (SDR),
 `R16G16B16A16_SFLOAT` (**scRGB HDR**, 1.0 = 80 nit), `A2R10G10B10` (HDR10 PQ).
 
 ## Build
 
-```bash
+```fish
 git clone --depth 1 https://github.com/KhronosGroup/Vulkan-Headers /tmp/Vulkan-Headers
-make            # produce libvbridge.so e vbridge_reader
-python3 tools/test_reader.py   # smoke test del reader (nessuna GPU richiesta)
+make                                 # produce libvbridge.so e vbridge_reader
+python3 tools/test_reader.py        # smoke test del reader (nessuna GPU richiesta)
 ```
 
-## Uso
+## Uso (fish)
 
-```bash
+```fish
 # solo cattura (nessun file): utile per verificare che il layer si attacchi
-./scripts/veyra-capture.sh
+./scripts/veyra-capture.fish
 
 # registrazione con encode NVENC (chiudi Veyra per finalizzare il file)
-./scripts/veyra-capture.sh --record out.mp4 --fps 60 --audio
+./scripts/veyra-capture.fish --record out.mp4 --fps 60 --audio
 ```
 
 Lo script aspetta il primo frame (apri un video in Veyra), rileva formato e
@@ -52,11 +52,11 @@ l'HDR) e avvia `hevc_nvenc`.
 
 Iniezione manuale (senza script): aggiungi al tuo `Veyra.sh`:
 
-```bash
-export VK_LAYER_PATH="/percorso/veyra-bridge"
-export VK_INSTANCE_LAYERS="VK_LAYER_VBridge_present"
-export VBRIDGE_ENABLE=1
-export VBRIDGE_SHM="/veyra-bridge"
+```fish
+set -x VK_LAYER_PATH /percorso/veyra-bridge
+set -x VK_INSTANCE_LAYERS VK_LAYER_VBridge_present
+set -x VBRIDGE_ENABLE 1
+set -x VBRIDGE_SHM /veyra-bridge
 ```
 
 Debug: `VBRIDGE_VERBOSE=1` fa loggare il layer su stderr di Veyra

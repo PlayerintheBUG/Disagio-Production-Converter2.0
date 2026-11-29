@@ -197,9 +197,11 @@ static void convert_frame_p010(const uint16_t *src, uint16_t *y, uint16_t *cb, u
 
 int main(int argc, char **argv) {
     const char *shm_name = "/veyra-bridge";
+    const char *out_path = NULL;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--shm") && i + 1 < argc) shm_name = argv[++i];
-        else if (!strcmp(argv[i], "--help")) { fprintf(stderr, "usage: vbridge_reader [--shm /name] > ffmpeg\n"); return 0; }
+        else if (!strcmp(argv[i], "--out") && i + 1 < argc) out_path = argv[++i];
+        else if (!strcmp(argv[i], "--help")) { fprintf(stderr, "usage: vbridge_reader [--shm /name] [--out FILE|FIFO] > ffmpeg\n"); return 0; }
     }
     int fd = shm_open(shm_name, O_RDONLY, 0);
     if (fd < 0) { fprintf(stderr, "vbridge_reader: cannot open shm %s: %s\n", shm_name, strerror(errno)); return 1; }
@@ -213,6 +215,24 @@ int main(int argc, char **argv) {
     g_data_base = g_shm + VB_HEADER_SIZE + (size_t)g_hdr->slots * VB_SLOT_META;
     fprintf(stderr, "vbridge_reader: %ux%u fourcc=%u frame=%llu slots=%u\n", g_hdr->width, g_hdr->height,
             g_hdr->fourcc, (unsigned long long)g_hdr->frame_size, g_hdr->slots);
+
+    FILE *out = stdout;
+    if (out_path) {
+        /* FIFO: wait (non-blocking retries) until the consumer opens the read end. */
+        int ofd = -1;
+        for (int i = 0; i < 60000; i++) {
+            ofd = open(out_path, O_WRONLY | O_NONBLOCK);
+            if (ofd >= 0) break;
+            if (errno != ENXIO && errno != ENOENT) {
+                fprintf(stderr, "vbridge_reader: cannot open output %s: %s\n", out_path, strerror(errno));
+                return 1;
+            }
+            usleep(10000);
+        }
+        if (ofd < 0) { fprintf(stderr, "vbridge_reader: no reader on %s\n", out_path); return 1; }
+        out = fdopen(ofd, "wb");
+        if (!out) { fprintf(stderr, "vbridge_reader: fdopen failed\n"); return 1; }
+    }
 
     uint32_t w = g_hdr->width, h = g_hdr->height;
     uint16_t *ybuf = NULL, *cbbuf = NULL, *crbuf = NULL;
@@ -234,19 +254,19 @@ int main(int argc, char **argv) {
         case VB_FCC_BGRA8:
         case VB_FCC_RGBA8:
         case VB_FCC_A2R10G10B10:
-            fwrite(src, 1, g_hdr->frame_size, stdout);
+            fwrite(src, 1, g_hdr->frame_size, out);
             break;
         case VB_FCC_RGBA16F:
             convert_frame_p010((const uint16_t *)src, ybuf, cbbuf, crbuf, w, h);
-            fwrite(ybuf, 1, (size_t)w * h * 2, stdout);
-            fwrite(cbbuf, 1, (size_t)(w / 2) * (h / 2) * 2, stdout);
-            fwrite(crbuf, 1, (size_t)(w / 2) * (h / 2) * 2, stdout);
+            fwrite(ybuf, 1, (size_t)w * h * 2, out);
+            fwrite(cbbuf, 1, (size_t)(w / 2) * (h / 2) * 2, out);
+            fwrite(crbuf, 1, (size_t)(w / 2) * (h / 2) * 2, out);
             break;
         default:
             fprintf(stderr, "vbridge_reader: unsupported fourcc %u\n", g_hdr->fourcc);
             return 1;
         }
-        if (fflush(stdout) != 0 && feof(stdout)) break;
+        if (fflush(out) != 0 || ferror(out)) break;
         next++;
     }
     return 0;
