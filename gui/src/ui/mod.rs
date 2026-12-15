@@ -11,3 +11,4 @@ pub mod i18n;
 pub mod widgets;
 pub mod options_panel;
 pub mod compare_view;
+pub mod tools_panel;

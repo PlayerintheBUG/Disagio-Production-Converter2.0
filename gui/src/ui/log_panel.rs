@@ -54,7 +54,7 @@ pub fn render(ui: &mut egui::Ui, app: &mut FfGuiApp) {
 
             // Status indication
             if app.is_running {
-                ui.colored_label(Color32::from_rgb(100, 255, 150), RichText::new("🟢 In esecuzione...").strong());
+                ui.colored_label(Color32::from_rgb(100, 255, 150), RichText::new("⚫ In esecuzione...").strong());
             } else if let Some(ref status) = app.exit_status {
                 let is_failure = match status {
                     Ok(code) => *code != 0,
@@ -119,9 +119,9 @@ pub fn render(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             // Terminal dots
-                            ui.colored_label(Color32::from_rgb(255, 95, 87), "●");
-                            ui.colored_label(Color32::from_rgb(255, 189, 46), "●");
-                            ui.colored_label(Color32::from_rgb(39, 201, 63), "●");
+                            ui.colored_label(Color32::from_rgb(255, 95, 87), "⚫");
+                            ui.colored_label(Color32::from_rgb(255, 189, 46), "⚫");
+                            ui.colored_label(Color32::from_rgb(39, 201, 63), "⚫");
                             ui.add_space(4.0);
                             ui.label(RichText::new("FFmpeg Terminal (stdout / stderr)").monospace().strong().color(Color32::from_rgb(220, 220, 225)));
 
@@ -132,7 +132,7 @@ pub fn render(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                                     .hint_text("Filtra output log...")
                                     .desired_width(140.0),
                             );
-                            if !app.log_filter.is_empty() && ui.small_button("✕").clicked() {
+                            if !app.log_filter.is_empty() && ui.small_button("✖").clicked() {
                                 app.log_filter.clear();
                             }
 

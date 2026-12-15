@@ -679,7 +679,7 @@ fn render_destination_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                         app.trigger_batch_scan();
                     }
                 }
-                if ui.small_button("✕").clicked() {
+                if ui.small_button("✖").clicked() {
                     app.batch_settings.dest.folder = None;
                     app.trigger_batch_scan();
                 }

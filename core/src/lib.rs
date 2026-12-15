@@ -18,6 +18,7 @@ pub mod batch_log;
 pub mod verify;
 pub mod calibration;
 pub mod preview;
+pub mod tools;
 
 /// Evita che i processi console figli (ffmpeg, ffprobe, python) aprano
 /// una finestra visibile su Windows quando lanciati dall'applicazione GUI.

@@ -25,6 +25,7 @@ pub enum MainTab {
     #[default]
     SingleFile,
     Batch,
+    Tools,
     Upscaling,
 }
 
@@ -244,6 +245,8 @@ pub struct FfGuiApp {
     pub cmd_changed_at: Option<std::time::Instant>,
     /// Stima a campioni e confronto prima/dopo
     pub preview_tools: crate::ui::compare_view::PreviewTools,
+    /// Scheda Strumenti rapidi
+    pub tools: crate::ui::tools_panel::ToolsState,
 
     pub toast_message: Option<(String, std::time::Instant)>,
 
@@ -369,6 +372,7 @@ impl FfGuiApp {
             cmd_changed_flags: Vec::new(),
             cmd_changed_at: None,
             preview_tools: Default::default(),
+            tools: Default::default(),
             toast_message: None,
             user_presets,
             new_preset_name: String::new(),

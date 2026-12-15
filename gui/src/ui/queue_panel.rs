@@ -73,16 +73,16 @@ pub fn render(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                                     app.selected_log_job = Some(item.id);
                                 }
 
-                                if ui.small_button("▲").clicked() {
+                                if ui.small_button("⏶").clicked() {
                                     to_move_up = Some(item.id);
                                 }
-                                if ui.small_button("▼").clicked() {
+                                if ui.small_button("⏷").clicked() {
                                     to_move_down = Some(item.id);
                                 }
                                 if (item.status == StepStatus::Failed || item.status == StepStatus::Cancelled) && ui.small_button("🔄").clicked() {
                                     to_retry = Some(item.id);
                                 }
-                                if ui.small_button("✕").clicked() {
+                                if ui.small_button("✖").clicked() {
                                     to_remove = Some(item.id);
                                 }
                             });

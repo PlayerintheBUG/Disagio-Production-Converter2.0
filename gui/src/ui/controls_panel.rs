@@ -304,7 +304,7 @@ fn render_video_controls(ui: &mut egui::Ui, app: &mut FfGuiApp) {
         // Quick HW decode badge
         let hw_dec = app.settings.hwaccel_decode.as_str();
         if hw_dec != "disabled" && hw_dec != "none" && !hw_dec.is_empty() {
-            ui.small(RichText::new(format!("🟢 Decodifica HW: {}", hw_dec)).color(Color32::from_rgb(120, 220, 160)));
+            ui.small(RichText::new(format!("⚫ Decodifica HW: {}", hw_dec)).color(Color32::from_rgb(120, 220, 160)));
         }
     });
 
@@ -638,7 +638,7 @@ fn render_subtitles_controls(ui: &mut egui::Ui, app: &mut FfGuiApp) {
     let is_ready = app.whisper_env_ready.load(Ordering::SeqCst);
     ui.horizontal(|ui| {
         if is_ready {
-            ui.label(RichText::new("● faster-whisper pronto").color(Color32::GREEN));
+            ui.label(RichText::new("⚫ faster-whisper pronto").color(Color32::GREEN));
         } else {
             ui.label(RichText::new("○ faster-whisper non installato").color(Color32::YELLOW));
             if ui.button("Installa ambiente Whisper").clicked() {
@@ -754,7 +754,7 @@ fn render_subtitles_controls(ui: &mut egui::Ui, app: &mut FfGuiApp) {
             if let Some(ref sub) = app.subtitle_options.custom_sub_file {
                 let name = sub.file_name().and_then(|n| n.to_str()).unwrap_or("sub.srt");
                 ui.label(RichText::new(name).monospace());
-                if ui.small_button("✕").clicked() {
+                if ui.small_button("✖").clicked() {
                     app.subtitle_options.custom_sub_file = None;
                 }
             } else {
