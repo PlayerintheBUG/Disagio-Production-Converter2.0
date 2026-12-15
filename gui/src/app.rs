@@ -295,6 +295,7 @@ impl FfGuiApp {
         }
 
         let batch_settings = BatchSettings {
+            scope: ffgui_core::batch::BatchScope::All,
             source: SourceSettings {
                 folder: PathBuf::new(),
                 recursive: true,

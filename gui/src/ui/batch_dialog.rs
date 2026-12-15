@@ -1,6 +1,6 @@
 use crate::app::FfGuiApp;
 use eframe::egui::{self, Color32, RichText};
-use ffgui_core::batch::{AudioQualityMode, BatchProfile, CollisionPolicy, MediaKind, OnErrorPolicy, PlanState};
+use ffgui_core::batch::{AudioQualityMode, BatchProfile, BatchScope, CollisionPolicy, MediaKind, OnErrorPolicy, PlanState, QualityMode};
 use ffgui_core::model::{AudioRule, StreamKind};
 
 fn format_bytes(bytes: u64) -> String {
@@ -35,6 +35,8 @@ pub fn render_batch_page(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                 egui::ScrollArea::vertical()
                     .id_salt("batch_left_scroll")
                     .show(ui, |ui| {
+                        render_scope_section(ui, app);
+                        ui.add_space(8.0);
                         render_source_section(ui, app);
                         ui.add_space(8.0);
                         render_profiles_section(ui, app);
@@ -72,12 +74,42 @@ pub fn render_batch_page(ui: &mut egui::Ui, app: &mut FfGuiApp) {
 }
 
 // ---------------------------------------------------------------------------
-// 1. SORGENTE & TIPI DI FILE
+// 1. COSA CONVERTIRE
+// ---------------------------------------------------------------------------
+fn render_scope_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
+    crate::ui::widgets::card(ui, |ui| {
+        crate::ui::widgets::step_title(ui, 1, "Cosa vuoi convertire?");
+        ui.add_space(4.0);
+        let changed = crate::ui::widgets::segmented(
+            ui,
+            &mut app.batch_settings.scope,
+            &[
+                (BatchScope::Video, "🎬 Video"),
+                (BatchScope::Audio, "🎵 Solo audio"),
+                (BatchScope::Image, "🖼 Immagini"),
+                (BatchScope::All, "📁 Tutto, regole per tipo"),
+            ],
+        );
+        let text = match app.batch_settings.scope {
+            BatchScope::Video => "Converte solo i file video (con le loro tracce audio e i sottotitoli). Audio e immagini della cartella vengono ignorati.",
+            BatchScope::Audio => "Converte solo i file audio (musica, podcast, registrazioni). Video e immagini vengono ignorati.",
+            BatchScope::Image => "Converte solo le immagini (foto, screenshot, grafica). Video e audio vengono ignorati.",
+            BatchScope::All => "Converte tutto in un colpo solo: i video in un modo, gli audio in un altro, le immagini in un altro ancora.",
+        };
+        crate::ui::widgets::hint(ui, text);
+        if changed {
+            app.trigger_batch_scan();
+        }
+    });
+}
+
+// ---------------------------------------------------------------------------
+// 2. SORGENTE & TIPI DI FILE
 // ---------------------------------------------------------------------------
 fn render_source_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
     crate::ui::widgets::card(ui, |ui| {
         ui.horizontal(|ui| {
-            crate::ui::widgets::step_title(ui, 1, "Sorgente");
+            crate::ui::widgets::step_title(ui, 2, "Sorgente");
             if app.is_batch_scanning {
                 ui.spinner();
                 ui.colored_label(Color32::from_rgb(100, 200, 255), "Scansione...");
@@ -165,216 +197,47 @@ fn render_source_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
 }
 
 // ---------------------------------------------------------------------------
-// 2. IMPOSTAZIONI PER TIPO (VIDEO, AUDIO, IMMAGINI, ALTRI)
+// 3. REGOLE PER TIPO (VIDEO, AUDIO, IMMAGINI) — tutte con modalità Auto
 // ---------------------------------------------------------------------------
+const AUTO_EXPLAINED: &str = "Auto = stessa qualità del sorgente. Se il file è già nel formato scelto viene copiato senza perdita; altrimenti si usano i bit che servono al nuovo codec per eguagliarlo, senza sprecarne.";
+
 fn render_profiles_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
     let mut trigger_rescan = false;
-
-    let video_codecs: Vec<(String, String)> = app.catalog.by_kind(StreamKind::Video)
-        .into_iter().map(|c| (c.id.clone(), c.label.clone())).collect();
-
-    let cur_video_profile_name = app.batch_settings.profiles.get(&MediaKind::Video)
-        .map(|p| p.name.clone())
-        .unwrap_or_else(|| "Nessuno".to_string());
-
-    let has_gpu = app.settings.gpu_enabled;
-    let gpu_enc = if has_gpu {
-        app.gpu_detection.as_ref().and_then(|d| d.first_available_gpu_encoder()).map(|s| s.to_string())
-    } else {
-        None
-    };
-
-    let video_summary = app.batch_settings.profiles.get(&MediaKind::Video).map(|p| p.describe(&app.catalog));
-    let audio_summary = app.batch_settings.profiles.get(&MediaKind::Audio).map(|p| p.describe(&app.catalog));
+    let scope = app.batch_settings.scope;
 
     crate::ui::widgets::card(ui, |ui| {
-        crate::ui::widgets::step_title(ui, 2, "Impostazioni per tipo");
+        let title = match scope {
+            BatchScope::Video => "Regole video",
+            BatchScope::Audio => "Regole audio",
+            BatchScope::Image => "Regole immagini",
+            BatchScope::All => "Regole per tipo",
+        };
+        crate::ui::widgets::step_title(ui, 3, title);
+        crate::ui::widgets::hint(ui, AUTO_EXPLAINED);
         ui.add_space(4.0);
 
-        // --- VIDEO PROFILE ---
-        crate::ui::widgets::card(ui, |ui| {
-            let mut set_profile: Option<BatchProfile> = None;
-            let mut do_copy_main = false;
+        if scope.includes(MediaKind::Video) {
+            trigger_rescan |= render_video_rules(ui, app);
+            ui.add_space(4.0);
+        }
+        if scope.includes(MediaKind::Audio) {
+            trigger_rescan |= render_audio_rules(ui, app);
+            ui.add_space(4.0);
+        }
+        if scope.includes(MediaKind::Image) {
+            trigger_rescan |= render_image_rules(ui, app);
+            ui.add_space(4.0);
+        }
 
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("🎬 Video").strong());
-
-                egui::ComboBox::from_id_salt("batch_video_preset_combo")
-                    .selected_text(&cur_video_profile_name)
-                    .show_ui(ui, |ui| {
-                        if ui.selectable_label(cur_video_profile_name.contains("Archivio"), "Video Archivio (H.265 / MKV)").clicked() {
-                            set_profile = Some(BatchProfile::archive_video(gpu_enc.as_deref()));
-                        }
-                        if ui.selectable_label(cur_video_profile_name.contains("Compatibile"), "Video Compatibile (H.264 / MP4)").clicked() {
-                            set_profile = Some(BatchProfile::compatible_video(gpu_enc.as_deref()));
-                        }
-                    });
-
-                if ui.button("📥 Copia da Principale").on_hover_text("Copia i codec e i parametri impostati nel pannello singolo").clicked() {
-                    do_copy_main = true;
-                }
-            });
-
-            if let Some(prof) = set_profile {
-                app.batch_settings.profiles.insert(MediaKind::Video, prof);
-                trigger_rescan = true;
-            }
-            if do_copy_main {
-                app.copy_main_panel_to_video_profile();
-                trigger_rescan = true;
-            }
-
-            if let Some(ref summary) = video_summary {
-                for line in &summary.lines {
-                    ui.label(RichText::new(format!("  • {}", line)).small().color(Color32::from_rgb(200, 220, 240)));
-                }
-                for warn in &summary.warnings {
-                    ui.colored_label(Color32::YELLOW, format!("  ⚠ {}", warn));
-                }
-            }
-
-            if let Some(prof) = app.batch_settings.profiles.get_mut(&MediaKind::Video) {
-                ui.collapsing("Qualità video (Auto / Preset / Fissa)...", |ui| {
-                    crate::ui::controls_panel::render_quality_mode_ui(ui, &mut prof.video_quality);
-                });
-
-                // Quick inline modifiers for Video Profile
-                ui.collapsing("Modifica regole video...", |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label("Contenitore:");
-                        for c in &["mkv", "mp4", "webm", "mov"] {
-                            if ui.selectable_value(&mut prof.target_container, c.to_string(), *c).clicked() {
-                                trigger_rescan = true;
-                            }
-                        }
-                    });
-
-                    if let Some(ref mut v) = prof.video_rule {
-                        ui.horizontal(|ui| {
-                            ui.label("Codec video:");
-                            egui::ComboBox::from_id_salt("batch_v_codec_edit")
-                                .selected_text(&v.codec_id)
-                                .show_ui(ui, |ui| {
-                                    for (cid, clabel) in &video_codecs {
-                                        if ui.selectable_value(&mut v.codec_id, cid.clone(), clabel).clicked() {
-                                            trigger_rescan = true;
-                                        }
-                                    }
-                                });
-                        });
-
-                        ui.horizontal(|ui| {
-                            ui.label("Filtro scala:");
-                            let cur_scale = v.scale_preset.clone().unwrap_or_else(|| "Originale".to_string());
-                            egui::ComboBox::from_id_salt("batch_v_scale_edit")
-                                .selected_text(&cur_scale)
-                                .show_ui(ui, |ui| {
-                                    if ui.selectable_label(cur_scale == "Originale", "Originale").clicked() {
-                                        v.scale_preset = None;
-                                        trigger_rescan = true;
-                                    }
-                                    if ui.selectable_label(cur_scale == "1080p (altezza 1080)", "1080p").clicked() {
-                                        v.scale_preset = Some("1080p (altezza 1080)".to_string());
-                                        trigger_rescan = true;
-                                    }
-                                    if ui.selectable_label(cur_scale == "720p (altezza 720)", "720p").clicked() {
-                                        v.scale_preset = Some("720p (altezza 720)".to_string());
-                                        trigger_rescan = true;
-                                    }
-                                });
-                        });
-                    }
-                });
-            }
-        });
-
-        ui.add_space(4.0);
-
-        // --- AUDIO PROFILE ---
-        crate::ui::widgets::card(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("🎵 Audio").strong());
-                if let Some(ref summary) = audio_summary {
-                    for line in &summary.lines {
-                        ui.label(RichText::new(line).small().color(Color32::from_rgb(180, 230, 190)));
-                    }
-                }
-            });
-
-            if let Some(prof) = app.batch_settings.profiles.get_mut(&MediaKind::Audio) {
-                ui.collapsing("Modifica regole audio...", |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label("Formato / Contenitore:");
-                        for c in &["opus", "m4a", "mp3", "flac"] {
-                            if ui.selectable_value(&mut prof.target_container, c.to_string(), *c).clicked() {
-                                trigger_rescan = true;
-                            }
-                        }
-                    });
-
-                    ui.horizontal(|ui| {
-                        ui.label("Trattamento audio:");
-                        let is_copy = matches!(prof.audio_rule, AudioRule::CopyAll);
-                        if ui.selectable_label(is_copy, "Copia traccia originale").clicked() {
-                            prof.audio_rule = AudioRule::CopyAll;
-                            trigger_rescan = true;
-                        }
-                        if ui.selectable_label(!is_copy, "Ricodifica (Opus/AAC)").clicked() {
-                            let mut p = std::collections::HashMap::new();
-                            p.insert("bitrate".to_string(), serde_json::json!("128k"));
-                            prof.audio_rule = AudioRule::EncodeAll {
-                                codec_id: "libopus".to_string(),
-                                params: p,
-                            };
-                            trigger_rescan = true;
-                        }
-                    });
-
-                    ui.horizontal(|ui| {
-                        ui.label("Bitrate:");
-                        if ui.radio(prof.audio_quality == AudioQualityMode::Manual, "Manuale").clicked() {
-                            prof.audio_quality = AudioQualityMode::Manual;
-                        }
-                        if ui.radio(prof.audio_quality == AudioQualityMode::Auto, "Automatico").clicked() {
-                            prof.audio_quality = AudioQualityMode::Auto;
-                        }
-                    });
-                    if prof.audio_quality == AudioQualityMode::Auto {
-                        ui.small(RichText::new("Bitrate calcolato dai canali della traccia sorgente").color(Color32::GRAY));
-                    }
-                });
-            }
-        });
-
-        ui.add_space(4.0);
-
-        // --- IMAGE PROFILE ---
-        crate::ui::widgets::card(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("🖼 Immagini").strong());
-                if let Some(prof) = app.batch_settings.profiles.get_mut(&MediaKind::Image) {
-                    ui.label(RichText::new(format!("Destinazione: .{}", prof.target_container)).small());
-                    egui::ComboBox::from_id_salt("batch_img_container_combo")
-                        .selected_text(&prof.target_container)
-                        .show_ui(ui, |ui| {
-                            for c in &["jpg", "webp", "png"] {
-                                if ui.selectable_value(&mut prof.target_container, c.to_string(), *c).clicked() {
-                                    trigger_rescan = true;
-                                }
-                            }
-                        });
-                }
-            });
-        });
-
-        ui.add_space(4.0);
-
-        // --- OTHER FILES ---
-        ui.horizontal(|ui| {
-            if ui.checkbox(&mut app.batch_settings.dest.copy_other_files, "Copia altri file non multimediali (copertine, .srt, .nfo)").changed() {
-                trigger_rescan = true;
-            }
-        });
+        if ui
+            .checkbox(
+                &mut app.batch_settings.dest.copy_other_files,
+                "Copia anche i file non multimediali (.srt, .nfo, .txt…)",
+            )
+            .changed()
+        {
+            trigger_rescan = true;
+        }
     });
 
     if trigger_rescan {
@@ -382,12 +245,321 @@ fn render_profiles_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
     }
 }
 
+fn render_video_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
+    let mut trigger_rescan = false;
+    let video_codecs: Vec<(String, String)> = app
+        .catalog
+        .by_kind(StreamKind::Video)
+        .into_iter()
+        .map(|c| (c.id.clone(), c.label.clone()))
+        .collect();
+    let cur_video_profile_name = app
+        .batch_settings
+        .profiles
+        .get(&MediaKind::Video)
+        .map(|p| p.name.clone())
+        .unwrap_or_else(|| "Nessuno".to_string());
+    let gpu_enc = if app.settings.gpu_enabled {
+        app.gpu_detection.as_ref().and_then(|d| d.first_available_gpu_encoder()).map(|s| s.to_string())
+    } else {
+        None
+    };
+    let video_summary = app.batch_settings.profiles.get(&MediaKind::Video).map(|p| p.describe(&app.catalog));
+
+    crate::ui::widgets::card(ui, |ui| {
+        let mut set_profile: Option<BatchProfile> = None;
+        let mut do_copy_main = false;
+
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("🎬 Video").strong());
+            egui::ComboBox::from_id_salt("batch_video_preset_combo")
+                .selected_text(&cur_video_profile_name)
+                .show_ui(ui, |ui| {
+                    if ui.selectable_label(cur_video_profile_name.contains("Archivio"), "Video Archivio (H.265 / MKV)").clicked() {
+                        set_profile = Some(BatchProfile::archive_video(gpu_enc.as_deref()));
+                    }
+                    if ui.selectable_label(cur_video_profile_name.contains("Compatibile"), "Video Compatibile (H.264 / MP4)").clicked() {
+                        set_profile = Some(BatchProfile::compatible_video(gpu_enc.as_deref()));
+                    }
+                });
+            if ui
+                .button("📥 Copia da File singolo")
+                .on_hover_text("Copia codec e parametri impostati nella scheda File singolo")
+                .clicked()
+            {
+                do_copy_main = true;
+            }
+        });
+
+        if let Some(prof) = set_profile {
+            app.batch_settings.profiles.insert(MediaKind::Video, prof);
+            trigger_rescan = true;
+        }
+        if do_copy_main {
+            app.copy_main_panel_to_video_profile();
+            trigger_rescan = true;
+        }
+
+        if let Some(ref summary) = video_summary {
+            for line in &summary.lines {
+                ui.label(RichText::new(format!("  • {}", line)).small());
+            }
+            for warn in &summary.warnings {
+                ui.colored_label(crate::ui::widgets::WARN, format!("  ⚠ {}", warn));
+            }
+        }
+
+        if let Some(prof) = app.batch_settings.profiles.get_mut(&MediaKind::Video) {
+            let before = prof.video_quality.clone();
+            crate::ui::controls_panel::render_quality_mode_ui(ui, &mut prof.video_quality);
+            if prof.video_quality != before {
+                trigger_rescan = true;
+            }
+
+            ui.horizontal(|ui| {
+                ui.label("Audio dei video:");
+                if ui.radio(prof.audio_quality == AudioQualityMode::Auto, "Auto (stessa qualità)").clicked() {
+                    prof.audio_quality = AudioQualityMode::Auto;
+                }
+                if ui.radio(prof.audio_quality == AudioQualityMode::Manual, "Manuale (bitrate del profilo)").clicked() {
+                    prof.audio_quality = AudioQualityMode::Manual;
+                }
+            });
+
+            ui.collapsing("Contenitore, codec e risoluzione…", |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Contenitore:");
+                    for c in &["mkv", "mp4", "webm", "mov"] {
+                        if ui.selectable_value(&mut prof.target_container, c.to_string(), *c).clicked() {
+                            trigger_rescan = true;
+                        }
+                    }
+                });
+
+                if let Some(ref mut v) = prof.video_rule {
+                    ui.horizontal(|ui| {
+                        ui.label("Codec video:");
+                        egui::ComboBox::from_id_salt("batch_v_codec_edit")
+                            .selected_text(&v.codec_id)
+                            .show_ui(ui, |ui| {
+                                for (cid, clabel) in &video_codecs {
+                                    if ui.selectable_value(&mut v.codec_id, cid.clone(), clabel).clicked() {
+                                        trigger_rescan = true;
+                                    }
+                                }
+                            });
+                    });
+
+                    ui.horizontal(|ui| {
+                        ui.label("Risoluzione massima:");
+                        let cur_scale = v.scale_preset.clone().unwrap_or_else(|| "Originale".to_string());
+                        egui::ComboBox::from_id_salt("batch_v_scale_edit")
+                            .selected_text(&cur_scale)
+                            .show_ui(ui, |ui| {
+                                for (value, label) in [
+                                    (None, "Originale"),
+                                    (Some("1080p (altezza 1080)"), "1080p"),
+                                    (Some("720p (altezza 720)"), "720p"),
+                                    (Some("480p (altezza 480)"), "480p"),
+                                ] {
+                                    let selected = v.scale_preset.as_deref() == value;
+                                    if ui.selectable_label(selected, label).clicked() && !selected {
+                                        v.scale_preset = value.map(|s| s.to_string());
+                                        trigger_rescan = true;
+                                    }
+                                }
+                            });
+                    });
+                }
+            });
+        }
+    });
+    trigger_rescan
+}
+
+fn render_audio_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
+    let mut trigger_rescan = false;
+    let catalog = app.catalog.clone();
+
+    crate::ui::widgets::card(ui, |ui| {
+        ui.label(RichText::new("🎵 Audio").strong());
+        let Some(prof) = app.batch_settings.profiles.get_mut(&MediaKind::Audio) else {
+            return;
+        };
+
+        let cur_ext = prof.target_container.clone();
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Formato:");
+            for (ext, _, label) in BatchProfile::AUDIO_FORMATS {
+                if ui.selectable_label(cur_ext == *ext, *label).clicked() && cur_ext != *ext {
+                    let q = prof.audio_quality;
+                    *prof = BatchProfile::audio_profile(ext);
+                    prof.audio_quality = q;
+                    trigger_rescan = true;
+                }
+            }
+        });
+
+        ui.horizontal(|ui| {
+            ui.label("Qualità:");
+            if ui.radio(prof.audio_quality == AudioQualityMode::Auto, "Auto (stessa qualità del sorgente)").clicked() {
+                prof.audio_quality = AudioQualityMode::Auto;
+                trigger_rescan = true;
+            }
+            if ui.radio(prof.audio_quality == AudioQualityMode::Manual, "Manuale").clicked() {
+                prof.audio_quality = AudioQualityMode::Manual;
+                trigger_rescan = true;
+            }
+        });
+
+        let codec = prof.audio_codec().unwrap_or("").to_string();
+        if prof.audio_quality == AudioQualityMode::Auto {
+            let text = match codec.as_str() {
+                "libopus" => "Da FLAC/WAV: 160k stereo (trasparente). Da MP3/AAC: bitrate equivalente (es. MP3 128k = Opus 96k). Da Opus: copia.",
+                "aac" => "Da FLAC/WAV: 256k stereo. Da MP3/Opus: bitrate equivalente. Da AAC: copia. Frequenza di campionamento conservata.",
+                "libmp3lame" => "Da FLAC/WAV: VBR V0 (~245k). Da AAC/Opus: livello VBR equivalente. Da MP3: copia.",
+                _ => "Senza perdita: frequenza conservata, compressione massima. Da FLAC: copia. Da formati con perdita non si recupera qualità.",
+            };
+            crate::ui::widgets::hint(ui, text);
+        } else if let AudioRule::EncodeAll { params, .. } = &mut prof.audio_rule {
+            if codec == "libmp3lame" {
+                let mut q = params.get("qscale").and_then(|v| v.as_i64()).unwrap_or(2) as i32;
+                ui.horizontal(|ui| {
+                    ui.label("Qualità VBR (0 = migliore):");
+                    if ui.add(egui::Slider::new(&mut q, 0..=9)).changed() {
+                        params.insert("rate_control".to_string(), serde_json::json!("vbr"));
+                        params.insert("qscale".to_string(), serde_json::json!(q));
+                        trigger_rescan = true;
+                    }
+                });
+            } else if codec == "flac" {
+                let mut lvl = params.get("compression_level").and_then(|v| v.as_i64()).unwrap_or(5) as i32;
+                ui.horizontal(|ui| {
+                    ui.label("Compressione (sempre senza perdita):");
+                    if ui.add(egui::Slider::new(&mut lvl, 0..=12)).changed() {
+                        params.insert("compression_level".to_string(), serde_json::json!(lvl));
+                    }
+                });
+            } else {
+                let choices = catalog
+                    .get_codec(&codec)
+                    .and_then(|c| c.get_param("bitrate"))
+                    .and_then(|p| p.choices.clone())
+                    .unwrap_or_default();
+                let cur = params.get("bitrate").and_then(|v| v.as_str()).unwrap_or("128k").to_string();
+                ui.horizontal(|ui| {
+                    ui.label("Bitrate:");
+                    egui::ComboBox::from_id_salt("batch_audio_bitrate")
+                        .selected_text(&cur)
+                        .show_ui(ui, |ui| {
+                            for c in &choices {
+                                if ui.selectable_label(&cur == c, c).clicked() {
+                                    params.insert("bitrate".to_string(), serde_json::json!(c));
+                                    trigger_rescan = true;
+                                }
+                            }
+                        });
+                });
+            }
+        }
+    });
+    trigger_rescan
+}
+
+fn render_image_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
+    let mut trigger_rescan = false;
+    crate::ui::widgets::card(ui, |ui| {
+        ui.label(RichText::new("🖼 Immagini").strong());
+        let Some(prof) = app.batch_settings.profiles.get_mut(&MediaKind::Image) else {
+            return;
+        };
+
+        let cur_ext = prof.target_container.clone();
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Formato:");
+            for (ext, _, label) in BatchProfile::IMAGE_FORMATS {
+                if ui.selectable_label(cur_ext == *ext, *label).clicked() && cur_ext != *ext {
+                    let q = prof.video_quality.clone();
+                    *prof = BatchProfile::image_profile(ext);
+                    prof.video_quality = q;
+                    trigger_rescan = true;
+                }
+            }
+        });
+
+        let is_auto = matches!(prof.video_quality, QualityMode::Auto(_));
+        ui.horizontal(|ui| {
+            ui.label("Qualità:");
+            if ui.radio(is_auto, "Auto (stessa qualità del sorgente)").clicked() && !is_auto {
+                prof.video_quality = QualityMode::auto_default();
+                trigger_rescan = true;
+            }
+            if ui.radio(!is_auto, "Manuale").clicked() && is_auto {
+                prof.video_quality = QualityMode::Manual;
+                trigger_rescan = true;
+            }
+        });
+
+        let Some(ref mut v) = prof.video_rule else {
+            return;
+        };
+        if is_auto {
+            let text = match v.codec_id.as_str() {
+                "libwebp" => "Da PNG/BMP/TIFF: WebP senza perdita. Da JPEG: WebP qualità 90. File già WebP: copiati.",
+                "mjpeg" => "Qualità JPEG massima pratica (q 2). File già JPEG: copiati (ricomprimerli peggiora). La trasparenza si perde.",
+                _ => "PNG è sempre senza perdita: compressione massima. File già PNG: copiati.",
+            };
+            crate::ui::widgets::hint(ui, text);
+        } else {
+            match v.codec_id.as_str() {
+                "libwebp" => {
+                    let mut lossless = v.params.get("lossless").and_then(|x| x.as_bool()).unwrap_or(false);
+                    let mut q = v.params.get("quality").and_then(|x| x.as_i64()).unwrap_or(80) as i32;
+                    ui.horizontal(|ui| {
+                        if ui.checkbox(&mut lossless, "Senza perdita").changed() {
+                            v.params.insert("lossless".to_string(), serde_json::json!(lossless));
+                            trigger_rescan = true;
+                        }
+                        if !lossless {
+                            ui.label("Qualità:");
+                            if ui.add(egui::Slider::new(&mut q, 0..=100)).changed() {
+                                v.params.insert("quality".to_string(), serde_json::json!(q));
+                                trigger_rescan = true;
+                            }
+                        }
+                    });
+                }
+                "mjpeg" => {
+                    let mut q = v.params.get("qscale").and_then(|x| x.as_i64()).unwrap_or(2) as i32;
+                    ui.horizontal(|ui| {
+                        ui.label("q (2 = migliore):");
+                        if ui.add(egui::Slider::new(&mut q, 2..=31)).changed() {
+                            v.params.insert("qscale".to_string(), serde_json::json!(q));
+                            trigger_rescan = true;
+                        }
+                    });
+                }
+                _ => {
+                    let mut lvl = v.params.get("compression_level").and_then(|x| x.as_i64()).unwrap_or(9) as i32;
+                    ui.horizontal(|ui| {
+                        ui.label("Compressione:");
+                        if ui.add(egui::Slider::new(&mut lvl, 0..=9)).changed() {
+                            v.params.insert("compression_level".to_string(), serde_json::json!(lvl));
+                        }
+                    });
+                }
+            }
+        }
+    });
+    trigger_rescan
+}
+
 // ---------------------------------------------------------------------------
 // 3. DESTINAZIONE & NOMI
 // ---------------------------------------------------------------------------
 fn render_destination_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
     crate::ui::widgets::card(ui, |ui| {
-        crate::ui::widgets::step_title(ui, 3, "Destinazione");
+        crate::ui::widgets::step_title(ui, 4, "Destinazione");
         ui.add_space(4.0);
 
         ui.horizontal(|ui| {
@@ -484,8 +656,20 @@ fn render_plan_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
             return;
         };
 
+        if plan.out_of_scope_count > 0 {
+            ui.label(
+                RichText::new(format!(
+                    "{} file di altro tipo ignorati (sezione «{}»)",
+                    plan.out_of_scope_count,
+                    app.batch_settings.scope.label()
+                ))
+                .small()
+                .color(Color32::GRAY),
+            );
+        }
+
         if plan.items.is_empty() {
-            ui.colored_label(Color32::YELLOW, "Nessun file trovato corrispondente alle estensioni selezionate.");
+            ui.colored_label(crate::ui::widgets::WARN, "Nessun file da convertire per la sezione e le estensioni scelte.");
             return;
         }
 
@@ -503,7 +687,7 @@ fn render_plan_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                     ui.separator();
                     ui.label(RichText::new("Stato").strong());
                     ui.separator();
-                    ui.label(RichText::new("Dimensione").strong());
+                    ui.label(RichText::new("Dimensione ▶ stima").strong());
                 });
                 ui.separator();
 
@@ -533,7 +717,16 @@ fn render_plan_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                         };
                         ui.colored_label(badge_color, RichText::new(badge_text).small().strong());
 
-                        ui.label(RichText::new(format_bytes(item.input_size_bytes)).small().color(Color32::GRAY));
+                        let est = if item.is_copy_only {
+                            format!("{} ▶ copia", format_bytes(item.input_size_bytes))
+                        } else {
+                            format!(
+                                "{} ▶ ~{}",
+                                format_bytes(item.input_size_bytes),
+                                format_bytes(item.estimated_output_bytes)
+                            )
+                        };
+                        ui.label(RichText::new(est).small().color(Color32::GRAY));
 
                         // Quick exclude / include toggle
                         if ui.small_button(if is_excluded { "Ripristina" } else { "Escludi" }).clicked() {
@@ -578,7 +771,12 @@ fn render_summary_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
 
         let est_output_str = format_bytes(plan.total_estimated_output_bytes);
         ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("Spazio stimato output: ~{}", est_output_str)).strong());
+            ui.label(RichText::new(format!("Spazio stimato output: ~{}", est_output_str)).strong())
+                .on_hover_text("Stima veloce dai formati (±40%): la dimensione reale dipende dal contenuto");
+            if plan.total_input_bytes > 0 {
+                let ratio = plan.total_estimated_output_bytes as f64 / plan.total_input_bytes as f64;
+                ui.label(RichText::new(format!("({:.0}% del sorgente)", ratio * 100.0)).small());
+            }
 
             if let Some(free_bytes) = plan.available_dest_space_bytes {
                 let free_str = format_bytes(free_bytes);
@@ -605,7 +803,12 @@ fn render_cmd_preview_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
         });
         ui.add_space(2.0);
 
-        let cmd_preview = if let Some(prof) = app.batch_settings.profiles.get(&MediaKind::Video) {
+        let preview_kind = match app.batch_settings.scope {
+            BatchScope::Audio => MediaKind::Audio,
+            BatchScope::Image => MediaKind::Image,
+            _ => MediaKind::Video,
+        };
+        let cmd_preview = if let Some(prof) = app.batch_settings.profiles.get(&preview_kind) {
             let hw_flag = match app.settings.hwaccel_decode.as_str() {
                 "disabled" | "none" => "",
                 "cuda" => "-hwaccel cuda ",
@@ -614,17 +817,33 @@ fn render_cmd_preview_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                 _ => "-hwaccel auto ",
             };
 
-            let v_codec = prof.video_rule.as_ref().map(|v| v.codec_id.as_str()).unwrap_or("copy");
             let a_codec = match &prof.audio_rule {
                 AudioRule::CopyAll => "copy",
                 AudioRule::EncodeAll { codec_id, .. } => codec_id.as_str(),
                 AudioRule::EncodeFirstCopyRest { codec_id, .. } => codec_id.as_str(),
             };
+            let auto_note = if matches!(prof.video_quality, QualityMode::Auto(_)) || prof.audio_quality == AudioQualityMode::Auto {
+                "   # qualità Auto: calcolata per ogni file"
+            } else {
+                ""
+            };
 
-            format!(
-                "ffmpeg {}-i {{INPUT}} -c:v {} -c:a {} {{OUTPUT}}.{}",
-                hw_flag, v_codec, a_codec, prof.target_container
-            )
+            match preview_kind {
+                MediaKind::Audio => format!("ffmpeg -i {{INPUT}} -vn -c:a {} {{OUTPUT}}.{}{}", a_codec, prof.target_container, auto_note),
+                MediaKind::Image => format!(
+                    "ffmpeg -i {{INPUT}} -c:v {} -frames:v 1 {{OUTPUT}}.{}{}",
+                    prof.video_rule.as_ref().map(|v| v.codec_id.as_str()).unwrap_or("copy"),
+                    prof.target_container,
+                    auto_note
+                ),
+                _ => {
+                    let v_codec = prof.video_rule.as_ref().map(|v| v.codec_id.as_str()).unwrap_or("copy");
+                    format!(
+                        "ffmpeg {}-i {{INPUT}} -c:v {} -c:a {} {{OUTPUT}}.{}{}",
+                        hw_flag, v_codec, a_codec, prof.target_container, auto_note
+                    )
+                }
+            }
         } else {
             "ffmpeg -i {INPUT} -c copy {OUTPUT}".to_string()
         };

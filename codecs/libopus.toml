@@ -48,8 +48,8 @@ values = { bitrate = "64k", vbr = "on", sample_rate = "16000" }
 
 [[preset]]
 id = "cd_quality"
-label = "Qualità CD (44.1kHz, 128k)"
-values = { bitrate = "128k", vbr = "on", sample_rate = "44100" }
+label = "Qualità CD (128k; Opus lavora sempre a 48 kHz)"
+values = { bitrate = "128k", vbr = "on", sample_rate = "48000" }
 
 [[preset]]
 id = "high_res"

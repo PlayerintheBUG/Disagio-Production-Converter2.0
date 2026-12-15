@@ -263,6 +263,13 @@ impl JobTemplate {
                                 }
                             }
 
+                            // Uscita immagine (jpg/png/webp...): un solo fotogramma.
+                            if matches!(
+                                out_ext.as_str(),
+                                "jpg" | "jpeg" | "png" | "webp" | "bmp" | "tif" | "tiff" | "avif"
+                            ) {
+                                out_stream.kind = StreamKind::Image;
+                            }
                             job.output.streams.push(out_stream);
                         }
                     }

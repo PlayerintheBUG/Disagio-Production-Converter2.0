@@ -1,0 +1,24 @@
+id = "mjpeg"
+kind = "image"
+label = "JPEG"
+containers = ["jpg", "jpeg"]
+
+[[param]]
+id = "qscale"
+label = "Qualità (q, 2 = migliore)"
+flag = "-q:v"
+type = "int"
+min = 1
+max = 31
+default = 2
+hint = "2-3 = qualità molto alta, 5 = buona, oltre 10 artefatti visibili"
+
+[[preset]]
+id = "massima"
+label = "Massima (q 2)"
+values = { qscale = 2 }
+
+[[preset]]
+id = "web"
+label = "Web (q 5)"
+values = { qscale = 5 }

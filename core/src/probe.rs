@@ -30,6 +30,9 @@ pub struct MediaStream {
     pub language: Option<String>,
     pub title: Option<String>,
     pub duration_s: Option<f64>,
+    /// Bitrate del singolo flusso in bit/s (`bit_rate` o tag `BPS` di ffprobe).
+    #[serde(default)]
+    pub bit_rate: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -38,6 +41,9 @@ pub struct ProbeResult {
     pub duration_s: Option<f64>,
     pub format_name: Option<String>,
     pub bit_rate: Option<u64>,
+    /// Dimensione del file in byte (campo `size` di ffprobe).
+    #[serde(default)]
+    pub size_bytes: Option<u64>,
     pub streams: Vec<MediaStream>,
 }
 
@@ -81,6 +87,7 @@ struct FfprobeStream {
     channels: Option<u32>,
     sample_rate: Option<String>,
     duration: Option<String>,
+    bit_rate: Option<String>,
     #[serde(default)]
     disposition: Option<HashMap<String, i32>>,
     #[serde(default)]
@@ -92,6 +99,7 @@ struct FfprobeFormat {
     format_name: Option<String>,
     duration: Option<String>,
     bit_rate: Option<String>,
+    size: Option<String>,
 }
 
 fn parse_frame_rate(s: &str) -> Option<f64> {
@@ -141,8 +149,10 @@ pub fn probe_file_with_program(ffprobe_bin: &Path, path: &Path) -> Result<ProbeR
     let mut duration_s = None;
     let mut format_name = None;
     let mut bit_rate = None;
+    let mut size_bytes = None;
 
     if let Some(f) = parsed.format {
+        size_bytes = f.size.as_deref().and_then(|v| v.parse::<u64>().ok());
         format_name = f.format_name;
         if let Some(dur_str) = f.duration {
             duration_s = dur_str.parse::<f64>().ok();
@@ -187,6 +197,7 @@ pub fn probe_file_with_program(ffprobe_bin: &Path, path: &Path) -> Result<ProbeR
 
             let mut language = None;
             let mut title = None;
+            let mut tag_bps: Option<u64> = None;
             if let Some(tags) = s.tags {
                 let mut lang_val = None;
                 let mut language_val = None;
@@ -198,6 +209,11 @@ pub fn probe_file_with_program(ffprobe_bin: &Path, path: &Path) -> Result<ProbeR
                         lang_val = Some(v);
                     } else if k_lower == "title" {
                         title = Some(v);
+                    } else if k_lower == "bps" || k_lower.starts_with("bps-") {
+                        // Matroska: tag statistici scritti da mkvmerge/ffmpeg
+                        if tag_bps.is_none() {
+                            tag_bps = v.trim().parse::<u64>().ok();
+                        }
                     }
                 }
                 language = language_val.or(lang_val);
@@ -217,6 +233,12 @@ pub fn probe_file_with_program(ffprobe_bin: &Path, path: &Path) -> Result<ProbeR
                 language,
                 title,
                 duration_s: stream_duration,
+                bit_rate: s
+                    .bit_rate
+                    .as_deref()
+                    .and_then(|b| b.parse::<u64>().ok())
+                    .filter(|&b| b > 0)
+                    .or(tag_bps),
             }
         })
         .collect();
@@ -226,6 +248,7 @@ pub fn probe_file_with_program(ffprobe_bin: &Path, path: &Path) -> Result<ProbeR
         duration_s,
         format_name,
         bit_rate,
+        size_bytes,
         streams,
     })
 }

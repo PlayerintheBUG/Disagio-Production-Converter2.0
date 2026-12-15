@@ -176,8 +176,8 @@ pub fn render_quality_mode_ui(ui: &mut egui::Ui, mode: &mut QualityMode) {
         if ui.radio(matches!(mode, QualityMode::Preset(QualityTier::Low)), "Bassa").clicked() {
             *mode = QualityMode::Preset(QualityTier::Low);
         }
-        if ui.radio(matches!(mode, QualityMode::Auto(_)), "Adattiva").clicked() {
-            *mode = QualityMode::Auto(AutoOptions::default());
+        if ui.radio(matches!(mode, QualityMode::Auto(_)), "Auto (stessa qualità)").clicked() && !matches!(mode, QualityMode::Auto(_)) {
+            *mode = QualityMode::Auto(AutoOptions { size_cap: None, use_bpp_probe: true });
         }
     });
 
@@ -197,7 +197,7 @@ pub fn render_quality_mode_ui(ui: &mut egui::Ui, mode: &mut QualityMode) {
             };
 
             ui.horizontal(|ui| {
-                ui.label("Limite dimensione:");
+                ui.label("Dimensione massima:");
                 egui::ComboBox::from_id_salt("quality_size_cap_kind")
                     .selected_text(match kind_idx {
                         0 => "Nessuno",
@@ -222,10 +222,11 @@ pub fn render_quality_mode_ui(ui: &mut egui::Ui, mode: &mut QualityMode) {
                 _ => None,
             };
 
-            ui.checkbox(&mut opts.use_bpp_probe, "Analizza la complessità del sorgente (bpp)");
+            ui.checkbox(&mut opts.use_bpp_probe, "Analizza il bitrate del sorgente")
+                .on_hover_text("Consigliato: evita di spendere più bit di quanti ne abbia il sorgente e alza il CRF se è già molto compresso");
             ui.small(
                 RichText::new(
-                    "La qualità (CRF/CQ o bitrate) viene calcolata dal file sorgente: risoluzione, fps, profondità e complessità",
+                    "Obiettivo: la stessa qualità del sorgente con il nuovo codec. Con stesso codec e stessa risoluzione il video viene copiato senza perdita. Il limite di dimensione è solo un massimo: la qualità scende solo se serve per rispettarlo.",
                 )
                 .color(Color32::GRAY),
             );

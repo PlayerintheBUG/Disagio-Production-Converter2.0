@@ -67,6 +67,9 @@ pub struct EstimatedSize {
     pub subtitle: StreamSizeEstimate,
     /// Dimensione totale
     pub total: StreamSizeEstimate,
+    /// Incertezza tipica della stima, in percentuale (copia ±3%, bitrate fisso ±8%,
+    /// CRF/CQ ±35%).
+    pub uncertainty_pct: u8,
 }
 
 impl EstimatedSize {
@@ -76,6 +79,7 @@ impl EstimatedSize {
             audio: StreamSizeEstimate::new(audio_bytes),
             subtitle: StreamSizeEstimate::new(subtitle_bytes),
             total: StreamSizeEstimate::new(video_bytes + audio_bytes + subtitle_bytes),
+            uncertainty_pct: 0,
         }
     }
 
@@ -107,7 +111,11 @@ impl EstimatedSize {
         if self.subtitle.bytes > 0 {
             parts.push(format!("Sottotitoli ~{}", self.subtitle.format_short()));
         }
-        parts.push(format!("Totale ~{}", self.total.format_short()));
+        let mut total = format!("Totale ~{}", self.total.format_short());
+        if self.uncertainty_pct > 0 {
+            total.push_str(&format!(" (±{}%)", self.uncertainty_pct));
+        }
+        parts.push(total);
         parts.join(" + ")
     }
 }
@@ -122,10 +130,10 @@ fn extract_bitrate_from_params(params: &HashMap<String, serde_json::Value>) -> O
     for key in &bitrate_keys {
         if let Some(value) = params.get(*key) {
             if let Some(num) = value.as_f64() {
-                // Converti da kbps a bps se necessario
-                if num > 100_000_000.0 {
+                // Numeri piccoli = kbps (valori da interfaccia), grandi = bit/s.
+                if num >= 10_000.0 {
                     return Some(num as u64);
-                } else if num > 1.0 && num < 100_000.0 {
+                } else if num > 1.0 {
                     return Some((num * 1000.0) as u64);
                 }
             } else if let Some(str_val) = value.as_str() {
@@ -163,48 +171,11 @@ fn parse_bitrate_string(s: &str) -> Result<u64, ()> {
         } else {
             Err(())
         }
+    } else if let Ok(num) = s.parse::<f64>() {
+        // Come ffmpeg: un numero senza suffisso è in bit/s.
+        Ok(num as u64)
     } else {
-        if let Ok(num) = s.parse::<u64>() {
-            if num < 1000 {
-                Ok(num * 1000)
-            } else {
-                Ok(num)
-            }
-        } else if let Ok(num) = s.parse::<f64>() {
-            if num < 1000.0 {
-                Ok((num * 1000.0) as u64)
-            } else {
-                Ok(num as u64)
-            }
-        } else {
-            Err(())
-        }
-    }
-}
-
-/// Estrae il bitrate da un codec usando parametri e preset
-fn get_stream_bitrate(stream: &OutStream, catalog: &Catalog) -> Option<u64> {
-    match &stream.codec {
-        CodecConfig::Copy => {
-            None
-        }
-        CodecConfig::Encode { id, params } => {
-            if let Some(bitrate) = extract_bitrate_from_params(params) {
-                return Some(bitrate);
-            }
-
-            let codec = catalog.get_codec(id)?;
-
-            for param in &codec.params {
-                if let Some(ref default) = param.default {
-                    if let Some(bitrate) = extract_bitrate_from_params(&HashMap::from([(param.id.clone(), default.clone())])) {
-                        return Some(bitrate);
-                    }
-                }
-            }
-
-            get_default_bitrate_for_codec(id)
-        }
+        Err(())
     }
 }
 
@@ -249,81 +220,112 @@ fn get_default_bitrate_for_codec(codec_id: &str) -> Option<u64> {
     }
 }
 
-/// Calcola la dimensione stimata per un singolo stream
-fn estimate_stream_size(
-    stream: &OutStream,
-    duration_s: f64,
-    catalog: &Catalog,
-    probe_result: Option<&ProbeResult>,
-) -> u64 {
-    if let CodecConfig::Copy = &stream.codec {
-        if let Some(probe) = probe_result {
-            if let Some(source_stream) = probe.stream_by_index(stream.source_index) {
-                if let Some(total_bitrate) = probe.bit_rate {
-                    let stream_count = probe.streams.len() as f64;
-                    let stream_bitrate = total_bitrate as f64 / stream_count;
-                    return (stream_bitrate * duration_s / 8.0) as u64;
-                }
+/// Incertezza tipica (in %) di ciascun metodo di stima.
+const UNC_COPY: f64 = 3.0;
+const UNC_BITRATE: f64 = 8.0;
+const UNC_MODEL: f64 = 35.0;
+const UNC_GUESS: f64 = 50.0;
 
-                if let Some(avg_bitrate) = estimate_bitrate_from_codec(&source_stream.codec_name, stream.kind) {
-                    return (avg_bitrate as f64 * duration_s / 8.0) as u64;
-                }
-            }
-        }
-        return match stream.kind {
-            StreamKind::Video | StreamKind::Image | StreamKind::CoverArt => (2_500_000.0 * duration_s / 8.0) as u64,
-            StreamKind::Audio => (128_000.0 * duration_s / 8.0) as u64,
-            _ => (1000.0 * duration_s / 8.0) as u64,
-        };
-    }
-
-    if let Some(bitrate_bps) = get_stream_bitrate(stream, catalog) {
-        return (bitrate_bps as f64 * duration_s / 8.0) as u64;
-    }
-
-    match stream.kind {
-        StreamKind::Video | StreamKind::Image | StreamKind::CoverArt => (2_500_000.0 * duration_s / 8.0) as u64,
-        StreamKind::Audio => (128_000.0 * duration_s / 8.0) as u64,
-        _ => (1000.0 * duration_s / 8.0) as u64,
+/// Valore numerico di un parametro (esplicito o predefinito del TOML).
+fn param_number(id: &str, params: &HashMap<String, serde_json::Value>, catalog: &Catalog, key: &str) -> Option<f64> {
+    match params.get(key) {
+        Some(serde_json::Value::Null) => None,
+        Some(v) => v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok())),
+        None => catalog
+            .get_codec(id)
+            .and_then(|c| c.get_param(key))
+            .and_then(|p| p.default.as_ref())
+            .and_then(|v| v.as_f64()),
     }
 }
 
-/// Stima il bitrate medio per un codec in base al nome
-fn estimate_bitrate_from_codec(codec_name: &Option<String>, kind: StreamKind) -> Option<u64> {
-    let codec_name = codec_name.as_deref()?.to_lowercase();
-
-    match kind {
-        StreamKind::Video => {
-            if codec_name.contains("h264") || codec_name.contains("x264") || codec_name.contains("avc") {
-                Some(2_500_000)
-            } else if codec_name.contains("h265") || codec_name.contains("x265") || codec_name.contains("hevc") {
-                Some(1_500_000)
-            } else if codec_name.contains("vp9") || codec_name.contains("vpx") {
-                Some(2_000_000)
-            } else if codec_name.contains("av1") {
-                Some(1_500_000)
-            } else if codec_name.contains("prores") {
-                Some(5_000_000)
-            } else {
-                Some(2_500_000)
+/// Stima (bit/s, incertezza %) di un flusso.
+fn estimate_stream_bitrate(stream: &OutStream, catalog: &Catalog, probe: Option<&ProbeResult>) -> (f64, f64) {
+    let src = probe.and_then(|p| p.stream_by_index(stream.source_index));
+    match &stream.codec {
+        CodecConfig::Copy => match stream.kind {
+            StreamKind::Video => {
+                if let Some(b) = src.and_then(|s| s.bit_rate) {
+                    (b as f64, UNC_COPY)
+                } else if let Some(b) = probe.and_then(crate::quality::source_video_bitrate) {
+                    (b, UNC_BITRATE)
+                } else {
+                    (2_500_000.0, UNC_GUESS)
+                }
+            }
+            StreamKind::Audio => match src {
+                Some(s) if s.bit_rate.is_some() => (s.bit_rate.unwrap() as f64, UNC_COPY),
+                Some(s) => (crate::quality::audio_stream_bitrate(s), UNC_BITRATE),
+                None => (128_000.0, UNC_GUESS),
+            },
+            _ => (src.and_then(|s| s.bit_rate).map(|b| b as f64).unwrap_or(1_000.0), UNC_COPY),
+        },
+        CodecConfig::Encode { id, params } => {
+            // 1. Bitrate esplicito
+            if let Some(b) = extract_bitrate_from_params(params) {
+                return (b as f64, UNC_BITRATE);
+            }
+            let family = crate::quality::codec_family(id);
+            match stream.kind {
+                StreamKind::Video => {
+                    // 2. CRF/CQ → modello di bitrate
+                    let key = crate::batch::rate_control_param(id);
+                    if let Some(crf) = param_number(id, params, catalog, key) {
+                        let src_v = probe.and_then(crate::quality::VideoSource::from_probe);
+                        let (sw, sh, fps) = src_v
+                            .as_ref()
+                            .map(|v| (v.width, v.height, v.fps))
+                            .unwrap_or((1920, 1080, 25.0));
+                        let (fw, fh) = crate::batch::dst_dims_from_filters(&stream.filters);
+                        let (dw, dh) = crate::batch::output_dims(sw, sh, fw, fh);
+                        if let Some(model) = crate::quality::estimate_video_bitrate(id, crf, dw, dh, fps) {
+                            // A CRF costante raramente si supera l'equivalente del sorgente.
+                            let capped = src_v
+                                .as_ref()
+                                .and_then(|v| crate::quality::equivalent_bitrate(v, id, dw, dh))
+                                .map(|eq| model.min(eq * 1.2))
+                                .unwrap_or(model);
+                            return (capped, UNC_MODEL);
+                        }
+                    }
+                    (get_default_bitrate_for_codec(id).unwrap_or(2_500_000) as f64, UNC_GUESS)
+                }
+                StreamKind::Audio => {
+                    let s = src;
+                    let ch = s.and_then(|s| s.channels).unwrap_or(2).max(1) as f64;
+                    if family == "mp3" {
+                        let vbr = params
+                            .get("rate_control")
+                            .and_then(|v| v.as_str())
+                            .map(|v| v == "vbr")
+                            .unwrap_or(true);
+                        if vbr {
+                            let q = param_number(id, params, catalog, "qscale").unwrap_or(2.0) as u32;
+                            return (crate::quality::mp3_vbr_kbps(q) as f64 * 1000.0, UNC_BITRATE);
+                        }
+                    }
+                    if family == "flac" || family == "pcm" {
+                        let rate = param_number(id, params, catalog, "sample_rate")
+                            .or_else(|| s.and_then(|s| s.sample_rate).map(|r| r as f64))
+                            .unwrap_or(48_000.0);
+                        let pcm = rate * ch * 16.0;
+                        return if family == "pcm" { (pcm, UNC_COPY) } else { (pcm * 0.6, UNC_MODEL) };
+                    }
+                    // Bitrate predefinito del TOML (es. "128k")
+                    if let Some(b) = catalog
+                        .get_codec(id)
+                        .and_then(|c| c.get_param("bitrate"))
+                        .and_then(|p| p.default.as_ref())
+                        .and_then(|v| v.as_str())
+                        .and_then(|v| parse_bitrate_string(v).ok())
+                    {
+                        return (b as f64, UNC_BITRATE);
+                    }
+                    (get_default_bitrate_for_codec(id).unwrap_or(128_000) as f64, UNC_GUESS)
+                }
+                _ => (1_000.0, UNC_GUESS),
             }
         }
-        StreamKind::Audio => {
-            if codec_name.contains("pcm") || codec_name.contains("wav") {
-                Some(1_411_200)
-            } else if codec_name.contains("flac") {
-                Some(700_000)
-            } else if codec_name.contains("aac") || codec_name.contains("mp3") {
-                Some(128_000)
-            } else if codec_name.contains("opus") {
-                Some(96_000)
-            } else if codec_name.contains("dsd") {
-                Some(2_822_400)
-            } else {
-                Some(128_000)
-            }
-        }
-        _ => Some(1000),
     }
 }
 
@@ -340,9 +342,15 @@ pub fn estimate_job_size(
     let mut video_bytes: u64 = 0;
     let mut audio_bytes: u64 = 0;
     let mut subtitle_bytes: u64 = 0;
+    let mut weighted_unc = 0.0;
 
     for stream in &job.output.streams {
-        let size = estimate_stream_size(stream, duration_s, catalog, probe_result);
+        if stream.kind == StreamKind::Image {
+            continue;
+        }
+        let (bps, unc) = estimate_stream_bitrate(stream, catalog, probe_result);
+        let size = (bps * duration_s / 8.0) as u64;
+        weighted_unc += size as f64 * unc;
 
         match stream.kind {
             StreamKind::Video | StreamKind::Image | StreamKind::CoverArt => {
@@ -360,7 +368,11 @@ pub fn estimate_job_size(
         }
     }
 
-    EstimatedSize::new(video_bytes, audio_bytes, subtitle_bytes)
+    let mut est = EstimatedSize::new(video_bytes, audio_bytes, subtitle_bytes);
+    if est.total.bytes > 0 {
+        est.uncertainty_pct = (weighted_unc / est.total.bytes as f64).round() as u8;
+    }
+    est
 }
 
 #[cfg(test)]
@@ -411,7 +423,8 @@ mod tests {
         assert_eq!(parse_bitrate_string("1000k"), Ok(1_000_000));
         assert_eq!(parse_bitrate_string("1M"), Ok(1_000_000));
         assert_eq!(parse_bitrate_string("500K"), Ok(500_000));
-        assert_eq!(parse_bitrate_string("2000"), Ok(2_000_000));
+        assert_eq!(parse_bitrate_string("2000"), Ok(2000));
+        assert_eq!(parse_bitrate_string("128000"), Ok(128_000));
         assert_eq!(parse_bitrate_string("1.5M"), Ok(1_500_000));
     }
 
@@ -428,6 +441,7 @@ mod tests {
             duration_s: Some(60.0),
             format_name: Some("mp4".to_string()),
             bit_rate: Some(3_000_000),
+            size_bytes: None,
             streams: vec![
                 MediaStream {
                     index: 0,

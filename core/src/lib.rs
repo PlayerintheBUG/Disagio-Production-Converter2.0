@@ -12,6 +12,7 @@ pub mod batch;
 pub mod cmdview;
 pub mod containers;
 pub mod upscaler;
+pub mod quality;
 pub mod size_estimator;
 
 /// Evita che i processi console figli (ffmpeg, ffprobe, python) aprano

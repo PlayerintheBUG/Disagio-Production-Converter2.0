@@ -13,6 +13,8 @@ pub static BUILTIN_CODECS: &[(&str, &str)] = &[
     ("pcm_s16le", include_str!("../../codecs/pcm.toml")),
     ("dsd_lsbf", include_str!("../../codecs/dsd.toml")),
     ("libwebp", include_str!("../../codecs/libwebp.toml")),
+    ("mjpeg", include_str!("../../codecs/mjpeg.toml")),
+    ("png", include_str!("../../codecs/png.toml")),
     // GPU Encoders (CUDA/NVENC priority, then QSV, AMF, VAAPI)
     ("av1_nvenc", include_str!("../../codecs/av1_nvenc.toml")),
     ("hevc_nvenc", include_str!("../../codecs/hevc_nvenc.toml")),

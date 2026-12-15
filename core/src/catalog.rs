@@ -479,6 +479,11 @@ mod tests {
             if codec.hw.is_some() {
                 continue;
             }
+            // DNxHD accetta solo risoluzioni/bitrate broadcast fissi (es. 1920x1080):
+            // il campione sintetico 160x120 non è valido per lui.
+            if codec.id == "dnxhd" {
+                continue;
+            }
 
             let container = codec.containers.first().map(|s| s.as_str()).unwrap_or("mkv");
             let out_file = temp_dir.path().join(format!("out_{}.{}", codec.id, container));

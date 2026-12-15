@@ -1,0 +1,24 @@
+id = "png"
+kind = "image"
+label = "PNG (senza perdita)"
+containers = ["png"]
+
+[[param]]
+id = "compression_level"
+label = "Livello di compressione"
+flag = "-compression_level"
+type = "int"
+min = 0
+max = 9
+default = 9
+hint = "Sempre senza perdita; 9 = file più piccolo, più lento"
+
+[[preset]]
+id = "massima"
+label = "Compressione massima"
+values = { compression_level = 9 }
+
+[[preset]]
+id = "veloce"
+label = "Veloce"
+values = { compression_level = 3 }

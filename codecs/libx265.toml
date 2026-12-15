@@ -56,3 +56,17 @@ label = "Bitrate video (es. 1500k, vuoto = automatico)"
 flag = "-b:v"
 type = "string"
 hint = "Imposta un bitrate video fisso; lascia vuoto per CRF/CQ"
+
+[[param]]
+id = "maxrate"
+label = "Bitrate massimo (VBV, es. 4000k)"
+flag = "-maxrate"
+type = "string"
+hint = "Tetto di bitrate insieme al CRF; usato dalla modalità Auto con limite di dimensione"
+
+[[param]]
+id = "bufsize"
+label = "Buffer VBV (es. 8000k)"
+flag = "-bufsize"
+type = "string"
+hint = "Di solito il doppio del bitrate massimo"

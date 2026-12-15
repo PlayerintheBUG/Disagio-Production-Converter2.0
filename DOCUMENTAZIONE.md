@@ -48,7 +48,7 @@
 Il progetto è nato come convertitore audio/video e si è esteso su tre direttrici:
 
 - **Conversione file singolo** — controllo completo di codec, parametri, filtri, trim, sottotitoli (Whisper), accelerazione GPU;
-- **Conversione batch intelligente** — scansione cartelle, profili per tipo di media, qualità adattiva con calcolo del CQ, piano live, esecuzione concorrente con fallback CPU;
+- **Conversione batch intelligente** — sezioni Video / Solo audio / Immagini / Tutto, regole per tipo, modalità Auto "stessa qualità del sorgente" per video, audio e immagini, piano live con stima per file, esecuzione concorrente con fallback CPU;
 - **Upscaling AI con Video2X** (opzionale) — Real-ESRGAN, Real-CUGAN, Anime4K e interpolazione RIFE, nativo su Linux e Windows, con profili pronti e validazione delle opzioni.
 
 **A chi serve questa architettura:** chi vuole la potenza di ffmpeg senza scrivere righe di comando, ma senza perdere il controllo di cosa viene eseguito.
@@ -276,26 +276,25 @@ Il modulo più corposo (1975 righe). Quattro aree:
 
 **`QualityMode`**: `Manual` | `Preset(High/Medium/Low)` | `Fixed { param_id, value }` | `Auto { size_cap, use_bpp_probe }` con `SizeCap::Megabytes | PercentReduction`.
 
-**`resolve_quality`** (`batch.rs:139`) — il calcolo del CQ, mappato al parametro giusto per famiglia (`rate_control_param`, `batch.rs:114`: nvenc→`cq`, vaapi→`qp`, qsv→`global_quality`, amf→`qp_i`, altro→`crf`):
+**Modello qualità condiviso** (`core/src/quality.rs`, usato da Auto, stime e piano): efficienza dei codec relativa ad H.264 (= 1.0; HEVC 1.6, AV1 2.0, VP9 1.5, MPEG-4 0.7, MPEG-2 0.5, ProRes/DNx 0.12; encoder GPU ×0.85) e all'MP3 per l'audio (Opus 1.6, AAC/Vorbis 1.3, AC3 0.75); bitrate reale del sorgente (`bit_rate` del flusso o tag `BPS`, altrimenti contenitore o dimensione/durata meno l'audio); modello CRF↔bitrate `bpp = bpp_ref · 2^((crf_ref − crf)/6) · (pixel/1080p)^−0.15` con riferimenti x264 (23; 0.09), x265 (28; 0.05), SVT-AV1 (35; 0.04). Sono regole pratiche da tarare, non misure.
+
+**`resolve_quality`** — il valore va nel parametro giusto per famiglia (`rate_control_param`: nvenc→`cq` con `rc=vbr`, vaapi→`qp`, qsv→`global_quality`, amf→`qp_i`+`qp_p` con `rc=cqp`, altro→`crf`):
 
 - **Fixed**: clamp a `[0, crf_max]` (63 per SVT-AV1, 51 altrove);
-- **Preset**: base per famiglia (nvenc/vaapi/qsv 24, svt-av1 28, x265 25, altro 22) ± 4 per tier;
-- **Auto — fase 1 (size cap)**: se durata nota → `target_bits = cap·8·1024²` (o `src·(1−pct)·8`), **sottrae i bit audio**, divide per la durata → bitrate video; **neutralizza tutti i rate-control con `Null`** (che sopprime i default TOML nel builder) e imposta `b_v="<N>k"` (+`rc=cbr` per nvenc/amf). Floor di sicurezza 100-200 kbps per codec. Durata ignota → cap non applicabile, ricade sul CQ.
-- **Auto — fase 2 (CQ adattivo, algoritmo "Disagio")**: base per famiglia (AV1 28, HEVC 24, H264 20) + quattro delta:
-  | fattore | regola | delta |
-  |---|---|---|
-  | risoluzione dest | ≥4320 / 2160 / 1440 / 1080 / 720 / altro | −6 / −4 / −2 / 0 / +2 / +4 |
-  | fps | ≤24 / ≤30 / ≤60 / altro | +1 / 0 / −2 / −4 |
-  | profondità | 8 / 10 / 12 bit | 0 / −2 / −3 |
-  | complessità (bpp sorgente, opzionale) | <0.05 … <3.0 | +6 … −7 |
+- **Preset**: **tabella unica** `quality::base_quality` (Media: x264 21, x265 24, SVT-AV1 30, GPU H.264 23, GPU HEVC 25, GPU AV1 30; Alta −4, Bassa +4);
+- **Auto = stessa qualità del sorgente**:
+  1. parte dal livello "trasparente" (Media − 2: x264 19, x265 22, AV1 28…);
+  2. corregge per risoluzione di uscita (≥2160 +2, 1440 +1, 1080 0, 720 −1, ≤576 −2) e fps (>50 +1); la profondità non conta;
+  3. con l'analisi del sorgente attiva: qualità del sorgente in "bpp H.264" (<0.03 +4, <0.06 +2, <0.12 +1, <0.30 0, oltre −1). Somma dei correttivi limitata a [−4, +6];
+  4. **mai più bit dell'equivalente del sorgente** nel nuovo codec (`sorgente · eff_src/eff_dst`, ridotto se si scala): il CRF sale fino a +8;
+  5. **tetto di dimensione = massimo**: target `cap·0.97/durata − audio`; se il bitrate atteso sta sotto il 90% del tetto resta il CRF (+`maxrate`/`bufsize` per x264/x265), altrimenti bitrate (`b_v`, `rc=cbr` per nvenc/amf) non sotto i bpp minimi (x264 0.03, HEVC 0.02, AV1 0.015); se non basta, avviso "tetto non raggiungibile" con i MB necessari.
+- **`apply_quality_to_job`** in Auto: stesso codec video e nessuna scala → **copia** del flusso (qualità identica); audio con `quality::auto_audio` (stesso formato → copia; da senza perdita → bitrate trasparente: Opus 160k, AAC 256k, MP3 V0; da formato con perdita → bitrate equivalente ×1.1 fra un minimo e il trasparente, arrotondato alle scelte del TOML; frequenza di campionamento del sorgente conservata); immagini con `quality::auto_image` (da senza perdita → WebP lossless, da JPEG → WebP 90, JPEG q 2, PNG livello 9).
 
-  Risultato clampato `[8, max]`, con summary completo nel log (es. `AUTO (CQ 22; base 24, ris -4, fps -2, profondità -2, complessità +6; bpp sorgente 0.42)`).
+**Profili** (`BatchProfile`, tutti in **Auto** di default): `archive_video` (HEVC/MKV + Opus), `compatible_video` (H.264/MP4 + AAC), `default_video_with(gpu_codec)` usa l'encoder GPU **realmente rilevato**, `audio_profile(opus|m4a|mp3|flac)`, `image_profile(webp|jpg|png)` (codec `libwebp`, `mjpeg`, `png`; l'uscita immagine diventa uno stream `Image` → `-frames:v 1`). `describe()` produce righe leggibili + warning di compatibilità.
 
-- **Audio automatico**: `resolve_audio_bitrate` (`batch.rs:409`): Opus/AAC ≈ `canali × 64 kbps` con clamp, MP3 96/192.
+**Sezioni** (`BatchScope`): `Video`, `Audio` (solo audio), `Image`, `All` (ogni tipo con le sue regole). Nelle sezioni singole gli altri file multimediali sono ignorati (`out_of_scope_count`).
 
-**Profili** (`BatchProfile`): `archive_video` (HEVC/MKV), `compatible_video` (H.264/MP4), `default_video_with(gpu_codec)` usa l'encoder GPU **realmente rilevato** (`gpu.rs`), `default_audio` (Opus), `default_image` (JPEG). `describe()` produce righe leggibili + warning di compatibilità.
-
-**Piano live** (`plan_batch`, `batch.rs:951`): walkdir (escludendo **la cartella di destinazione stessa** — niente riconversione dei propri output), sort deterministico, `naming_template` con segnaposto `{nome} {codec} {qualita} {risoluzione} {n}`, **collisioni a tre livelli** (stesso file input → sempre rinominato; collisione su disco o dentro il piano → policy Skip/Rename/Overwrite), stima output per riga (0 / input / cap / 60% euristico) e **spazio libero reale** via `statvfs`/`GetDiskFreeSpaceExW` (`get_available_space_bytes`, `batch.rs:1452`).
+**Piano live** (`plan_batch`): walkdir (escludendo **la cartella di destinazione stessa**), sort deterministico, `naming_template` con segnaposto `{nome} {codec} {qualita} {risoluzione} {n}`, **collisioni a tre livelli** (stesso file input → sempre rinominato; collisione su disco o dentro il piano → policy Skip/Rename/Overwrite), immagini già nel formato scelto in Auto → copiate, **stima per file** con `estimate_plan_output` (rapporto di efficienza fra codec dedotto dall'estensione, bitrate audio Auto, rapporti tipici per le immagini; ±40%) e **spazio libero reale** via `statvfs`/`GetDiskFreeSpaceExW`.
 
 **Report**: JSON pretty + CSV (`BatchReport::write_json/write_csv`).
 
@@ -312,7 +311,7 @@ Il modulo più corposo (1975 righe). Quattro aree:
 ### 5.9 containers.rs e size_estimator.rs
 
 - **containers.rs**: tabella statica `container_caps(ext) → ContainerCaps { video, cover_art, multi_audio, subtitles, attachments }` tarata su ffmpeg 6.1.1 (mkv tutto; mp4 no allegati; webm/avi no cover/subs; opus/ogg no video…). Consumata da **tre** livelli: `model::instantiate`, `validate`, `describe` — difesa in profondità.
-- **size_estimator.rs**: `estimate_job_size` stima la dimensione output a bitrate (Copy → bitrate contenitore/euristiche per codec; Encode → parametri espliciti o default per famiglia). Dichiaratamente indicativa: non modella il CRF.
+- **size_estimator.rs**: `estimate_job_size` stima la dimensione output: Copy → bitrate **del singolo flusso** dal probe (±3%); Encode con bitrate esplicito (±8%); Encode CRF/CQ → modello di `quality.rs` alla risoluzione di uscita, limitato a 1.2× l'equivalente del sorgente (±35%); MP3 VBR e FLAC con stime dedicate. `EstimatedSize::uncertainty_pct` viene mostrato in interfaccia (es. `Totale ~120 MB (±35%)`). I numeri senza suffisso sono bit/s, come in ffmpeg.
 
 ### 5.10 storage.rs — impostazioni e percorsi
 

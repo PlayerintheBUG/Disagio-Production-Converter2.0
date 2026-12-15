@@ -1,3 +1,33 @@
+# DPC 2.0 — sviluppo dopo la v1.4 · batch per tipo e Auto "stessa qualità"
+
+> Dettagli tecnici: **DOCUMENTAZIONE.md** §5.7 (batch e qualità) e §5.9 (stima).
+
+## 🗂 Batch diviso in sezioni
+- In alto si sceglie cosa convertire: **🎬 Video**, **🎵 Solo audio**, **🖼 Immagini** oppure **Tutto, regole per tipo** (i video in un modo, gli audio in un altro, le immagini in un altro ancora). Nelle sezioni singole gli altri file vengono ignorati e il piano dice quanti.
+- Ogni tipo ha la sua scheda di regole e **tutte partono in modalità Auto**.
+- **Audio**: Opus, AAC/M4A, MP3 o FLAC con un clic; qualità Auto o Manuale (bitrate, livello VBR, compressione).
+- **Immagini**: WebP, JPEG o PNG; qualità Auto o Manuale. **Bug corretto**: prima le immagini venivano solo copiate con l'estensione cambiata, senza conversione reale.
+- Il piano mostra per ogni file `dimensione ▶ stima` (o `copia`) e la percentuale totale rispetto al sorgente; l'anteprima comando segue la sezione scelta.
+
+## 🎯 Modalità Auto: stessa qualità del sorgente
+- **Stesso formato → copia senza perdita**: H.264→H.264 senza ridimensionare, AAC→AAC, MP3→MP3, immagini già nel formato scelto.
+- **Formato diverso → i bit che servono al nuovo codec per eguagliare il sorgente**, non di più (es. H.264 a 3 Mbps → HEVC ≈ 1,9 Mbps; MP3 128k → Opus 96k; FLAC → Opus 160k trasparente).
+- Correttivi rivisti: 4K tollera CRF più alti, SD più bassi; fps alti e 10-bit non gonfiano più i file (prima un 4K60 10-bit poteva arrivare a CRF 8–13).
+- **Il limite di dimensione è un massimo**: se la qualità piena ci sta, resta il CRF (con `maxrate` di sicurezza); si scende di qualità solo se serve, con avviso e MB necessari se il tetto è irraggiungibile. NVENC/AMF non vanno più in CBR quando non serve.
+- **Tabella CRF unica** per preset e Auto (Media: x264 21, x265 24, SVT-AV1 30, GPU H.264 23, GPU HEVC 25).
+- Audio Auto conserva la frequenza di campionamento (prima AAC/FLAC/MP3 ricampionavano sempre a 44,1 kHz).
+
+## 📏 Stima della dimensione più realistica
+- Bitrate reale del singolo flusso dal probe (prima: bitrate totale diviso in parti uguali, sottotitoli compresi).
+- CRF/CQ stimati con un modello (+6 di CRF ≈ metà bitrate) su risoluzione e fps di uscita, al posto di 2,5/1,5 Mbps fissi.
+- Mostra l'incertezza: `Totale ~120 MB (±35%)`.
+- Corretti i bitrate numerici tra 100 kbit/s e 100 Mbit/s che venivano scartati.
+
+## 🧪 Test
+- 109 test del core: i nuovi convertono davvero video, audio e immagini con ffmpeg. Corretti anche i 3 test che fallivano già (preset Opus "Qualità CD" a 44,1 kHz non valido, DNxHD sul campione 160×120, parser dei bitrate).
+
+---
+
 # DPC 2.0 — v1.4 (15/12/2026) · modifiche dalla 1.3
 
 > Per il funzionamento interno vedi **DOCUMENTAZIONE.md** §6.4 (grafica) e §7 (Video2X).

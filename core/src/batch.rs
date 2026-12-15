@@ -86,6 +86,14 @@ pub enum AudioQualityMode {
 }
 
 impl QualityMode {
+    /// Auto "stessa qualità del sorgente", con analisi del sorgente attiva.
+    pub fn auto_default() -> Self {
+        QualityMode::Auto(AutoOptions {
+            size_cap: None,
+            use_bpp_probe: true,
+        })
+    }
+
     pub fn label(&self) -> String {
         match self {
             QualityMode::Manual => "Manuale (parametri codec)".to_string(),
@@ -96,7 +104,7 @@ impl QualityMode {
             QualityMode::Auto(opts) => match &opts.size_cap {
                 Some(SizeCap::Megabytes(mb)) => format!("Auto: max {} MB", mb),
                 Some(SizeCap::PercentReduction(pct)) => format!("Auto: -{}%", pct),
-                None => "Auto (qualità adattiva)".to_string(),
+                None => "Auto (stessa qualità del sorgente)".to_string(),
             },
         }
     }
@@ -174,27 +182,13 @@ pub fn resolve_quality(
             }
         }
         QualityMode::Preset(tier) => {
-            let (param_key, base_val) = if codec_id.ends_with("_nvenc") {
-                ("cq", 24)
-            } else if codec_id.ends_with("_vaapi") {
-                ("qp", 24)
-            } else if codec_id.ends_with("_qsv") {
-                ("global_quality", 24)
-            } else if codec_id == "libsvtav1" {
-                ("crf", 28)
-            } else if codec_id == "libx265" {
-                ("crf", 25)
-            } else {
-                ("crf", 22)
+            let q_tier = match tier {
+                QualityTier::High => crate::quality::Tier::High,
+                QualityTier::Medium => crate::quality::Tier::Medium,
+                QualityTier::Low => crate::quality::Tier::Low,
             };
-
-            let delta = match tier {
-                QualityTier::High => -4,
-                QualityTier::Medium => 0,
-                QualityTier::Low => 4,
-            };
-            let cq_val = (base_val + delta).clamp(8, 51) as u32;
-            extra_params.insert(param_key.to_string(), serde_json::json!(cq_val));
+            let cq_val = crate::quality::base_quality(codec_id, q_tier).clamp(0, crf_max_for(codec_id)) as u32;
+            let param_key = insert_quality_param(&mut extra_params, codec_id, cq_val);
 
             let tier_label = match tier {
                 QualityTier::High => "Alta",
@@ -209,198 +203,149 @@ pub fn resolve_quality(
             }
         }
         QualityMode::Auto(opts) => {
+            use crate::quality::{auto_video_crf, min_bpp, VideoSource};
+
             let duration_s = probe.and_then(|p| p.duration_s).unwrap_or(0.0);
-            let audio_kbps_est = audio_bitrate_kbps.unwrap_or(0) as f64;
+            let audio_bps = audio_bitrate_kbps.unwrap_or(0) as f64 * 1000.0;
+            let src = probe.and_then(VideoSource::from_probe).unwrap_or(VideoSource {
+                codec: String::new(),
+                width: 1920,
+                height: 1080,
+                fps: 25.0,
+                bitrate_bps: None,
+            });
+            let (dst_w, dst_h) = output_dims(src.width, src.height, dst_width, dst_height);
 
-            // 1. Check size cap
+            // 1. Stessa qualità del sorgente con il nuovo encoder.
+            let decision = auto_video_crf(&src, codec_id, dst_w, dst_h, opts.use_bpp_probe);
+            let crf = decision.crf.clamp(0, crf_max_for(codec_id)) as u32;
+            let expected_txt = decision
+                .expected_bps
+                .map(|b| format!(", ~{:.1} Mbps attesi", b / 1_000_000.0))
+                .unwrap_or_default();
+            let detail = decision.notes.join("; ");
+
+            // 2. Il tetto di dimensione è un MASSIMO: si scende di qualità solo se serve.
+            let mut cap_note = String::new();
             if let Some(ref cap) = opts.size_cap {
-                let cap_applies = match cap {
-                    SizeCap::Megabytes(mb) => *mb > 0.0 && duration_s > 0.0,
-                    SizeCap::PercentReduction(_) => src_file_size.map(|s| s > 0).unwrap_or(false) && duration_s > 0.0,
+                let target_bytes = match cap {
+                    SizeCap::Megabytes(mb) if *mb > 0.0 => Some(mb * 1024.0 * 1024.0),
+                    SizeCap::PercentReduction(pct) => src_file_size
+                        .filter(|s| *s > 0)
+                        .map(|s| s as f64 * (1.0 - pct.clamp(0.0, 99.0) / 100.0)),
+                    _ => None,
                 };
-
-                if cap_applies {
-                    let target_kbps = match cap {
-                        SizeCap::Megabytes(mb) => {
-                            let target_bits = mb * 8.0 * 1024.0 * 1024.0;
-                            let audio_bits = audio_kbps_est * 1000.0 * duration_s;
-                            let video_bits = (target_bits - audio_bits).max(0.0);
-                            Some((video_bits / duration_s / 1000.0) as u32)
-                        }
-                        SizeCap::PercentReduction(pct) => {
-                            let src_bytes = src_file_size.unwrap_or(0) as f64;
-                            let target_bytes = src_bytes * (1.0 - pct.clamp(0.0, 99.0) / 100.0);
-                            let target_bits = target_bytes * 8.0;
-                            let audio_bits = audio_kbps_est * 1000.0 * duration_s;
-                            let video_bits = (target_bits - audio_bits).max(0.0);
-                            Some((video_bits / duration_s / 1000.0) as u32)
-                        }
-                    };
-
-                    if let Some(target_kbps) = target_kbps {
-                        let min_kbps = if codec_id.contains("av1") {
-                            100
-                        } else if codec_id.contains("hevc") || codec_id.contains("x265") {
-                            150
-                        } else {
-                            200
-                        };
-                        let final_kbps = target_kbps.max(min_kbps);
+                match target_bytes.filter(|_| duration_s > 0.0) {
+                    None => {
+                        cap_note = "; tetto non applicabile (durata o dimensione sorgente sconosciuta)".to_string();
+                    }
+                    Some(target_bytes) => {
+                        // 3% di margine per contenitore e indici.
+                        let cap_bps = (target_bytes * 8.0 * 0.97 / duration_s - audio_bps).max(0.0);
+                        let dst_px = dst_w as f64 * dst_h as f64;
+                        let floor_bps = min_bpp(codec_id) * dst_px * src.fps;
                         let cap_desc = match cap {
                             SizeCap::Megabytes(mb) => format!("max {:.0} MB", mb),
                             SizeCap::PercentReduction(pct) => format!("-{:.0}%", pct),
                         };
 
-                        // In modalità bitrate il CRF/CQ va neutralizzato (Value::Null
-                        // sopprime l'emissione del default del TOML nel builder).
-                        for key in RATE_CONTROL_KEYS {
-                            extra_params.insert(key.to_string(), serde_json::Value::Null);
+                        let fits = decision.expected_bps.map(|e| e <= cap_bps * 0.9).unwrap_or(false);
+                        if fits {
+                            if supports_vbv_cap(codec_id) {
+                                let kbps = (cap_bps / 1000.0) as u32;
+                                extra_params.insert("maxrate".to_string(), serde_json::json!(format!("{}k", kbps)));
+                                extra_params.insert("bufsize".to_string(), serde_json::json!(format!("{}k", kbps * 2)));
+                            }
+                            cap_note = format!("; {} rispettato senza ridurre la qualità", cap_desc);
+                        } else {
+                            let reachable = cap_bps >= floor_bps;
+                            let final_kbps = (cap_bps.max(floor_bps) / 1000.0).round().max(1.0) as u32;
+                            // In modalità bitrate il CRF/CQ va neutralizzato (Value::Null
+                            // sopprime l'emissione del default del TOML nel builder).
+                            for key in RATE_CONTROL_KEYS {
+                                extra_params.insert(key.to_string(), serde_json::Value::Null);
+                            }
+                            extra_params.insert("b_v".to_string(), serde_json::json!(format!("{}k", final_kbps)));
+                            if codec_id.ends_with("_nvenc") || codec_id.ends_with("_amf") {
+                                extra_params.insert("rc".to_string(), serde_json::json!("cbr"));
+                            }
+                            let warn = if reachable {
+                                "qualità ridotta per stare nel tetto".to_string()
+                            } else {
+                                let need_mb = (floor_bps + audio_bps) * duration_s / 8.0 / 1024.0 / 1024.0;
+                                format!(
+                                    "⚠ tetto non raggiungibile con qualità accettabile: servono almeno ~{:.0} MB (prova a ridurre la risoluzione)",
+                                    need_mb
+                                )
+                            };
+                            return ResolvedQuality {
+                                cq: None,
+                                bitrate_kbps: Some(final_kbps),
+                                extra_params,
+                                summary: format!(
+                                    "AUTO bitrate {} kbps ({}; {}; a qualità piena sarebbe CRF {}{})",
+                                    final_kbps, cap_desc, warn, crf, expected_txt
+                                ),
+                            };
                         }
-                        extra_params.insert("b_v".to_string(), serde_json::json!(format!("{}k", final_kbps)));
-                        if codec_id.ends_with("_nvenc") || codec_id.ends_with("_amf") {
-                            extra_params.insert("rc".to_string(), serde_json::json!("cbr"));
-                        }
-
-                        return ResolvedQuality {
-                            cq: None,
-                            bitrate_kbps: Some(final_kbps),
-                            extra_params,
-                            summary: format!("AUTO Bitrate {} kbps (target: {})", final_kbps, cap_desc),
-                        };
                     }
                 }
             }
 
-            // 2. Compute CQ from base + deltas (matching Disagio algorithm)
-            let base_cq: i32 = if codec_id.contains("av1") {
-                28
-            } else if codec_id.contains("hevc") || codec_id.contains("x265") {
-                24
-            } else if codec_id.contains("264") {
-                20
-            } else {
-                24
-            };
-
-            let src_video = probe.and_then(|p| p.video_streams().into_iter().next());
-            let src_w = src_video.and_then(|v| v.width).unwrap_or(1920);
-            let src_h = src_video.and_then(|v| v.height).unwrap_or(1080);
-            let dst_h = dst_height.unwrap_or(src_h);
-            let dst_w = dst_width.unwrap_or(src_w);
-
-            let delta_res: i32 = if dst_h >= 4320 {
-                -6
-            } else if dst_h >= 2160 {
-                -4
-            } else if dst_h >= 1440 {
-                -2
-            } else if dst_h >= 1080 {
-                0
-            } else if dst_h >= 720 {
-                2
-            } else {
-                4
-            };
-
-            let fps = src_video.and_then(|v| v.fps).unwrap_or(25.0);
-            let delta_fps: i32 = if fps <= 24.0 {
-                1
-            } else if fps <= 30.0 {
-                0
-            } else if fps <= 60.0 {
-                -2
-            } else {
-                -4
-            };
-
-            let depth = src_video
-                .and_then(|v| v.pix_fmt.as_deref())
-                .map(|f| if f.contains("10") { 10 } else if f.contains("12") { 12 } else { 8 })
-                .unwrap_or(8);
-            let delta_depth: i32 = if depth <= 8 {
-                0
-            } else if depth == 10 {
-                -2
-            } else {
-                -3
-            };
-
-            let cq_max = crf_max_for(codec_id);
-            let (delta_bpp, bpp_dst) = if !opts.use_bpp_probe {
-                (0, 0.0)
-            } else {
-                let src_pixels = (src_w * src_h).max(1) as f64;
-                let dst_pixels = (dst_w * dst_h).max(1) as f64;
-                // Il bit_rate del contenitore include l'audio: sottrai una stima
-                // del contributo audio per avvicinarti al bitrate video reale.
-                let audio_stream_count = probe
-                    .map(|p| p.streams.iter().filter(|s| s.kind == crate::model::StreamKind::Audio).count())
-                    .unwrap_or(0) as f64;
-                let container_bitrate = probe.and_then(|p| p.bit_rate).unwrap_or(5_000_000) as f64;
-                let video_bitrate = (container_bitrate - audio_stream_count * 128_000.0).max(container_bitrate * 0.25);
-                let bpp = (video_bitrate / fps.max(1.0)) / src_pixels;
-                let bpp_dst = bpp * (src_pixels / dst_pixels);
-
-                let delta: i32 = if bpp_dst < 0.05 {
-                    6
-                } else if bpp_dst < 0.15 {
-                    3
-                } else if bpp_dst < 0.40 {
-                    0
-                } else if bpp_dst < 1.0 {
-                    -3
-                } else if bpp_dst < 3.0 {
-                    -5
-                } else {
-                    -7
-                };
-                (delta, bpp_dst)
-            };
-
-            let final_cq = (base_cq + delta_res + delta_fps + delta_depth + delta_bpp).clamp(8, cq_max) as u32;
-
-            match rate_control_param(codec_id) {
-                "cq" => {
-                    extra_params.insert("cq".to_string(), serde_json::json!(final_cq));
-                }
-                "qp" => {
-                    extra_params.insert("qp".to_string(), serde_json::json!(final_cq));
-                }
-                "global_quality" => {
-                    extra_params.insert("global_quality".to_string(), serde_json::json!(final_cq));
-                }
-                "qp_i" => {
-                    extra_params.insert("rc".to_string(), serde_json::json!("cqp"));
-                    extra_params.insert("qp_i".to_string(), serde_json::json!(final_cq));
-                    extra_params.insert("qp_p".to_string(), serde_json::json!(final_cq));
-                }
-                _ => {
-                    extra_params.insert("crf".to_string(), serde_json::json!(final_cq));
-                }
-            }
-
-            let cap_note = if opts.size_cap.is_some() {
-                "; cap non applicabile (durata/dimensione sorgente sconosciuta)"
-            } else {
-                ""
-            };
-
-            let bpp_note = if opts.use_bpp_probe {
-                format!("; bpp sorgente {:.2}", bpp_dst)
-            } else {
-                String::new()
-            };
-
+            let param_key = insert_quality_param(&mut extra_params, codec_id, crf);
             ResolvedQuality {
-                cq: Some(final_cq),
+                cq: Some(crf),
                 bitrate_kbps: None,
                 extra_params,
                 summary: format!(
-                    "AUTO (CQ {}; base {}, ris {:+}, fps {:+}, profondità {:+}, complessità {:+}{}{})",
-                    final_cq, base_cq, delta_res, delta_fps, delta_depth, delta_bpp, bpp_note, cap_note
+                    "AUTO stessa qualità del sorgente → {} {}{} ({}{})",
+                    param_key.to_uppercase(),
+                    crf,
+                    expected_txt,
+                    detail,
+                    cap_note
                 ),
             }
         }
+    }
+}
+
+/// Scrive il valore di qualità nel parametro giusto per la famiglia di encoder.
+/// Ritorna l'id del parametro usato.
+fn insert_quality_param(extra: &mut HashMap<String, serde_json::Value>, codec_id: &str, val: u32) -> &'static str {
+    let key = rate_control_param(codec_id);
+    if key == "qp_i" {
+        extra.insert("rc".to_string(), serde_json::json!("cqp"));
+        extra.insert("qp_p".to_string(), serde_json::json!(val));
+    }
+    if key == "cq" {
+        extra.insert("rc".to_string(), serde_json::json!("vbr"));
+    }
+    extra.insert(key.to_string(), serde_json::json!(val));
+    key
+}
+
+/// Encoder che accettano `-maxrate/-bufsize` insieme al CRF (CRF "con tetto").
+fn supports_vbv_cap(codec_id: &str) -> bool {
+    matches!(codec_id, "libx264" | "libx265")
+}
+
+/// Dimensioni di uscita a partire da quelle del sorgente e dai lati imposti dal filtro scala.
+/// I filtri `min(N,ih)` non ingrandiscono mai: il lato resta al massimo quello sorgente.
+pub fn output_dims(src_w: u32, src_h: u32, dst_w: Option<u32>, dst_h: Option<u32>) -> (u32, u32) {
+    let src_w = src_w.max(2);
+    let src_h = src_h.max(2);
+    match (dst_w, dst_h) {
+        (Some(w), Some(h)) => (w.max(2), h.max(2)),
+        (None, Some(h)) => {
+            let h = h.min(src_h).max(2);
+            ((src_w as f64 * h as f64 / src_h as f64).round() as u32, h)
+        }
+        (Some(w), None) => {
+            let w = w.min(src_w).max(2);
+            (w, (src_h as f64 * w as f64 / src_w as f64).round() as u32)
+        }
+        (None, None) => (src_w, src_h),
     }
 }
 
@@ -447,9 +392,14 @@ pub fn dst_dims_from_filters(filters: &[String]) -> (Option<u32>, Option<u32>) {
     (w, h)
 }
 
-/// Applica le modalità di qualità (video + audio) a un job già istanziato.
+/// Applica le modalità di qualità (video + audio + immagini) a un job già istanziato.
 /// Usato sia dal pannello del file singolo che dal motore batch.
 /// Ritorna le righe di riepilogo da mostrare nei log.
+///
+/// In modalità Auto l'obiettivo è sempre **la stessa qualità del sorgente**:
+/// * stesso formato (es. AAC → AAC, H.264 → H.264 senza ridimensionare) → copia senza perdita;
+/// * formato diverso → il minimo di bit che il nuovo codec richiede per eguagliare il sorgente;
+/// * un eventuale tetto di dimensione è solo un massimo.
 pub fn apply_quality_to_job(
     job: &mut Job,
     video_mode: &QualityMode,
@@ -457,76 +407,127 @@ pub fn apply_quality_to_job(
     probe: Option<&crate::probe::ProbeResult>,
     src_file_size: Option<u64>,
 ) -> Vec<String> {
-    let mut summaries = Vec::new();
+    use crate::model::StreamKind;
+    use crate::quality::{auto_audio, auto_image, AudioAutoDecision, AudioSource};
 
-    // --- Audio: bitrate automatico ---
+    let mut summaries = Vec::new();
+    let src_stream = |index: usize, kind: StreamKind| {
+        probe.and_then(|p| p.streams.iter().find(|s| s.index == index && (s.kind == kind || kind == StreamKind::Image)))
+    };
+
+    // --- Audio ---
     let mut audio_kbps: Option<u32> = None;
-    let mut audio_copy = false;
     for stream in job.output.streams.iter_mut() {
-        if stream.kind != crate::model::StreamKind::Audio {
+        if stream.kind != StreamKind::Audio {
             continue;
         }
+        let src_audio = src_stream(stream.source_index, StreamKind::Audio);
+        let mut make_copy = false;
         match &mut stream.codec {
-            CodecConfig::Encode { id, params } => {
-                let src_audio = probe.and_then(|p| {
-                    p.streams
-                        .iter()
-                        .find(|s| s.kind == crate::model::StreamKind::Audio && s.index == stream.source_index)
-                });
-                let channels = src_audio.and_then(|s| s.channels).unwrap_or(2);
-
-                match audio_mode {
-                    AudioQualityMode::Auto => {
-                        if let Some(kbps) = resolve_audio_bitrate(id, channels) {
-                            params.insert("bitrate".to_string(), serde_json::json!(format!("{}k", kbps)));
-                            summaries.push(format!(
-                                "Audio → bitrate automatico {}k ({} canali, {})",
-                                kbps, channels, id
-                            ));
+            CodecConfig::Encode { id, params } => match audio_mode {
+                AudioQualityMode::Auto => {
+                    let src = src_audio.map(AudioSource::from_stream).unwrap_or(AudioSource {
+                        codec: String::new(),
+                        channels: 2,
+                        sample_rate: None,
+                        bitrate_bps: None,
+                    });
+                    match auto_audio(&src, id, true) {
+                        AudioAutoDecision::Copy { summary } => {
+                            make_copy = true;
+                            summaries.push(format!("Audio → AUTO {}", summary));
                             if audio_kbps.is_none() {
-                                audio_kbps = Some(kbps);
+                                audio_kbps = src.bitrate_bps.map(|b| (b / 1000.0) as u32);
+                            }
+                        }
+                        AudioAutoDecision::Encode { params: p, expected_kbps, summary } => {
+                            // Il bitrate fisso non serve più se si passa al VBR (MP3) e viceversa.
+                            if p.iter().any(|(k, _)| k == "qscale") {
+                                params.remove("bitrate");
+                            }
+                            for (k, v) in p {
+                                params.insert(k, v);
+                            }
+                            summaries.push(format!("Audio → AUTO stessa qualità: {}", summary));
+                            if audio_kbps.is_none() {
+                                audio_kbps = expected_kbps;
                             }
                         }
                     }
-                    AudioQualityMode::Manual => {
-                        if audio_kbps.is_none() {
-                            audio_kbps = params
-                                .get("bitrate")
-                                .and_then(|v| v.as_str())
-                                .and_then(|s| s.trim_end_matches('k').parse::<u32>().ok());
-                        }
+                }
+                AudioQualityMode::Manual => {
+                    if audio_kbps.is_none() {
+                        audio_kbps = params
+                            .get("bitrate")
+                            .and_then(|v| v.as_str())
+                            .and_then(|s| s.trim_end_matches('k').parse::<u32>().ok());
                     }
                 }
+            },
+            CodecConfig::Copy => {
+                if audio_kbps.is_none() {
+                    audio_kbps = Some(
+                        src_audio
+                            .map(|s| (crate::quality::audio_stream_bitrate(s) / 1000.0) as u32)
+                            .unwrap_or(192),
+                    );
+                }
             }
-            CodecConfig::Copy => audio_copy = true,
         }
-    }
-    if audio_kbps.is_none() && audio_copy {
-        audio_kbps = Some(192);
+        if make_copy {
+            stream.codec = CodecConfig::Copy;
+        }
     }
 
-    // --- Video: qualità automatica / preset / fissa ---
+    if *video_mode == QualityMode::Manual {
+        return summaries;
+    }
+
+    // --- Video e immagini ---
     for stream in job.output.streams.iter_mut() {
-        if stream.kind != crate::model::StreamKind::Video {
+        if stream.kind != StreamKind::Video && stream.kind != StreamKind::Image {
             continue;
         }
+        let src_v = src_stream(stream.source_index, StreamKind::Video);
+        let src_codec = src_v.and_then(|s| s.codec_name.clone()).unwrap_or_default();
         let CodecConfig::Encode { id, params } = &mut stream.codec else {
             continue;
         };
-        if *video_mode == QualityMode::Manual {
+
+        // Immagini: parametri che conservano la qualità del sorgente.
+        if stream.kind == StreamKind::Image {
+            if matches!(video_mode, QualityMode::Auto(_)) {
+                let (p, summary) = auto_image(&src_codec, id);
+                for (k, v) in p {
+                    params.insert(k, v);
+                }
+                summaries.push(format!("Immagine → AUTO {}", summary));
+            }
             continue;
         }
 
+        // Video, stesso formato e nessun ridimensionamento: la copia è a qualità identica.
+        if let QualityMode::Auto(opts) = video_mode {
+            let same_family = !src_codec.is_empty()
+                && crate::quality::codec_family(&src_codec) == crate::quality::codec_family(id)
+                && crate::quality::codec_family(id) != "other";
+            let fits_cap = match &opts.size_cap {
+                None => true,
+                Some(SizeCap::Megabytes(mb)) => src_file_size.map(|s| (s as f64) <= mb * 1024.0 * 1024.0).unwrap_or(false),
+                Some(SizeCap::PercentReduction(_)) => false,
+            };
+            if same_family && stream.filters.is_empty() && fits_cap {
+                summaries.push(format!(
+                    "Video → AUTO sorgente già in {} alla stessa risoluzione: copia senza perdita (nessuna ricodifica)",
+                    src_codec
+                ));
+                stream.codec = CodecConfig::Copy;
+                continue;
+            }
+        }
+
         let (dst_w, dst_h) = dst_dims_from_filters(&stream.filters);
-        let resolved = resolve_quality(
-            video_mode,
-            probe,
-            dst_w,
-            dst_h,
-            id,
-            src_file_size,
-            audio_kbps,
-        );
+        let resolved = resolve_quality(video_mode, probe, dst_w, dst_h, id, src_file_size, audio_kbps);
         for (k, v) in resolved.extra_params {
             params.insert(k, v);
         }
@@ -636,26 +637,99 @@ impl BatchProfile {
             },
             subtitle_rule: SubtitleRule::CopyCompatible,
             copy_cover_art: true,
-            video_quality: QualityMode::Manual,
-            audio_quality: AudioQualityMode::Manual,
+            video_quality: QualityMode::auto_default(),
+            audio_quality: AudioQualityMode::Auto,
         }
     }
 
     pub fn default_audio() -> Self {
+        Self::audio_profile("opus")
+    }
+
+    /// Formati audio offerti nel batch: (estensione, id codec, etichetta).
+    pub const AUDIO_FORMATS: &'static [(&'static str, &'static str, &'static str)] = &[
+        ("opus", "libopus", "Opus (consigliato)"),
+        ("m4a", "aac", "AAC / M4A (compatibile)"),
+        ("mp3", "libmp3lame", "MP3 (universale)"),
+        ("flac", "flac", "FLAC (senza perdita)"),
+    ];
+
+    /// Profilo "solo audio" per il formato scelto, con qualità automatica.
+    pub fn audio_profile(format: &str) -> Self {
+        let (ext, codec, label) = Self::AUDIO_FORMATS
+            .iter()
+            .copied()
+            .find(|(e, _, _)| *e == format)
+            .unwrap_or(Self::AUDIO_FORMATS[0]);
         let mut p = std::collections::HashMap::new();
-        p.insert("bitrate".to_string(), serde_json::json!("128k"));
+        match codec {
+            "libopus" => {
+                p.insert("bitrate".to_string(), serde_json::json!("128k"));
+            }
+            "aac" => {
+                p.insert("bitrate".to_string(), serde_json::json!("192k"));
+            }
+            "libmp3lame" => {
+                p.insert("rate_control".to_string(), serde_json::json!("vbr"));
+                p.insert("qscale".to_string(), serde_json::json!(2));
+            }
+            "flac" => {
+                p.insert("compression_level".to_string(), serde_json::json!(8));
+            }
+            _ => {}
+        }
         Self {
-            name: "Audio Opus".to_string(),
-            target_container: "opus".to_string(),
+            name: format!("Audio {}", label),
+            target_container: ext.to_string(),
             video_rule: None,
             audio_rule: AudioRule::EncodeAll {
-                codec_id: "libopus".to_string(),
+                codec_id: codec.to_string(),
                 params: p,
             },
             subtitle_rule: SubtitleRule::Ignore,
             copy_cover_art: false, // Opus muxer rejects cover art streams
             video_quality: QualityMode::Manual,
-            audio_quality: AudioQualityMode::Manual,
+            audio_quality: AudioQualityMode::Auto,
+        }
+    }
+
+    /// Codec audio usato dal profilo (se ricodifica).
+    pub fn audio_codec(&self) -> Option<&str> {
+        match &self.audio_rule {
+            AudioRule::CopyAll => None,
+            AudioRule::EncodeAll { codec_id, .. } | AudioRule::EncodeFirstCopyRest { codec_id, .. } => Some(codec_id),
+        }
+    }
+
+    /// Formati immagine offerti nel batch: (estensione, id codec, etichetta).
+    pub const IMAGE_FORMATS: &'static [(&'static str, &'static str, &'static str)] = &[
+        ("webp", "libwebp", "WebP (consigliato)"),
+        ("jpg", "mjpeg", "JPEG (universale)"),
+        ("png", "png", "PNG (senza perdita)"),
+    ];
+
+    /// Profilo immagini per il formato scelto, con qualità automatica.
+    pub fn image_profile(format: &str) -> Self {
+        let (ext, codec, label) = Self::IMAGE_FORMATS
+            .iter()
+            .copied()
+            .find(|(e, _, _)| *e == format)
+            .unwrap_or(Self::IMAGE_FORMATS[0]);
+        Self {
+            name: format!("Immagini {}", label),
+            target_container: ext.to_string(),
+            video_rule: Some(VideoRule {
+                codec_id: codec.to_string(),
+                params: std::collections::HashMap::new(),
+                scale_preset: None,
+                custom_width: None,
+                custom_height: None,
+            }),
+            audio_rule: AudioRule::CopyAll,
+            subtitle_rule: SubtitleRule::Ignore,
+            copy_cover_art: false,
+            video_quality: QualityMode::auto_default(),
+            audio_quality: AudioQualityMode::Auto,
         }
     }
 
@@ -690,8 +764,8 @@ impl BatchProfile {
             },
             subtitle_rule: SubtitleRule::CopyCompatible,
             copy_cover_art: true,
-            video_quality: QualityMode::Manual,
-            audio_quality: AudioQualityMode::Manual,
+            video_quality: QualityMode::auto_default(),
+            audio_quality: AudioQualityMode::Auto,
         }
     }
 
@@ -726,22 +800,13 @@ impl BatchProfile {
             },
             subtitle_rule: SubtitleRule::CopyCompatible,
             copy_cover_art: true,
-            video_quality: QualityMode::Manual,
-            audio_quality: AudioQualityMode::Manual,
+            video_quality: QualityMode::auto_default(),
+            audio_quality: AudioQualityMode::Auto,
         }
     }
 
     pub fn default_image() -> Self {
-        Self {
-            name: "Immagine JPEG".to_string(),
-            target_container: "jpg".to_string(),
-            video_rule: None,
-            audio_rule: AudioRule::CopyAll,
-            subtitle_rule: SubtitleRule::Ignore,
-            copy_cover_art: false,
-            video_quality: QualityMode::Manual,
-            audio_quality: AudioQualityMode::Manual,
-        }
+        Self::image_profile("webp")
     }
 
     pub fn describe(&self, catalog: &Catalog) -> ProfileSummary {
@@ -810,8 +875,8 @@ impl BatchProfile {
         if self.video_quality != QualityMode::Manual {
             lines.push(format!("Qualità video: {}", self.video_quality.label()));
         }
-        if self.audio_quality == AudioQualityMode::Auto {
-            lines.push("Bitrate audio: Automatico (dai canali sorgente)".to_string());
+        if self.audio_quality == AudioQualityMode::Auto && !matches!(self.audio_rule, AudioRule::CopyAll) {
+            lines.push("Audio: Auto, stessa qualità del sorgente (copia se il formato è già quello)".to_string());
         }
 
         ProfileSummary { lines, warnings }
@@ -914,8 +979,44 @@ pub struct BatchProfileOverride {
     pub profile: Option<BatchProfile>,
 }
 
+/// Quali file elabora il batch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum BatchScope {
+    /// Tutti i tipi, ognuno con le sue regole.
+    #[default]
+    All,
+    /// Solo i video (con le loro tracce audio).
+    Video,
+    /// Solo i file audio.
+    Audio,
+    /// Solo le immagini.
+    Image,
+}
+
+impl BatchScope {
+    pub fn includes(&self, kind: MediaKind) -> bool {
+        match self {
+            BatchScope::All => true,
+            BatchScope::Video => kind == MediaKind::Video,
+            BatchScope::Audio => kind == MediaKind::Audio,
+            BatchScope::Image => kind == MediaKind::Image,
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            BatchScope::All => "Tutto, regole per tipo",
+            BatchScope::Video => "Video",
+            BatchScope::Audio => "Solo audio",
+            BatchScope::Image => "Immagini",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BatchSettings {
+    #[serde(default)]
+    pub scope: BatchScope,
     pub source: SourceSettings,
     pub dest: DestSettings,
     pub profiles: BTreeMap<MediaKind, BatchProfile>,
@@ -946,6 +1047,9 @@ pub struct BatchPlan {
     pub image_count: usize,
     pub other_count: usize,
     pub skipped_count: usize,
+    /// File multimediali ignorati perché fuori dalla sezione scelta.
+    #[serde(default)]
+    pub out_of_scope_count: usize,
 }
 
 pub fn plan_batch(
@@ -968,6 +1072,7 @@ pub fn plan_batch(
     let mut image_count = 0;
     let mut other_count = 0;
     let mut skipped_count = 0;
+    let mut out_of_scope_count = 0;
 
     let walker = WalkDir::new(src)
         .max_depth(if settings.source.recursive { usize::MAX } else { 1 })
@@ -1027,6 +1132,11 @@ pub fn plan_batch(
             MediaKind::Other => other_count += 1,
         }
 
+        if media_kind != MediaKind::Other && !settings.scope.includes(media_kind) {
+            out_of_scope_count += 1;
+            continue;
+        }
+
         let is_excluded = settings.overrides.get(&p).map(|o| o.exclude).unwrap_or(false);
         if is_excluded {
             skipped_count += 1;
@@ -1050,10 +1160,14 @@ pub fn plan_batch(
             p.extension().and_then(|e| e.to_str()).unwrap_or("").to_string()
         };
 
+        let src_ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
         let is_copy_only = media_kind == MediaKind::Other
             || assigned_profile
                 .as_ref()
-                .map(|pr| pr.video_rule.is_none() && matches!(pr.audio_rule, AudioRule::CopyAll))
+                .map(|pr| {
+                    (pr.video_rule.is_none() && matches!(pr.audio_rule, AudioRule::CopyAll))
+                        || (media_kind == MediaKind::Image && image_kept_as_is(pr, &src_ext))
+                })
                 .unwrap_or(false);
 
         let parent_rel = if settings.dest.keep_tree {
@@ -1130,21 +1244,14 @@ pub fn plan_batch(
 
         used_output_paths.insert(target_path.clone());
 
-        let video_quality = assigned_profile.as_ref().map(|p| &p.video_quality);
         let estimated_output = if state == PlanState::ExistsSkip {
             0
         } else if is_copy_only {
             input_size
-        } else if let Some(QualityMode::Auto(opts)) = video_quality {
-            match opts.size_cap {
-                Some(SizeCap::Megabytes(mb)) => (mb * 1024.0 * 1024.0) as u64,
-                Some(SizeCap::PercentReduction(pct)) => {
-                    (input_size as f64 * (1.0 - pct.clamp(0.0, 99.0) / 100.0)) as u64
-                }
-                None => (input_size as f64 * 0.60) as u64,
-            }
+        } else if let Some(ref prof) = assigned_profile {
+            estimate_plan_output(prof, media_kind, &src_ext, input_size)
         } else {
-            (input_size as f64 * 0.60) as u64
+            input_size
         };
         total_estimated_output_bytes += estimated_output;
 
@@ -1174,7 +1281,112 @@ pub fn plan_batch(
         image_count,
         other_count,
         skipped_count,
+        out_of_scope_count,
     }
+}
+
+/// Immagine già nel formato richiesto e in Auto: si copia (ricodificarla perderebbe qualità).
+fn image_kept_as_is(prof: &BatchProfile, src_ext: &str) -> bool {
+    let Some(ref v) = prof.video_rule else {
+        return false;
+    };
+    matches!(prof.video_quality, QualityMode::Auto(_))
+        && v.scale_preset.is_none()
+        && crate::quality::image_family_from_ext(src_ext) == crate::quality::codec_family(&v.codec_id)
+}
+
+/// Fattore di dimensione approssimativo di un preset di scala (sorgenti tipicamente 1080p).
+fn scale_size_factor(scale: Option<&str>) -> f64 {
+    match scale {
+        Some(s) if s.starts_with("1080") => 0.85,
+        Some(s) if s.starts_with("720") => 0.55,
+        Some(s) if s.starts_with("480") => 0.3,
+        _ => 1.0,
+    }
+}
+
+/// Stima veloce (senza probe) della dimensione di uscita di un file del piano.
+/// Usa il modello di efficienza dei codec: è un ordine di grandezza (±40%), non una promessa.
+pub fn estimate_plan_output(prof: &BatchProfile, kind: MediaKind, src_ext: &str, input_size: u64) -> u64 {
+    use crate::quality::*;
+    let size = input_size as f64;
+    let est = match kind {
+        MediaKind::Video => {
+            let Some(ref v) = prof.video_rule else {
+                return input_size;
+            };
+            if v.codec_id == "copy" {
+                return input_size;
+            }
+            let src_codec = guess_video_codec_from_ext(src_ext);
+            let scale = scale_size_factor(v.scale_preset.as_deref());
+            let auto = matches!(prof.video_quality, QualityMode::Auto(_));
+            let mut est = if auto && v.scale_preset.is_none() && codec_family(src_codec) == codec_family(&v.codec_id) {
+                size
+            } else {
+                let ratio = (video_efficiency(src_codec) / video_efficiency(&v.codec_id)).min(1.6);
+                size * ratio * scale * if auto { 0.95 } else { 0.9 }
+            };
+            if let QualityMode::Auto(ref opts) = prof.video_quality {
+                match opts.size_cap {
+                    Some(SizeCap::Megabytes(mb)) => est = est.min(mb * 1024.0 * 1024.0),
+                    Some(SizeCap::PercentReduction(pct)) => est = est.min(size * (1.0 - pct.clamp(0.0, 99.0) / 100.0)),
+                    None => {}
+                }
+            }
+            est
+        }
+        MediaKind::Audio => {
+            let Some(dst) = prof.audio_codec() else {
+                return input_size;
+            };
+            let (src_codec, src_kbps) = guess_audio_from_ext(src_ext);
+            let dst_kbps = if codec_family(dst) == "flac" {
+                if codec_family(src_codec) == "flac" {
+                    src_kbps
+                } else if codec_family(src_codec) == "pcm" {
+                    src_kbps * 0.55
+                } else {
+                    900.0
+                }
+            } else if prof.audio_quality == AudioQualityMode::Auto {
+                let src = AudioSource {
+                    codec: src_codec.to_string(),
+                    channels: 2,
+                    sample_rate: None,
+                    bitrate_bps: Some(src_kbps * 1000.0),
+                };
+                match auto_audio(&src, dst, true) {
+                    AudioAutoDecision::Copy { .. } => src_kbps,
+                    AudioAutoDecision::Encode { expected_kbps, .. } => expected_kbps.map(|k| k as f64).unwrap_or(src_kbps),
+                }
+            } else {
+                let params = match &prof.audio_rule {
+                    AudioRule::EncodeAll { params, .. } | AudioRule::EncodeFirstCopyRest { params, .. } => Some(params),
+                    AudioRule::CopyAll => None,
+                };
+                let br = params
+                    .and_then(|p| p.get("bitrate"))
+                    .and_then(|v| v.as_str())
+                    .and_then(|s| s.trim_end_matches('k').parse::<f64>().ok());
+                let q = params.and_then(|p| p.get("qscale")).and_then(|v| v.as_u64());
+                match (codec_family(dst), br, q) {
+                    ("mp3", _, Some(q)) => mp3_vbr_kbps(q as u32) as f64,
+                    (_, Some(b), _) => b,
+                    _ => 160.0,
+                }
+            };
+            size * (dst_kbps / src_kbps)
+        }
+        MediaKind::Image => {
+            let Some(ref v) = prof.video_rule else {
+                return input_size;
+            };
+            size * image_size_ratio(src_ext, codec_family(&v.codec_id))
+        }
+        MediaKind::Other => size,
+    };
+    est.max(0.0) as u64
 }
 
 pub fn discover_extensions(src: &Path, recursive: bool) -> Vec<(String, usize)> {
@@ -1652,13 +1864,13 @@ mod profile_tests {
     #[test]
     fn test_resolve_quality_tiers() {
         let q_med = resolve_quality(&QualityMode::Preset(QualityTier::Medium), None, None, None, "libx264", None, None);
-        assert_eq!(q_med.cq, Some(22));
+        assert_eq!(q_med.cq, Some(21));
 
         let q_high = resolve_quality(&QualityMode::Preset(QualityTier::High), None, None, None, "libx264", None, None);
-        assert_eq!(q_high.cq, Some(18));
+        assert_eq!(q_high.cq, Some(17));
 
         let q_low = resolve_quality(&QualityMode::Preset(QualityTier::Low), None, None, None, "libx264", None, None);
-        assert_eq!(q_low.cq, Some(26));
+        assert_eq!(q_low.cq, Some(25));
     }
 
     #[test]
@@ -1669,6 +1881,7 @@ mod profile_tests {
             duration_s: Some(60.0),
             format_name: Some("mov,mp4".to_string()),
             bit_rate: Some(10_000_000),
+            size_bytes: None,
             streams: vec![],
         };
         let auto_opts = AutoOptions {
@@ -1707,6 +1920,7 @@ mod profile_tests {
             duration_s: Some(60.0),
             format_name: None,
             bit_rate: None,
+            size_bytes: None,
             streams: vec![],
         };
         let auto_opts = AutoOptions {
@@ -1725,9 +1939,10 @@ mod profile_tests {
             None,
         );
         assert!(res.bitrate_kbps.is_none());
-        assert!(res.summary.contains("cap non applicabile"));
+        assert!(res.summary.contains("tetto non applicabile"));
 
-        // Con la dimensione sorgente il cap produce un bitrate coerente
+        // Con la dimensione sorgente il tetto (70 MB) è largo per la qualità piena:
+        // resta il CRF, con maxrate/bufsize come rete di sicurezza.
         let res = resolve_quality(
             &QualityMode::Auto(auto_opts),
             Some(&probe),
@@ -1737,45 +1952,56 @@ mod profile_tests {
             Some(100 * 1024 * 1024),
             None,
         );
-        let kbps = res.bitrate_kbps.expect("cap percentuale applicato");
-        // 70 MB * 8 / 60 s ≈ 9787 kbps (senza audio)
-        assert!(kbps > 9000 && kbps < 10500, "kbps = {}", kbps);
-        assert_eq!(res.extra_params.get("b_v"), Some(&serde_json::json!(format!("{}k", kbps))));
-        assert_eq!(res.extra_params.get("crf"), Some(&serde_json::Value::Null));
+        assert!(res.bitrate_kbps.is_none(), "{}", res.summary);
+        assert!(res.cq.is_some());
+        // 70 MB * 8 * 0.97 / 60 s ≈ 9492 kbps
+        let maxrate = res.extra_params.get("maxrate").and_then(|v| v.as_str()).expect("maxrate");
+        let kbps: u32 = maxrate.trim_end_matches('k').parse().unwrap();
+        assert!(kbps > 9000 && kbps < 10000, "maxrate = {}", maxrate);
+        assert!(res.summary.contains("rispettato senza ridurre la qualità"));
     }
 
     #[test]
     fn test_resolve_quality_auto_bpp_probe_respected() {
-        use crate::probe::ProbeResult;
-        let probe = ProbeResult {
+        use crate::probe::{MediaStream, ProbeResult};
+        let probe_at = |bps: u64| ProbeResult {
             file: PathBuf::from("video.mp4"),
             duration_s: Some(60.0),
             format_name: None,
-            bit_rate: Some(40_000_000),
-            streams: vec![],
+            bit_rate: Some(bps),
+            size_bytes: None,
+            streams: vec![MediaStream {
+                index: 0,
+                kind: crate::model::StreamKind::Video,
+                codec_name: Some("h264".to_string()),
+                width: Some(1920),
+                height: Some(1080),
+                fps: Some(24.0),
+                ..Default::default()
+            }],
         };
-        let with_bpp = resolve_quality(
-            &QualityMode::Auto(AutoOptions { size_cap: None, use_bpp_probe: true }),
-            Some(&probe),
-            None,
-            None,
-            "libx264",
-            None,
-            None,
-        );
-        let without_bpp = resolve_quality(
-            &QualityMode::Auto(AutoOptions { size_cap: None, use_bpp_probe: false }),
-            Some(&probe),
-            None,
-            None,
-            "libx264",
-            None,
-            None,
-        );
+        let auto = |bpp: bool, probe: &ProbeResult| {
+            resolve_quality(
+                &QualityMode::Auto(AutoOptions { size_cap: None, use_bpp_probe: bpp }),
+                Some(probe),
+                None,
+                None,
+                "libx264",
+                None,
+                None,
+            )
+            .cq
+            .unwrap()
+        };
 
-        // Sorgente molto complessa (40 Mbps @ 1080p): il bpp probe abbassa il CQ
-        assert!(with_bpp.cq.unwrap() < without_bpp.cq.unwrap());
-        assert_eq!(without_bpp.cq.unwrap(), 20);
+        let rich = probe_at(40_000_000);
+        let starved = probe_at(1_500_000);
+        // Senza analisi: livello "trasparente" della tabella (x264 = 19).
+        assert_eq!(auto(false, &rich), 19);
+        // Sorgente ricca: un filo più di qualità.
+        assert!(auto(true, &rich) < auto(false, &rich));
+        // Sorgente già molto compressa: CRF più alto, non serve copiarne gli artefatti.
+        assert!(auto(true, &starved) > auto(false, &starved));
     }
 
     #[test]
@@ -1795,6 +2021,7 @@ mod profile_tests {
             duration_s: Some(60.0),
             format_name: None,
             bit_rate: Some(8_000_000),
+            size_bytes: None,
             streams: vec![
                 MediaStream {
                     index: 0,
@@ -1838,15 +2065,18 @@ mod profile_tests {
         let CodecConfig::Encode { params, .. } = &v.codec else {
             panic!("video encode atteso");
         };
-        // 4K 60fps 10bit: base 24, ris -4, fps -2, depth -2, bpp +6 -> CQ 22
-        assert_eq!(params.get("crf"), Some(&serde_json::json!(22)));
+        // 4K60 a soli ~7,6 Mbps video (sorgente molto compressa): base 22, ris +2, fps +1,
+        // sorgente +4 → 28 (somma limitata a +6); il limite "equivalente del sorgente"
+        // alza fino a +8 → CRF 36. Mai più bit di quanti ne abbia il sorgente.
+        assert_eq!(params.get("crf"), Some(&serde_json::json!(36)));
 
         let a = &job.output.streams[1];
         let CodecConfig::Encode { id, params } = &a.codec else {
             panic!("audio encode atteso");
         };
         assert_eq!(id, "aac");
-        assert_eq!(params.get("bitrate"), Some(&serde_json::json!("384k")));
+        // 5.1 da sorgente di formato ignoto → AAC trasparente, massimo disponibile 320k
+        assert_eq!(params.get("bitrate"), Some(&serde_json::json!("320k")));
     }
 
     #[test]
@@ -1865,6 +2095,7 @@ mod profile_tests {
             duration_s: Some(60.0), // 60 seconds
             format_name: Some("mov,mp4".to_string()),
             bit_rate: Some(10_000_000),
+            size_bytes: None,
             streams: vec![],
         };
 
@@ -1888,7 +2119,7 @@ mod profile_tests {
         // 50MB * 8 * 1024 * 1024 = 419,430,400 bits. minus audio (192,000 * 60 = 11,520,000) = 407,910,400 bits.
         // / 60 / 1000 = ~6798 kbps.
         assert!(kbps > 6000 && kbps < 7500);
-        assert!(res.summary.contains("AUTO Bitrate"));
+        assert!(res.summary.contains("AUTO bitrate"));
     }
 
     #[test]
@@ -1910,6 +2141,7 @@ mod profile_tests {
         profiles.insert(MediaKind::Audio, BatchProfile::default_audio());
 
         let settings = BatchSettings {
+            scope: BatchScope::All,
             source: SourceSettings {
                 folder: src.clone(),
                 recursive: true,
@@ -1971,5 +2203,149 @@ mod profile_tests {
         let csv_content = std::fs::read_to_string(&csv_path).unwrap();
         assert!(csv_content.contains("/in/video.mkv"));
         assert!(csv_content.contains("Video Standard"));
+    }
+}
+
+#[cfg(test)]
+mod auto_batch_tests {
+    use super::*;
+    use crate::builder::CommandBuilder;
+    use crate::catalog::Catalog;
+
+    fn ffmpeg(args: &[&str]) -> bool {
+        let mut cmd = std::process::Command::new("ffmpeg");
+        cmd.args(["-hide_banner", "-loglevel", "error", "-y"]).args(args);
+        crate::hide_console_window(&mut cmd);
+        cmd.status().map(|s| s.success()).unwrap_or(false)
+    }
+
+    /// Esegue un profilo batch su un file vero: probe → template → qualità → ffmpeg.
+    fn run_profile(prof: &BatchProfile, input: &Path, output: &Path) -> Vec<String> {
+        let catalog = Catalog::load_default(false);
+        let probe = crate::probe::probe_file(input).expect("probe");
+        let template = prof.to_job_template();
+        let mut job = template.instantiate(input, output, &probe.streams);
+        let lines = apply_quality_to_job(&mut job, &template.video_quality, &template.audio_quality, Some(&probe), None);
+        let issues = crate::validate::validate_job(&job, &catalog);
+        assert!(!issues.iter().any(|i| i.is_error()), "{:?}", issues);
+        let args = CommandBuilder::build_with_options(&job, &catalog, None, None);
+        let mut cmd = std::process::Command::new("ffmpeg");
+        cmd.args(["-hide_banner", "-loglevel", "error"]).args(&args);
+        crate::hide_console_window(&mut cmd);
+        assert!(cmd.status().unwrap().success(), "ffmpeg fallito: {:?}", args);
+        lines
+    }
+
+    #[test]
+    fn scope_filters_media_kinds() {
+        let temp = tempfile::tempdir().unwrap();
+        let src = temp.path().join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        for f in ["a.mkv", "b.flac", "c.png", "d.txt"] {
+            std::fs::write(src.join(f), b"x").unwrap();
+        }
+        let mut profiles = BTreeMap::new();
+        profiles.insert(MediaKind::Video, BatchProfile::archive_video(None));
+        profiles.insert(MediaKind::Audio, BatchProfile::default_audio());
+        profiles.insert(MediaKind::Image, BatchProfile::default_image());
+        let mut settings = BatchSettings {
+            scope: BatchScope::Audio,
+            source: SourceSettings { folder: src, recursive: false, active_exts: HashSet::new() },
+            dest: DestSettings { copy_other_files: false, ..Default::default() },
+            profiles,
+            overrides: HashMap::new(),
+            run: RunOptions::default(),
+        };
+        let plan = plan_batch(&settings, None);
+        assert_eq!(plan.items.len(), 1);
+        assert_eq!(plan.items[0].media_kind, MediaKind::Audio);
+        assert_eq!(plan.out_of_scope_count, 2);
+
+        settings.scope = BatchScope::All;
+        let plan = plan_batch(&settings, None);
+        assert_eq!(plan.items.len(), 3);
+        // L'immagine non è più una "copia con estensione cambiata".
+        let img = plan.items.iter().find(|i| i.media_kind == MediaKind::Image).unwrap();
+        assert!(!img.is_copy_only);
+        assert_eq!(img.output.extension().unwrap(), "webp");
+    }
+
+    #[test]
+    fn same_format_image_is_kept_as_is() {
+        let prof = BatchProfile::image_profile("jpg");
+        assert!(image_kept_as_is(&prof, "jpeg"));
+        assert!(!image_kept_as_is(&prof, "png"));
+    }
+
+    #[test]
+    fn default_profiles_are_auto() {
+        assert!(matches!(BatchProfile::archive_video(None).video_quality, QualityMode::Auto(_)));
+        assert_eq!(BatchProfile::archive_video(None).audio_quality, AudioQualityMode::Auto);
+        assert_eq!(BatchProfile::default_audio().audio_quality, AudioQualityMode::Auto);
+        assert!(matches!(BatchProfile::default_image().video_quality, QualityMode::Auto(_)));
+    }
+
+    #[test]
+    fn real_conversions_images_and_audio() {
+        let temp = tempfile::tempdir().unwrap();
+        let png = temp.path().join("pic.png");
+        assert!(ffmpeg(&["-f", "lavfi", "-i", "testsrc=size=320x240", "-frames:v", "1", png.to_str().unwrap()]));
+
+        // PNG → WebP Auto: senza perdita
+        let webp = temp.path().join("pic.webp");
+        let lines = run_profile(&BatchProfile::image_profile("webp"), &png, &webp);
+        assert!(lines.iter().any(|l| l.contains("senza perdita")), "{:?}", lines);
+        let p = crate::probe::probe_file(&webp).unwrap();
+        assert_eq!(p.streams[0].codec_name.as_deref(), Some("webp"));
+
+        // PNG → JPEG
+        let jpg = temp.path().join("pic.jpg");
+        run_profile(&BatchProfile::image_profile("jpg"), &png, &jpg);
+        let p = crate::probe::probe_file(&jpg).unwrap();
+        assert_eq!(p.streams[0].codec_name.as_deref(), Some("mjpeg"));
+
+        // WAV 48 kHz → FLAC / AAC / MP3 / Opus in Auto: frequenza conservata dove possibile
+        let wav = temp.path().join("tone.wav");
+        assert!(ffmpeg(&["-f", "lavfi", "-i", "sine=duration=1:sample_rate=48000", "-ac", "2", wav.to_str().unwrap()]));
+        for (fmt, codec, rate) in [("flac", "flac", 48_000), ("m4a", "aac", 48_000), ("mp3", "mp3", 48_000), ("opus", "opus", 48_000)] {
+            let out = temp.path().join(format!("tone.{}", fmt));
+            run_profile(&BatchProfile::audio_profile(fmt), &wav, &out);
+            let p = crate::probe::probe_file(&out).unwrap();
+            let a = &p.streams[0];
+            assert_eq!(a.codec_name.as_deref(), Some(codec), "{}", fmt);
+            assert_eq!(a.sample_rate, Some(rate), "{}", fmt);
+        }
+
+        // MP3 → MP3 in Auto: copia senza ricodifica
+        let mp3 = temp.path().join("tone.mp3");
+        let again = temp.path().join("again.mp3");
+        let lines = run_profile(&BatchProfile::audio_profile("mp3"), &mp3, &again);
+        assert!(lines.iter().any(|l| l.contains("copia senza perdita")), "{:?}", lines);
+    }
+
+    #[test]
+    fn real_conversions_video() {
+        let temp = tempfile::tempdir().unwrap();
+        let src = temp.path().join("clip.mp4");
+        assert!(ffmpeg(&[
+            "-f", "lavfi", "-i", "testsrc=duration=2:size=320x240:rate=25",
+            "-f", "lavfi", "-i", "sine=duration=2:sample_rate=48000",
+            "-c:v", "libx264", "-crf", "28", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k",
+            src.to_str().unwrap(),
+        ]));
+
+        // H.264 → HEVC (archivio): ricodifica con CRF calcolato, audio AAC → Opus
+        let out = temp.path().join("clip.mkv");
+        let lines = run_profile(&BatchProfile::archive_video(None), &src, &out);
+        assert!(lines.iter().any(|l| l.contains("AUTO stessa qualità del sorgente → CRF")), "{:?}", lines);
+        let p = crate::probe::probe_file(&out).unwrap();
+        assert_eq!(p.video_streams()[0].codec_name.as_deref(), Some("hevc"));
+        assert_eq!(p.audio_streams()[0].codec_name.as_deref(), Some("opus"));
+
+        // H.264 → H.264 (compatibile): video e audio copiati, nessuna perdita
+        let out = temp.path().join("clip_same.mp4");
+        let lines = run_profile(&BatchProfile::compatible_video(None), &src, &out);
+        assert!(lines.iter().any(|l| l.contains("copia senza perdita (nessuna ricodifica)")), "{:?}", lines);
+        assert!(lines.iter().any(|l| l.contains("Audio → AUTO stesso formato")), "{:?}", lines);
     }
 }
