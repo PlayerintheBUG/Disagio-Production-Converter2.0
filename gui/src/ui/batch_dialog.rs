@@ -216,6 +216,10 @@ fn render_profiles_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
         crate::ui::widgets::hint(ui, AUTO_EXPLAINED);
         ui.add_space(4.0);
 
+        // Preset salvati dall'utente
+        trigger_rescan |= render_batch_presets(ui, app);
+        ui.add_space(4.0);
+
         if scope.includes(MediaKind::Video) {
             trigger_rescan |= render_video_rules(ui, app);
             ui.add_space(4.0);
@@ -1023,3 +1027,57 @@ fn render_execution_controls(ui: &mut egui::Ui, app: &mut FfGuiApp) {
     });
 }
 
+/// Riga dei preset batch: carica, salva con nome, elimina.
+fn render_batch_presets(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
+    use ffgui_core::storage::Storage;
+    let mut changed = false;
+    if app.batch_presets.is_none() {
+        app.batch_presets = Some(Storage::list_batch_presets());
+    }
+    let list = app.batch_presets.clone().unwrap_or_default();
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new("I miei preset:").strong());
+        if list.is_empty() {
+            ui.label(RichText::new("nessuno salvato").small().weak());
+        }
+        for name in &list {
+            let resp = ui
+                .button(name)
+                .on_hover_text("Carica queste regole (le cartelle restano quelle scelte). Clic destro per eliminare");
+            if resp.clicked() {
+                if let Some(p) = Storage::load_batch_preset(name) {
+                    p.apply_to(&mut app.batch_settings);
+                    app.batch_preset_name = name.clone();
+                    app.set_toast(format!("Preset «{}» caricato", name));
+                    changed = true;
+                }
+            }
+            resp.context_menu(|ui| {
+                if ui.button("🗑 Elimina").clicked() {
+                    let _ = Storage::delete_batch_preset(name);
+                    app.batch_presets = None;
+                    ui.close_menu();
+                }
+            });
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.add(egui::TextEdit::singleline(&mut app.batch_preset_name).hint_text("nome del preset").desired_width(180.0));
+        let can_save = !app.batch_preset_name.trim().is_empty();
+        if ui
+            .add_enabled(can_save, egui::Button::new("💾 Salva regole come preset"))
+            .on_hover_text("Salva regole per tipo, opzioni avanzate, ambito, nomi dei file e opzioni di esecuzione")
+            .clicked()
+        {
+            let preset = ffgui_core::batch::BatchPreset::from_settings(&app.batch_preset_name, &app.batch_settings);
+            match Storage::save_batch_preset(&preset) {
+                Ok(()) => {
+                    app.set_toast(format!("Preset «{}» salvato", preset.name));
+                    app.batch_presets = None;
+                }
+                Err(e) => app.set_toast(format!("Salvataggio non riuscito: {}", e)),
+            }
+        }
+    });
+    changed
+}

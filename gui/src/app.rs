@@ -247,6 +247,9 @@ pub struct FfGuiApp {
     pub preview_tools: crate::ui::compare_view::PreviewTools,
     /// Scheda Strumenti rapidi
     pub tools: crate::ui::tools_panel::ToolsState,
+    /// Preset del batch salvati (cache dell'elenco) e nome in modifica
+    pub batch_presets: Option<Vec<String>>,
+    pub batch_preset_name: String,
 
     pub toast_message: Option<(String, std::time::Instant)>,
 
@@ -373,6 +376,8 @@ impl FfGuiApp {
             cmd_changed_at: None,
             preview_tools: Default::default(),
             tools: Default::default(),
+            batch_presets: None,
+            batch_preset_name: String::new(),
             toast_message: None,
             user_presets,
             new_preset_name: String::new(),

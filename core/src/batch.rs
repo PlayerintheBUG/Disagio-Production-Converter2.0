@@ -1116,7 +1116,7 @@ pub enum OnErrorPolicy {
     RetryOnce,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SourceSettings {
     pub folder: PathBuf,
     pub recursive: bool,
@@ -1218,7 +1218,7 @@ impl BatchScope {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct BatchSettings {
     #[serde(default)]
     pub scope: BatchScope,
@@ -1227,6 +1227,53 @@ pub struct BatchSettings {
     pub profiles: BTreeMap<MediaKind, BatchProfile>,
     pub overrides: HashMap<PathBuf, BatchProfileOverride>,
     pub run: RunOptions,
+}
+
+/// Preset del batch salvato dall'utente: regole per tipo, ambito e opzioni di esecuzione.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BatchPreset {
+    pub name: String,
+    pub scope: BatchScope,
+    pub profiles: BTreeMap<MediaKind, BatchProfile>,
+    #[serde(default)]
+    pub run: Option<RunOptions>,
+    #[serde(default)]
+    pub naming_template: Option<String>,
+    #[serde(default)]
+    pub subfolder_name: Option<String>,
+}
+
+impl BatchPreset {
+    pub fn from_settings(name: &str, s: &BatchSettings) -> Self {
+        Self {
+            name: name.trim().to_string(),
+            scope: s.scope,
+            profiles: s.profiles.clone(),
+            run: Some(s.run.clone()),
+            naming_template: Some(s.dest.naming_template.clone()),
+            subfolder_name: Some(s.dest.subfolder_name.clone()),
+        }
+    }
+
+    /// Applica il preset alle impostazioni correnti (cartelle di origine/destinazione restano).
+    pub fn apply_to(&self, s: &mut BatchSettings) {
+        s.scope = self.scope;
+        for (k, v) in &self.profiles {
+            s.profiles.insert(*k, v.clone());
+        }
+        if let Some(run) = &self.run {
+            let (pj, gpu) = (s.run.parallel_jobs, s.run.max_gpu_sessions);
+            s.run = run.clone();
+            s.run.parallel_jobs = pj;
+            s.run.max_gpu_sessions = gpu;
+        }
+        if let Some(t) = &self.naming_template {
+            s.dest.naming_template = t.clone();
+        }
+        if let Some(t) = &self.subfolder_name {
+            s.dest.subfolder_name = t.clone();
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2873,5 +2920,25 @@ mod auto_batch_tests {
             let q = crate::verify::measure_quality(ff, &out, &job, &probe, crate::verify::QualityCheck::Vmaf).unwrap();
             assert!(q.starts_with("VMAF"), "{}", q);
         }
+    }
+
+    #[test]
+    fn batch_preset_roundtrip() {
+        let mut settings = BatchSettings::default();
+        settings.scope = BatchScope::Audio;
+        let mut a = BatchProfile::audio_profile("flac");
+        a.options.loudness = crate::model::LoudnessTarget::Podcast;
+        settings.profiles.insert(MediaKind::Audio, a.clone());
+        settings.run.quality_check = crate::verify::QualityCheck::Ssim;
+        let preset = BatchPreset::from_settings("Musica FLAC", &settings);
+        let json = serde_json::to_string(&preset).unwrap();
+        let back: BatchPreset = serde_json::from_str(&json).unwrap();
+        let mut other = BatchSettings::default();
+        other.run.parallel_jobs = 7;
+        back.apply_to(&mut other);
+        assert_eq!(other.scope, BatchScope::Audio);
+        assert_eq!(other.profiles.get(&MediaKind::Audio), Some(&a));
+        assert_eq!(other.run.quality_check, crate::verify::QualityCheck::Ssim);
+        assert_eq!(other.run.parallel_jobs, 7, "il parallelismo resta quello della macchina");
     }
 }
