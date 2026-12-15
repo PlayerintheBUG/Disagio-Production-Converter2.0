@@ -161,6 +161,9 @@ impl Output {
 pub struct Job {
     pub input: Input,
     pub output: Output,
+    /// Avvisi nati preparando il lavoro (tracce saltate, conversioni automatiche...).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 impl Job {
@@ -168,7 +171,55 @@ impl Job {
         Self {
             input: Input::new(input_path),
             output: Output::new(output_path),
+            warnings: Vec::new(),
         }
+    }
+}
+
+/// Cosa fare di una traccia di sottotitoli verso un certo contenitore.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SubtitlePlan {
+    Copy,
+    /// Converti con questo encoder (id del catalogo).
+    Encode(&'static str),
+    /// Salta la traccia, con il motivo.
+    Skip(String),
+}
+
+/// Sottotitoli a immagini (non convertibili in testo senza OCR).
+pub fn is_bitmap_subtitle(codec: &str) -> bool {
+    matches!(codec, "hdmv_pgs_subtitle" | "dvd_subtitle" | "dvb_subtitle" | "xsub" | "dvb_teletext")
+}
+
+/// Decide copia/conversione/salto di una traccia di sottotitoli per il contenitore `out_ext`.
+pub fn subtitle_plan(src_codec: &str, out_ext: &str) -> SubtitlePlan {
+    let bitmap = is_bitmap_subtitle(src_codec);
+    let target = |copy_if: &[&str], enc: &'static str| {
+        if copy_if.contains(&src_codec) {
+            SubtitlePlan::Copy
+        } else if bitmap {
+            SubtitlePlan::Skip(format!(
+                "sottotitoli a immagini ({}) non convertibili per .{}: usa MKV per conservarli",
+                src_codec, out_ext
+            ))
+        } else {
+            SubtitlePlan::Encode(enc)
+        }
+    };
+    match out_ext {
+        "mkv" | "mka" => {
+            if src_codec == "mov_text" {
+                SubtitlePlan::Encode("srt")
+            } else {
+                SubtitlePlan::Copy
+            }
+        }
+        "mp4" | "m4v" | "mov" => target(&["mov_text"], "mov_text"),
+        "webm" => target(&["webvtt"], "webvtt"),
+        "srt" => target(&["subrip"], "srt"),
+        "ass" | "ssa" => target(&["ass", "ssa"], "ass"),
+        "vtt" => target(&["webvtt"], "webvtt"),
+        other => SubtitlePlan::Skip(format!("il formato .{} non supporta i sottotitoli", other)),
     }
 }
 
@@ -229,6 +280,43 @@ pub struct ProcessingOptions {
     pub background_color: String,
     /// Conserva le animazioni di GIF/APNG/WebP se il formato di uscita le supporta.
     pub keep_animation: bool,
+    /// Lingue audio da tenere (codici ISO separati da virgola, es. `ita,eng`); vuoto = tutte.
+    pub audio_languages: String,
+    /// Lingue dei sottotitoli da tenere; vuoto = tutte.
+    pub subtitle_languages: String,
+}
+
+/// La lingua della traccia è tra quelle indicate? (`ita,eng`; accetta anche `it`, `en`.)
+/// Le tracce senza lingua (`und`) passano sempre, per non perdere l'unica traccia presente.
+pub fn language_matches(lang: Option<&str>, wanted: &str) -> bool {
+    let lang = lang.unwrap_or("und").to_ascii_lowercase();
+    if lang == "und" || lang.is_empty() {
+        return true;
+    }
+    wanted
+        .split([',', ' ', ';'])
+        .map(|w| w.trim().to_ascii_lowercase())
+        .filter(|w| !w.is_empty())
+        .any(|w| lang == w || lang.starts_with(&w) || iso639_2to1(&lang) == Some(w.as_str()))
+}
+
+fn iso639_2to1(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "ita" => "it",
+        "eng" => "en",
+        "fra" | "fre" => "fr",
+        "deu" | "ger" => "de",
+        "spa" => "es",
+        "por" => "pt",
+        "jpn" => "ja",
+        "zho" | "chi" => "zh",
+        "rus" => "ru",
+        "kor" => "ko",
+        "nld" | "dut" => "nl",
+        "pol" => "pl",
+        "ara" => "ar",
+        _ => return None,
+    })
 }
 
 impl Default for ProcessingOptions {
@@ -236,6 +324,8 @@ impl Default for ProcessingOptions {
         Self {
             background_color: "#FFFFFF".to_string(),
             keep_animation: true,
+            audio_languages: String::new(),
+            subtitle_languages: String::new(),
         }
     }
 }
@@ -334,6 +424,19 @@ impl JobTemplate {
         let mut video_count = 0;
         let mut audio_count = 0;
 
+        // Lingue audio: se nessuna traccia corrisponde si tengono tutte (mai un file muto per errore).
+        let audio_ok = |st: &crate::probe::MediaStream| {
+            self.options.audio_languages.trim().is_empty()
+                || language_matches(st.language.as_deref(), &self.options.audio_languages)
+        };
+        let any_audio_match = streams.iter().any(|st| st.kind == StreamKind::Audio && audio_ok(st));
+        if !any_audio_match && streams.iter().any(|st| st.kind == StreamKind::Audio) {
+            job.warnings.push(format!(
+                "Nessuna traccia audio nelle lingue «{}»: tenute tutte",
+                self.options.audio_languages
+            ));
+        }
+
         for stream in streams {
             match stream.kind {
                 StreamKind::Video => {
@@ -377,6 +480,9 @@ impl JobTemplate {
                     }
                 }
                 StreamKind::Audio => {
+                    if any_audio_match && !audio_ok(stream) {
+                        continue;
+                    }
                     audio_count += 1;
                     match &self.audio_rule {
                         AudioRule::CopyAll => {
@@ -406,14 +512,30 @@ impl JobTemplate {
                 }
                 StreamKind::Subtitle => {
                     if self.subtitle_rule == SubtitleRule::CopyCompatible {
-                        let caps = crate::containers::container_caps(&out_ext);
-                        if caps.subtitles {
-                            let is_bitmap = stream.codec_name.as_deref().is_some_and(|c| {
-                                c == "hdmv_pgs_subtitle" || c == "dvd_subtitle" || c == "dvb_subtitle"
-                            });
-                            let is_mp4 = matches!(out_ext.as_str(), "mp4" | "m4v" | "mov");
-                            if !(is_mp4 && is_bitmap) {
+                        let src_codec = stream.codec_name.as_deref().unwrap_or("");
+                        if !self.options.subtitle_languages.is_empty()
+                            && !language_matches(stream.language.as_deref(), &self.options.subtitle_languages)
+                        {
+                            continue;
+                        }
+                        match subtitle_plan(src_codec, &out_ext) {
+                            SubtitlePlan::Copy => {
                                 job.output.streams.push(OutStream::new_copy(StreamKind::Subtitle, stream.index));
+                            }
+                            SubtitlePlan::Encode(id) => {
+                                job.output.streams.push(OutStream::new_encode(
+                                    StreamKind::Subtitle,
+                                    stream.index,
+                                    id,
+                                    HashMap::new(),
+                                ));
+                                job.warnings.push(format!(
+                                    "Sottotitoli #{} convertiti da {} a {} (richiesto da .{})",
+                                    stream.index, src_codec, id, out_ext
+                                ));
+                            }
+                            SubtitlePlan::Skip(reason) => {
+                                job.warnings.push(format!("Sottotitoli #{} saltati: {}", stream.index, reason));
                             }
                         }
                     }

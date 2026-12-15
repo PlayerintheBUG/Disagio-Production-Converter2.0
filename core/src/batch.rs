@@ -2505,4 +2505,62 @@ mod auto_batch_tests {
         run_profile(&still, &gif, &out);
         assert_eq!(frames(&out), 1);
     }
+
+    #[test]
+    fn real_subtitles_converted_per_container() {
+        let temp = tempfile::tempdir().unwrap();
+        let srt = temp.path().join("s.srt");
+        std::fs::write(&srt, "1\n00:00:00,000 --> 00:00:00,800\nCiao\n\n").unwrap();
+        let mkv = temp.path().join("src.mkv");
+        assert!(ffmpeg(&[
+            "-f", "lavfi", "-i", "testsrc=duration=1:size=160x120:rate=25",
+            "-f", "lavfi", "-i", "sine=duration=1",
+            "-f", "lavfi", "-i", "sine=duration=1:frequency=880",
+            "-i", srt.to_str().unwrap(),
+            "-map", "0", "-map", "1", "-map", "2", "-map", "3",
+            "-metadata:s:a:0", "language=ita", "-metadata:s:a:1", "language=eng",
+            "-c:v", "libx264", "-c:a", "aac", "-c:s", "srt", mkv.to_str().unwrap(),
+        ]));
+        let sub_codec = |p: &Path| {
+            crate::probe::probe_file(p)
+                .unwrap()
+                .streams
+                .iter()
+                .find(|s| s.kind == crate::model::StreamKind::Subtitle)
+                .and_then(|s| s.codec_name.clone())
+        };
+        for (codec, ext, expect) in [("libx264", "mp4", "mov_text"), ("libvpx-vp9", "webm", "webvtt")] {
+            let mut prof = video_profile(codec, ext, if ext == "webm" { "libopus" } else { "aac" });
+            prof.subtitle_rule = crate::model::SubtitleRule::CopyCompatible;
+            let out = temp.path().join(format!("o.{}", ext));
+            run_profile(&prof, &mkv, &out);
+            assert_eq!(sub_codec(&out).as_deref(), Some(expect), "{}", ext);
+        }
+        // mov_text (mp4) → mkv: diventa SRT
+        let mut prof = video_profile("libx264", "mkv", "aac");
+        prof.subtitle_rule = crate::model::SubtitleRule::CopyCompatible;
+        let back = temp.path().join("back.mkv");
+        run_profile(&prof, &temp.path().join("o.mp4"), &back);
+        assert_eq!(sub_codec(&back).as_deref(), Some("subrip"));
+
+        // Lingue: solo l'audio inglese
+        prof.options.audio_languages = "en".to_string();
+        let eng = temp.path().join("eng.mkv");
+        run_profile(&prof, &mkv, &eng);
+        let p = crate::probe::probe_file(&eng).unwrap();
+        assert_eq!(p.audio_streams().len(), 1);
+        assert_eq!(p.audio_streams()[0].language.as_deref(), Some("eng"));
+    }
+
+    #[test]
+    fn subtitle_plan_rules() {
+        use crate::model::{subtitle_plan, SubtitlePlan};
+        assert_eq!(subtitle_plan("subrip", "mp4"), SubtitlePlan::Encode("mov_text"));
+        assert_eq!(subtitle_plan("ass", "webm"), SubtitlePlan::Encode("webvtt"));
+        assert_eq!(subtitle_plan("subrip", "mkv"), SubtitlePlan::Copy);
+        assert_eq!(subtitle_plan("subrip", "ass"), SubtitlePlan::Encode("ass"));
+        assert!(matches!(subtitle_plan("hdmv_pgs_subtitle", "mp4"), SubtitlePlan::Skip(_)));
+        assert_eq!(subtitle_plan("hdmv_pgs_subtitle", "mkv"), SubtitlePlan::Copy);
+        assert!(matches!(subtitle_plan("subrip", "avi"), SubtitlePlan::Skip(_)));
+    }
 }

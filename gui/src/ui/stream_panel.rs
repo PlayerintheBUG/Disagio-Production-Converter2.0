@@ -186,6 +186,10 @@ pub fn render(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                             ui.selectable_value(&mut selected_ext, "avi".to_string(), ".avi (AVI)");
                             ui.selectable_value(&mut selected_ext, "mpg".to_string(), ".mpg (MPEG-PS, DVD)");
                             ui.selectable_value(&mut selected_ext, "ts".to_string(), ".ts (MPEG-TS)");
+                            ui.separator();
+                            ui.selectable_value(&mut selected_ext, "srt".to_string(), ".srt (solo sottotitoli)");
+                            ui.selectable_value(&mut selected_ext, "ass".to_string(), ".ass (solo sottotitoli)");
+                            ui.selectable_value(&mut selected_ext, "vtt".to_string(), ".vtt (solo sottotitoli)");
                         }
                         AppMode::Audio => {
                             ui.selectable_value(&mut selected_ext, "mp3".to_string(), ".mp3 (MP3)");

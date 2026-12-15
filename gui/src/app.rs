@@ -626,6 +626,28 @@ impl FfGuiApp {
                 out_stream.filters.push(format!("scale={}:{}", ctrl.custom_width, ctrl.custom_height));
             }
 
+            // Sottotitoli in copia: converti o salta se il contenitore non li accetta così
+            if out_stream.kind == StreamKind::Subtitle && matches!(out_stream.codec, CodecConfig::Copy) {
+                let out_ext = output_path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+                let src_codec = self
+                    .probe_result
+                    .as_ref()
+                    .and_then(|p| p.streams.iter().find(|s| s.index == ctrl.source_index))
+                    .and_then(|s| s.codec_name.clone())
+                    .unwrap_or_default();
+                match ffgui_core::model::subtitle_plan(&src_codec, &out_ext) {
+                    ffgui_core::model::SubtitlePlan::Copy => {}
+                    ffgui_core::model::SubtitlePlan::Encode(id) => {
+                        out_stream.codec = CodecConfig::Encode { id: id.to_string(), params: HashMap::new() };
+                        job.warnings.push(format!("Sottotitoli #{} convertiti da {} a {}", ctrl.source_index, src_codec, id));
+                    }
+                    ffgui_core::model::SubtitlePlan::Skip(reason) => {
+                        job.warnings.push(format!("Sottotitoli #{} saltati: {}", ctrl.source_index, reason));
+                        continue;
+                    }
+                }
+            }
+
             // Trasparenza (colore di sfondo) e immagini animate
             if matches!(out_stream.kind, StreamKind::Video | StreamKind::Image) {
                 if let Some(src) = self
@@ -657,6 +679,7 @@ impl FfGuiApp {
             );
         }
 
+        quality_summaries.extend(job.warnings.iter().map(|w| format!("⚠ {}", w)));
         Some((job, quality_summaries))
     }
 
@@ -1085,7 +1108,7 @@ impl FfGuiApp {
                         Some(&probe),
                         src_size,
                     );
-                    for line in quality_lines {
+                    for line in quality_lines.into_iter().chain(job.warnings.iter().map(|w| format!("⚠ {}", w))) {
                         let _ = tx.send(Event::Log { line, is_stderr: false });
                     }
 

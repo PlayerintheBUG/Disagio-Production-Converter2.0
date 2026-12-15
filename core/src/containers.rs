@@ -33,13 +33,12 @@ pub fn container_caps(ext: &str) -> ContainerCaps {
             subtitles: true,
             attachments: false,
         },
-        // Sottotitoli: WebM accetta solo WebVTT e ffgui non converte i testi, quindi per prudenza
-        // non si copiano (con un SRT ffmpeg fallisce: «Only VP8 or VP9 or AV1 video...»)
+        // Sottotitoli: WebM accetta solo WebVTT; i testi vengono convertiti (vedi model::subtitle_plan)
         "webm" => ContainerCaps {
             video: true,
             cover_art: false,
             multi_audio: true,
-            subtitles: false,
+            subtitles: true,
             attachments: false,
         },
         // Flussi MPEG (DVD, TV): niente copertine; i sottotitoli testo non sono ammessi
@@ -165,7 +164,7 @@ mod tests {
         let webm = container_caps("webm");
         assert!(webm.video);
         assert!(!webm.cover_art);
-        assert!(!webm.subtitles, "webm accetta solo WebVTT: non si copiano sottotitoli generici");
+        assert!(webm.subtitles, "webm accetta WebVTT: i testi vengono convertiti");
 
         let avi = container_caps("avi");
         assert!(avi.video);
