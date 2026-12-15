@@ -1151,7 +1151,18 @@ pub struct RunOptions {
     pub parallel_jobs: usize,
     pub max_gpu_sessions: usize,
     pub on_error: OnErrorPolicy,
+    /// Crea il file di log e quello di informazioni del batch.
     pub generate_report: bool,
+    /// Controlla ogni file prodotto (durata, tracce, coda decodificabile).
+    #[serde(default = "default_true")]
+    pub verify_outputs: bool,
+    /// Misura la qualità rispetto al sorgente (SSIM/VMAF) per i video.
+    #[serde(default)]
+    pub quality_check: crate::verify::QualityCheck,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for RunOptions {
@@ -1161,6 +1172,8 @@ impl Default for RunOptions {
             max_gpu_sessions: 2,
             on_error: OnErrorPolicy::Continue,
             generate_report: true,
+            verify_outputs: true,
+            quality_check: crate::verify::QualityCheck::Off,
         }
     }
 }
@@ -1522,6 +1535,7 @@ pub fn estimate_plan_output(prof: &BatchProfile, kind: MediaKind, src_ext: &str,
                 let ratio = (video_efficiency(src_codec) / video_efficiency(&v.codec_id)).min(1.6);
                 size * ratio * scale * if auto { 0.95 } else { 0.9 }
             };
+            est *= crate::calibration::factor(&v.codec_id);
             if let QualityMode::Auto(ref opts) = prof.video_quality {
                 match opts.size_cap {
                     Some(SizeCap::Megabytes(mb)) => est = est.min(mb * 1024.0 * 1024.0),
@@ -2825,6 +2839,39 @@ mod auto_batch_tests {
                 .and_then(|r| r.ok())
                 .unwrap();
             assert!((i - -16.0).abs() < 3.0, "{}: loudness {}", fmt, i);
+        }
+    }
+
+    #[test]
+    fn real_verify_and_quality() {
+        let temp = tempfile::tempdir().unwrap();
+        let src = temp.path().join("src.mp4");
+        assert!(ffmpeg(&[
+            "-f", "lavfi", "-i", "testsrc=duration=4:size=320x240:rate=25",
+            "-f", "lavfi", "-i", "sine=duration=4",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", src.to_str().unwrap(),
+        ]));
+        let prof = video_profile("libx264", "mkv", "aac");
+        let out = temp.path().join("out.mkv");
+        run_profile(&prof, &src, &out);
+        let probe = crate::probe::probe_file(&src).unwrap();
+        let job = prof.to_job_template().instantiate(&src, &out, &probe.streams);
+        let ff = Path::new("ffmpeg");
+        let fp = Path::new("ffprobe");
+        let ok = crate::verify::verify_output(ff, fp, &out, &job, &probe);
+        assert!(ok.is_ok(), "{:?}", ok);
+
+        // File troncato: la verifica deve fallire
+        let bytes = std::fs::read(&out).unwrap();
+        let cut = temp.path().join("cut.mkv");
+        std::fs::write(&cut, &bytes[..bytes.len() / 2]).unwrap();
+        assert!(crate::verify::verify_output(ff, fp, &cut, &job, &probe).is_err());
+
+        let q = crate::verify::measure_quality(ff, &out, &job, &probe, crate::verify::QualityCheck::Ssim).unwrap();
+        assert!(q.starts_with("SSIM"), "{}", q);
+        if crate::catalog::has_ffmpeg_filter("libvmaf") {
+            let q = crate::verify::measure_quality(ff, &out, &job, &probe, crate::verify::QualityCheck::Vmaf).unwrap();
+            assert!(q.starts_with("VMAF"), "{}", q);
         }
     }
 }

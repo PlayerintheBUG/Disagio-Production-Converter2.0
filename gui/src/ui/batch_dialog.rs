@@ -976,6 +976,31 @@ fn render_execution_controls(ui: &mut egui::Ui, app: &mut FfGuiApp) {
         ui.add_space(2.0);
         ui.checkbox(&mut app.settings.auto_cpu_fallback, RichText::new("Fallback automatico su CPU se la codifica GPU fallisce").strong());
 
+        ui.add_space(2.0);
+        ui.checkbox(&mut app.batch_settings.run.verify_outputs, "Verifica ogni file prodotto (durata, tracce, integrità)")
+            .on_hover_text("Un file che non supera la verifica resta come .part e viene segnalato come errore");
+        ui.checkbox(&mut app.batch_settings.run.generate_report, "Crea file di log e di informazioni del batch")
+            .on_hover_text("Nella cartella di destinazione: ffgui_batch_<data>.log e ..._info.txt con, per ogni file, cosa è stato fatto e con quali parametri");
+        ui.horizontal(|ui| {
+            use ffgui_core::verify::QualityCheck;
+            ui.label("Misura qualità video:");
+            let has_vmaf = ffgui_core::catalog::has_ffmpeg_filter("libvmaf");
+            ui.selectable_value(&mut app.batch_settings.run.quality_check, QualityCheck::Off, "No");
+            ui.selectable_value(&mut app.batch_settings.run.quality_check, QualityCheck::Ssim, "SSIM (veloce)");
+            let vmaf_label = if has_vmaf { "VMAF (preciso)" } else { "VMAF (non disponibile: userà SSIM)" };
+            ui.selectable_value(&mut app.batch_settings.run.quality_check, QualityCheck::Vmaf, vmaf_label);
+        });
+        if app.batch_settings.run.quality_check != ffgui_core::verify::QualityCheck::Off {
+            crate::ui::widgets::hint(ui, "Confronta ogni video con il sorgente dopo la conversione: allunga i tempi (circa +30-60%).");
+        }
+        ui.horizontal(|ui| {
+            crate::ui::widgets::hint(ui, "Le stime di dimensione si tarano da sole confrontandole con i file reali.");
+            if ui.small_button("Azzera taratura").clicked() {
+                ffgui_core::calibration::reset();
+                app.set_toast("Taratura delle stime azzerata");
+            }
+        });
+
         ui.add_space(6.0);
         ui.separator();
         ui.add_space(4.0);

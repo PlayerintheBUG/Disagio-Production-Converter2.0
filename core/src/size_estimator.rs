@@ -358,6 +358,20 @@ pub fn estimate_job_size(
     catalog: &Catalog,
     probe_result: Option<&ProbeResult>,
 ) -> EstimatedSize {
+    estimate_inner(job, catalog, probe_result, true)
+}
+
+/// Stima senza la taratura automatica: serve per aggiornare la taratura stessa.
+pub fn estimate_job_size_raw(job: &Job, catalog: &Catalog, probe_result: Option<&ProbeResult>) -> u64 {
+    estimate_inner(job, catalog, probe_result, false).total.bytes
+}
+
+fn estimate_inner(
+    job: &Job,
+    catalog: &Catalog,
+    probe_result: Option<&ProbeResult>,
+    calibrate: bool,
+) -> EstimatedSize {
     let duration_s = job.input.duration
         .or_else(|| probe_result.and_then(|p| p.duration_s))
         .unwrap_or(0.0);
@@ -371,7 +385,12 @@ pub fn estimate_job_size(
         if stream.kind == StreamKind::Image {
             continue;
         }
-        let (bps, unc) = estimate_stream_bitrate(stream, catalog, probe_result);
+        let (mut bps, unc) = estimate_stream_bitrate(stream, catalog, probe_result);
+        if calibrate {
+            if let CodecConfig::Encode { id, .. } = &stream.codec {
+                bps *= crate::calibration::factor(id);
+            }
+        }
         let size = (bps * duration_s / 8.0) as u64;
         weighted_unc += size as f64 * unc;
 

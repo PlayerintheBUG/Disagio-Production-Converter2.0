@@ -53,7 +53,24 @@ pub enum StepKind {
         input: PathBuf,
         output: PathBuf,
         template: JobTemplate,
+        /// Opzioni del batch: log, verifica, controllo qualità, stima.
+        #[serde(default)]
+        batch: BatchRunInfo,
     },
+}
+
+/// Impostazioni di esecuzione condivise dagli elementi di uno stesso batch.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct BatchRunInfo {
+    #[serde(default)]
+    pub log: Option<crate::batch_log::BatchLog>,
+    #[serde(default)]
+    pub verify: bool,
+    #[serde(default)]
+    pub quality_check: crate::verify::QualityCheck,
+    /// Nome del profilo usato (per il file di informazioni).
+    #[serde(default)]
+    pub profile_name: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

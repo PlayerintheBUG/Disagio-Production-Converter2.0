@@ -313,6 +313,7 @@ impl FfGuiApp {
                 max_gpu_sessions: settings.max_gpu_sessions,
                 on_error: OnErrorPolicy::Continue,
                 generate_report: true,
+                ..Default::default()
             },
         };
 
@@ -1057,7 +1058,7 @@ impl FfGuiApp {
                     fps: None,
                 })
             }
-            StepKind::FfmpegTemplate { input, output, template } => {
+            StepKind::FfmpegTemplate { input, output, template, batch } => {
                 let (part_path, final_dest) = {
                     let parent = output.parent().unwrap_or_else(|| Path::new("."));
                     let stem = output.file_stem().and_then(|s| s.to_str()).unwrap_or("output");
@@ -1082,8 +1083,32 @@ impl FfGuiApp {
                 let log_level = self.settings.log_level.clone();
                 let det_has_gpu = self.gpu_detection.as_ref().map(|d| d.has_any_gpu()).unwrap_or(false);
                 let part_path_clone = part_path.clone();
+                let final_dest_clone = final_dest.clone();
 
                 thread::spawn(move || {
+                    let started = std::time::Instant::now();
+                    let blog = batch.log.clone();
+                    let mut record = ffgui_core::batch_log::FileRecord {
+                        input: input.clone(),
+                        output: final_dest_clone.clone(),
+                        input_bytes: std::fs::metadata(&input).map(|m| m.len()).unwrap_or(0),
+                        ..Default::default()
+                    };
+                    if !batch.profile_name.is_empty() {
+                        record.details.push(format!("Profilo: {}", batch.profile_name));
+                    }
+                    let finish_record = |rec: &mut ffgui_core::batch_log::FileRecord, ok: bool, status: String| {
+                        rec.ok = ok;
+                        rec.status = status;
+                        rec.elapsed_s = started.elapsed().as_secs_f64();
+                        if let Some(ref l) = blog {
+                            l.log(&format!("{} — {}", rec.input.display(), rec.status));
+                            l.record(rec);
+                        }
+                    };
+                    if let Some(ref l) = blog {
+                        l.log(&format!("Inizio: {}", input.display()));
+                    }
                     if controller_thread.is_cancelled() {
                         let _ = tx.send(Event::Failed {
                             reason: "Processo annullato dall'utente".to_string(),
@@ -1117,7 +1142,7 @@ impl FfGuiApp {
                         });
                         return;
                     }
-                    job.output.path = part_path_clone;
+                    job.output.path = part_path_clone.clone();
 
                     let src_size = std::fs::metadata(&input).ok().map(|m| m.len());
                     let quality_lines = ffgui_core::batch::apply_quality_to_job(
@@ -1127,15 +1152,27 @@ impl FfGuiApp {
                         Some(&probe),
                         src_size,
                     );
+                    record.details.extend(quality_lines.iter().cloned());
+                    record.warnings.extend(job.warnings.iter().cloned());
+                    record.duration_s = probe.duration_s;
+                    // Stima "grezza" (senza taratura) per aggiornare la taratura a fine lavoro
+                    let estimate_raw = ffgui_core::size_estimator::estimate_job_size_raw(&job, &catalog, Some(&probe));
+                    record.estimated_bytes = Some((estimate_raw as f64
+                        * ffgui_core::calibration::main_encoder(&job)
+                            .map(|e| ffgui_core::calibration::factor(&e))
+                            .unwrap_or(1.0)) as u64);
                     for line in quality_lines.into_iter().chain(job.warnings.iter().map(|w| format!("⚠ {}", w))) {
+                        if let Some(ref l) = blog {
+                            l.log(&line);
+                        }
                         let _ = tx.send(Event::Log { line, is_stderr: false });
                     }
 
                     let issues = validate_job(&job, &catalog);
                     if let Some(err) = issues.iter().find(|i| i.is_error()) {
-                        let _ = tx.send(Event::Failed {
-                            reason: format!("Errore validazione: {}", err.message),
-                        });
+                        let reason = format!("Errore validazione: {}", err.message);
+                        finish_record(&mut record, false, format!("ERRORE — {}", reason));
+                        let _ = tx.send(Event::Failed { reason });
                         return;
                     }
 
@@ -1173,6 +1210,10 @@ impl FfGuiApp {
                     }
 
                     let cmd_str = format!("$ {} {}", ffmpeg_bin.display(), args.join(" "));
+                    record.command = ffgui_core::builder::CommandBuilder::to_preview_string(&args);
+                    if let Some(ref l) = blog {
+                        l.log(&cmd_str);
+                    }
                     let _ = tx.send(Event::Log {
                         line: cmd_str,
                         is_stderr: false,
@@ -1182,9 +1223,9 @@ impl FfGuiApp {
                     let (sub_ctrl, sub_rx) = match Runner::start_ffmpeg_with_program(&ffmpeg_bin, args, dur) {
                         Ok(res) => res,
                         Err(e) => {
-                            let _ = tx.send(Event::Failed {
-                                reason: format!("Errore avvio ffmpeg: {}", e),
-                            });
+                            let reason = format!("Errore avvio ffmpeg: {}", e);
+                            finish_record(&mut record, false, format!("ERRORE — {}", reason));
+                            let _ = tx.send(Event::Failed { reason });
                             return;
                         }
                     };
@@ -1194,9 +1235,81 @@ impl FfGuiApp {
                         sub_ctrl.cancel();
                     }
 
+                    let mut exit_code: Option<i32> = None;
                     while let Ok(event) = sub_rx.recv() {
-                        let _ = tx.send(event);
+                        match event {
+                            Event::Finished { exit_code: c } => {
+                                exit_code = Some(c);
+                            }
+                            Event::Failed { reason } => {
+                                finish_record(&mut record, false, format!("ERRORE — {}", reason));
+                                let _ = tx.send(Event::Failed { reason });
+                                return;
+                            }
+                            Event::Log { ref line, is_stderr } => {
+                                if let Some(ref l) = blog {
+                                    if !ffgui_core::batch_log::is_ffmpeg_stats_line(line) && is_stderr {
+                                        l.log(line);
+                                    }
+                                }
+                                let _ = tx.send(event);
+                            }
+                            other => {
+                                let _ = tx.send(other);
+                            }
+                        }
                     }
+                    let code = exit_code.unwrap_or(-1);
+                    if code != 0 {
+                        let status = if controller_thread.is_cancelled() {
+                            "ANNULLATO".to_string()
+                        } else {
+                            format!("ERRORE — ffmpeg uscito con codice {}", code)
+                        };
+                        finish_record(&mut record, false, status);
+                        let _ = tx.send(Event::Finished { exit_code: code });
+                        return;
+                    }
+
+                    // Verifica del file prodotto (D7): se non è integro resta come .part
+                    if batch.verify {
+                        let _ = tx.send(Event::Log { line: "Verifica del file prodotto...".to_string(), is_stderr: false });
+                        match ffgui_core::verify::verify_output(&ffmpeg_bin, &ffprobe_bin, &part_path_clone, &job, &probe) {
+                            Ok(desc) => {
+                                record.verification = Some(format!("OK ({})", desc));
+                                let _ = tx.send(Event::Log { line: format!("✔ Verifica superata: {}", desc), is_stderr: false });
+                            }
+                            Err(e) => {
+                                record.output = part_path_clone.clone();
+                                record.output_bytes = std::fs::metadata(&part_path_clone).map(|m| m.len()).unwrap_or(0);
+                                record.verification = Some(format!("NON SUPERATA: {}", e));
+                                finish_record(&mut record, false, "ERRORE — verifica non superata (file lasciato come .part)".to_string());
+                                let _ = tx.send(Event::Failed {
+                                    reason: format!("{}{}", ffgui_core::verify::VERIFY_FAIL_PREFIX, e),
+                                });
+                                return;
+                            }
+                        }
+                    }
+
+                    // Controllo qualità (D2)
+                    if batch.quality_check != ffgui_core::verify::QualityCheck::Off {
+                        let _ = tx.send(Event::Log { line: "Misura della qualità rispetto al sorgente...".to_string(), is_stderr: false });
+                        if let Some(q) = ffgui_core::verify::measure_quality(&ffmpeg_bin, &part_path_clone, &job, &probe, batch.quality_check) {
+                            let _ = tx.send(Event::Log { line: format!("Qualità: {}", q), is_stderr: false });
+                            record.quality_score = Some(q);
+                        }
+                    }
+
+                    // Taratura delle stime (D3)
+                    record.output_bytes = std::fs::metadata(&part_path_clone).map(|m| m.len()).unwrap_or(0);
+                    if job.input.start_time.is_none() && job.input.duration.is_none() {
+                        if let Some(enc) = ffgui_core::calibration::main_encoder(&job) {
+                            ffgui_core::calibration::record(&enc, estimate_raw, record.output_bytes);
+                        }
+                    }
+                    finish_record(&mut record, true, "OK".to_string());
+                    let _ = tx.send(Event::Finished { exit_code: 0 });
                 });
 
                 Ok(RunningTask {
@@ -1675,7 +1788,18 @@ impl FfGuiApp {
                         }
                     }
                 } else if part_path.exists() {
-                    let _ = std::fs::remove_file(&part_path);
+                    let verify_failed = failed_reason
+                        .as_deref()
+                        .map(|r| r.starts_with(ffgui_core::verify::VERIFY_FAIL_PREFIX))
+                        .unwrap_or(false);
+                    if verify_failed {
+                        self.logs.push((
+                            format!("File non integro lasciato per controllo: {}", part_path.display()),
+                            true,
+                        ));
+                    } else {
+                        let _ = std::fs::remove_file(&part_path);
+                    }
                 }
             }
 
@@ -1819,6 +1943,30 @@ impl FfGuiApp {
             return;
         };
 
+        // File di log e di informazioni del batch (D9), nella radice della destinazione
+        let to_run: Vec<&ffgui_core::batch::BatchPlanItem> = plan
+            .items
+            .iter()
+            .filter(|i| i.state != ffgui_core::batch::PlanState::ExistsSkip && !i.is_copy_only)
+            .collect();
+        let batch_log = if self.batch_settings.run.generate_report && !to_run.is_empty() {
+            let dir = ffgui_core::batch_log::common_dir(to_run.iter().map(|i| i.output.as_path()));
+            match dir.map(|d| ffgui_core::batch_log::BatchLog::create(&d, to_run.len())) {
+                Some(Ok(l)) => {
+                    self.logs.push((format!("Log del batch: {}", l.log_path.display()), false));
+                    self.logs.push((format!("Informazioni per file: {}", l.info_path.display()), false));
+                    Some(l)
+                }
+                Some(Err(e)) => {
+                    self.logs.push((format!("Impossibile creare il log del batch: {}", e), true));
+                    None
+                }
+                None => None,
+            }
+        } else {
+            None
+        };
+
         let mut queued_count = 0;
         for item in &plan.items {
             if item.state == ffgui_core::batch::PlanState::ExistsSkip {
@@ -1868,6 +2016,16 @@ impl FfGuiApp {
                     input: item.input.clone(),
                     output: item.output.clone(),
                     template,
+                    batch: ffgui_core::queue::BatchRunInfo {
+                        log: batch_log.clone(),
+                        verify: self.batch_settings.run.verify_outputs,
+                        quality_check: if item.media_kind == MediaKind::Video {
+                            self.batch_settings.run.quality_check
+                        } else {
+                            ffgui_core::verify::QualityCheck::Off
+                        },
+                        profile_name: item.assigned_profile_name.clone(),
+                    },
                 },
             );
             queued_count += 1;
