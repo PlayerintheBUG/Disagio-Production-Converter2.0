@@ -1113,7 +1113,7 @@ dependencies = [
 
 [[package]]
 name = "ffgui"
-version = "1.4.0"
+version = "1.4.2"
 dependencies = [
  "eframe",
  "ffgui-core",
@@ -1124,7 +1124,7 @@ dependencies = [
 
 [[package]]
 name = "ffgui-core"
-version = "1.4.0"
+version = "1.4.2"
 dependencies = [
  "dirs",
  "libc",

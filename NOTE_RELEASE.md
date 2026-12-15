@@ -1,4 +1,4 @@
-# DPC 2.0 — sviluppo dopo la v1.4 · batch per tipo e Auto "stessa qualità"
+# DPC 2.0 — v1.4.2 (15/12/2026) · batch per tipo e Auto "stessa qualità"
 
 > Dettagli tecnici: **DOCUMENTAZIONE.md** §5.7 (batch e qualità) e §5.9 (stima).
 
