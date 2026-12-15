@@ -1,7 +1,7 @@
 # 📘 DOCUMENTAZIONE COMPLETA — DPC 2.0 / ffgui
 
 > Guida dettagliata al funzionamento del progetto, alla logica dietro ogni componente e alla documentazione del codice.
-> Si riferisce al workspace `core` (ffgui-core) + `gui` (ffgui) + subsystem `veyra-bridge`.
+> Si riferisce al workspace `core` (ffgui-core) + `gui` (ffgui).
 
 ---
 
@@ -28,15 +28,10 @@
    - [6.2 Lo stato centrale FfGuiApp](#62-lo-stato-centrale-ffguiapp)
    - [6.3 I pannelli](#63-i-pannelli)
    - [6.4 Temi e multi-lingua](#64-temi-e-multi-lingua)
-7. [Il subsystem Veyra (upscaling via Proton)](#7-il-subsystem-veyra-upscaling-via-proton)
-   - [7.1 Il problema e la strategia](#71-il-problema-e-la-strategia)
-   - [7.2 Il layer Vulkan vbridge_layer.c](#72-il-layer-vulkan-vbridge_layerc)
-   - [7.3 I reader: C standalone e Rust integrato](#73-i-reader-c-standalone-e-rust-integrato)
-   - [7.4 La sessione (session.rs)](#74-la-sessione-sessionrs)
-   - [7.5 Resize, inode e riavvio a parti](#75-resize-inode-e-riavvio-a-parti)
-   - [7.6 Pacing del framerate e parti inutili](#76-pacing-del-framerate-e-parti-inutili-fix-del-video-accelerato)
-   - [7.7 Video2X — motore alternativo opzionale](#77-video2x--motore-alternativo-opzionale-coresrcupscalerrs)
-   - [7.8 Come si usa Video2X (guida pratica)](#78-come-si-usa-video2x-guida-pratica)
+7. [Upscaling con Video2X (opzionale)](#7-upscaling-con-video2x-opzionale)
+   - [7.1 Il core (upscaler.rs)](#71-il-core-corresrcupscalerrs)
+   - [7.2 Il pannello (upscale_panel.rs)](#72-il-pannello-guisrcuiupscale_panelrs)
+   - [7.3 Installazione e problemi comuni](#73-installazione-e-problemi-comuni)
 8. [Impostazioni utente e percorsi sul disco](#8-impostazioni-utente-e-percorsi-sul-disco)
 9. [Test](#9-test)
 10. [Limiti noti e punti di attenzione](#10-limiti-noti-e-punti-di-attenzione)
@@ -54,7 +49,7 @@ Il progetto è nato come convertitore audio/video e si è esteso su tre direttri
 
 - **Conversione file singolo** — controllo completo di codec, parametri, filtri, trim, sottotitoli (Whisper), accelerazione GPU;
 - **Conversione batch intelligente** — scansione cartelle, profili per tipo di media, qualità adattiva con calcolo del CQ, piano live, esecuzione concorrente con fallback CPU;
-- **Upscaling via Veyra** — cattura del video "migliorato" da Veyra.exe (Super Resolution / RTX Video HDR di NVIDIA) in esecuzione sotto Proton, tramite un layer Vulkan che intercetta i frame alla swapchain e li codifica con NVENC lato Linux.
+- **Upscaling AI con Video2X** (opzionale) — Real-ESRGAN, Real-CUGAN, Anime4K e interpolazione RIFE, nativo su Linux e Windows, con profili pronti e validazione delle opzioni.
 
 **A chi serve questa architettura:** chi vuole la potenza di ffmpeg senza scrivere righe di comando, ma senza perdere il controllo di cosa viene eseguito.
 
@@ -84,12 +79,11 @@ Il progetto è nato come convertitore audio/video e si è esteso su tre direttri
 │  containers.rs  size_estimator.rs  cmdview.rs  storage.rs (XDG)     │
 │  backends/: gpu.rs (rileva encoder)  whisper.rs (venv Python)       │
 │             ffmpeg.rs (estr. audio, mux/burn sottotitoli)           │
-│  veyra/: bridge.rs (reader shm)  session.rs (orchestrazione)        │
+│  upscaler.rs (Video2X: opzioni, validazione, riga di comando)        │
 └───────────────┬────────────────────────────────────────────────────┘
-                │ processi figli / pipe / shared memory
+                │ processi figli / pipe
 ┌───────────────▼────────────────────────────────────────────────────┐
-│  ffmpeg · ffprobe · python (faster-whisper) · Proton+Veyra.exe     │
-│  veyra-bridge/: libvbridge.so (layer Vulkan) · vbridge_reader.c    │
+│  ffmpeg · ffprobe · python (faster-whisper) · video2x (opzionale)  │
 └────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -121,13 +115,14 @@ cargo build --release      # → target/release/ffgui
 # Solo libreria + test
 cargo test -p ffgui-core --lib
 
-# Layer VBridge (serve Vulkan-Headers)
-make -C veyra-bridge VULKAN_HEADERS=/percorso/Vulkan-Headers/include
+# Verifica che compili anche per Windows (da Linux)
+rustup target add x86_64-pc-windows-gnu
+cargo check --workspace --all-targets --target x86_64-pc-windows-gnu
 ```
 
 - **Workspace**: `Cargo.toml` con `members = ["core", "gui"]`, resolver 2.
 - **Dipendenze GUI**: `eframe 0.31`, `rfd 0.15` (dialog nativi), `ffgui-core` (path).
-- **Requisiti runtime**: ffmpeg + ffprobe nel PATH (o percorsi custom nelle impostazioni); Python opzionale (Whisper); per Veyra: Proton (CachyOS/GE) + driver NVIDIA.
+- **Requisiti runtime**: ffmpeg + ffprobe nel PATH (o percorsi custom nelle impostazioni); Python opzionale (Whisper); Video2X opzionale (GPU Vulkan).
 
 ---
 
@@ -322,7 +317,7 @@ Il modulo più corposo (1975 righe). Quattro aree:
 ### 5.10 storage.rs — impostazioni e percorsi
 
 - **Percorsi XDG** (fallback relativo): `~/.config/ffgui/` (con `presets/` e `codecs/`), `~/.local/share/ffgui/` (venv Whisper + `whisper_run.py`), `~/.cache/ffgui/`. `ensure_whisper_script` (`storage.rs:200`) scrive lo script Python **embedded** solo se il contenuto differisce (aggiornamento trasparente).
-- **`AppSettings`**: tutti i campi con `#[serde(default = …)]` → **retrocompatibilità garantita** (test dedicato su settings.json vecchi). Campi: percorsi binari, log level, modello Whisper, GPU (`gpu_enabled/gpu_mode/vaapi_device/hwaccel_decode/auto_cpu_fallback/max_gpu_sessions/parallel_jobs`), modalità qualità, percorsi Veyra (`veyra_dir/proton_dir/vbridge_layer_dir`), **`theme`** (default `"midnight"`) e **`ui_language`** (default `"it"`).
+- **`AppSettings`**: tutti i campi con `#[serde(default = …)]` → **retrocompatibilità garantita** (test dedicato su settings.json vecchi). Campi: percorsi binari, log level, modello Whisper, GPU (`gpu_enabled/gpu_mode/vaapi_device/hwaccel_decode/auto_cpu_fallback/max_gpu_sessions/parallel_jobs`), modalità qualità, `video2x_path` e **`video2x`** (ultime opzioni di upscaling, `Video2xOptions`), **`theme`** (default `"studio"`) e **`ui_language`** (default `"it"`).
 - `load_settings` (`storage.rs:217`): file corrotto → **copia in `settings.json.bak`** e riparte dai default. `atomic_write`: temp file + `persist` (nessun file parziale).
 - **Preset utente**: `preset_filename` (`storage.rs:312`) = nome sanitizzato (24 char) + **hash FNV-1a** → niente collisioni tra nomi che sanitizzano uguale ("a b" vs "a_b").
 
@@ -359,11 +354,11 @@ La GUI è **immediate-mode** (egui/eframe 0.31): ogni frame ridisegna tutto; ogn
 **Modello di concorrenza** — uniforme su tutto il codice:
 - ogni operazione bloccante è `thread::spawn` + `std::sync::mpsc`; la GUI possiede solo il `Receiver` e lo drena con `try_recv` non bloccante a ogni frame;
 - **nessun lock condiviso**: i canali sono l'unico sync (più `Arc<AtomicBool>` per i flag di cancellazione);
-- cinque sorgenti di eventi (probe, GPU, batch scan, whisper setup, task in corsa) più il canale Veyra, gestito nel suo pannello.
+- cinque sorgenti di eventi (probe, GPU, batch scan, whisper setup, task in corsa) più i canali dell'upscaling (probe del sorgente, eventi video2x, ricerca GPU), drenati da `upscale_panel::poll_events` a ogni frame.
 
 ### 6.2 Lo stato centrale FfGuiApp
 
-`FfGuiApp` (`gui/src/app.rs:174`) contiene tutto: catalogo, settings, percorsi input/output, `probe_result`, `stream_controls: Vec<StreamControlState>` (allineati agli stream del probe), trim, opzioni sottotitoli, i canali asincroni, `running_tasks: Vec<RunningTask>` (processi vivi con controller e rx), `batch_settings/batch_plan_v2`, `queue: JobQueue`, log globali e per-item, progresso aggregato, stato anteprima comando, preset utente, stato pannello Veyra.
+`FfGuiApp` (`gui/src/app.rs:174`) contiene tutto: catalogo, settings, percorsi input/output, `probe_result`, `stream_controls: Vec<StreamControlState>` (allineati agli stream del probe), trim, opzioni sottotitoli, i canali asincroni, `running_tasks: Vec<RunningTask>` (processi vivi con controller e rx), `batch_settings/batch_plan_v2`, `queue: JobQueue`, log globali e per-item, progresso aggregato, stato anteprima comando, preset utente, stato del pannello Upscaling (`upscale: UpscaleState`).
 
 Punti chiave del ciclo di vita:
 - `FfGuiApp::new` (`app.rs:254`): carica settings, applica lo stile globale e **il tema salvato** (`theme::apply_theme`), carica catalogo + preset, lancia in background il check Whisper e la **GPU detection**;
@@ -390,7 +385,9 @@ Punti chiave del ciclo di vita:
 
 ### 6.4 Temi e multi-lingua
 
-**Temi** (`gui/src/ui/theme.rs`): 10 preset di `egui::Visuals` — `dark`, `light`, `midnight` (default), `synthwave`, `dracula`, `nord`, `matrix`, `sunset`, `ocean`, `cyberpunk` (notti quasi nere, ciano neon `rgb(0,240,255)` per gli accenti, selezione magenta `rgb(255,42,109)`). Ogni tema ridefinisce `panel_fill`/`window_fill`/sfondi estremi + una palette widget con un **colore accent** (synthwave rosa, matrix verde, cyberpunk ciano…). `apply_theme(ctx, id)` è applicabile **a runtime**; id sconosciuto → fallback `dark()`. Applicato all'avvio da `settings.theme` e live dal selettore nel dialog impostazioni. Il test `test_every_theme_differs_from_dark_fallback` (in `theme.rs`) coglie l'errore classico di aggiungere la voce a `THEMES` senza il braccio in `theme_visuals` — che renderebbe Dark in silenzio, visto che i due non sono collegati a compile-time.
+**Temi** (`gui/src/ui/theme.rs`): 11 temi — `studio` (default: grafite + indaco), `dark` (egui originale), `light`, `midnight`, `synthwave`, `dracula`, `nord`, `matrix`, `sunset`, `ocean`, `cyberpunk`. Ogni tema è una `Palette` di pochi colori semantici (pannello, superficie, incassato, bordo, widget, hover, accento, testo) trasformata da `build()` in `egui::Visuals` con regole comuni: bordi sottili, accento solo su hover/selezione, angoli arrotondati, ombre morbide. Attenzione: in egui il testo *strong* usa `widgets.active.fg_stroke`, che quindi resta il colore del testo principale; il testo sopra l'accento usa `theme::on_color()` (scuro o bianco in base alla luminanza). `apply_style()` fissa tipografia e spaziature per tutti i temi. Il test `test_every_theme_differs_from_fallback` coglie una voce in `THEMES` senza braccio in `palette()`.
+
+**Componenti** (`gui/src/ui/widgets.rs`): `card`, `section_title`, `step_title` (passaggi numerati), `badge`, `callout`, `primary_button`, `danger_button`, `segmented`, `hint` — usati da tutti i pannelli per una gerarchia visiva uniforme. La barra superiore mostra le schede come pillole (con il % dell'upscaling in corso); la finestra Impostazioni ha una navigazione a sezioni e salva ogni modifica subito.
 
 **i18n** (`gui/src/ui/i18n.rs`): dizionario IT/EN in un `match` statico (zero allocazioni, `&'static str`). `Lang::from_setting("en")` → `En`, qualunque altro valore → `It`. Accesso da pannelli: `app.t("chiave")`. Chiave assente → stringa vuota + warning su stderr in debug (evita fughe di costanti sbagliate). Copertura attuale: header, tab, finestra impostazioni, toast di salvataggio — i pannelli di lavoro restano in italiano.
 
@@ -398,152 +395,46 @@ Punti chiave del ciclo di vita:
 
 ---
 
-## 7. Il subsystem Veyra (upscaling via Proton)
+## 7. Upscaling con Video2X (opzionale)
 
-### 7.1 Il problema e la strategia
+> **Storico**: fino a dicembre 2026 esisteva anche un motore "Veyra" (Veyra.exe sotto Proton + layer Vulkan `veyra-bridge` con shared memory POSIX). È stato **rimosso**: era instabile su Linux, inutile su Windows e il suo codice `mmap`/`std::os::unix` impediva la compilazione del progetto per Windows. Le impostazioni vecchie (`veyra_dir`, `proton_dir`, `vbridge_layer_dir`, `upscaler_engine`) vengono semplicemente ignorate al caricamento.
 
-Le tecnologie NVIDIA di enhancement video (Super Resolution, NR, **RTX Video HDR**, Frame Generation) esistono solo sulla pipeline Windows, e l'export interno di Veyra non funziona sotto vkd3d-proton (interop D3D12↔NVENC assente).
+[Video2X](https://github.com/k4yt3x/video2x) 6.x è un upscaler/interpolatore AI nativo per **Linux e Windows** (Vulkan). DPC lo lancia come processo esterno: se manca, il pannello mostra come installarlo e il resto del programma funziona normalmente.
 
-**Strategia**: lasciare `Veyra.exe` fare tutto il processing sotto Proton, e **intercettare i pixel già migliorati al momento del present**, per codificarli lato Linux con NVENC:
+### 7.1 Il core (`core/src/upscaler.rs`)
 
-```
-Veyra.exe (Proton/DXVK)
-  └─ vkQueuePresentKHR ← intercettato da libvbridge.so (layer Vulkan esplicito)
-       barrier PRESENT→TRANSFER, vkCmdCopyImageToBuffer su staging host-visible,
-       barrier inverso, memcpy nell'anello di shared memory POSIX
-              │  (ring buffer: header 4096B + meta 64B/slot + dati, sync lock-free)
-              ▼
-      reader (BridgeReader in core/src/veyra/bridge.rs)
-       passthrough BGRA/RGBA/x2rgb10, oppure scRGB fp16 → P010 (HDR)
-              ▼  rawvideo su pipe
-      ffmpeg -f rawvideo -c:v hevc_nvenc  ──►  output.mkv
-```
+- **`Video2xOptions`** (serializzabile, salvata in `AppSettings.video2x` con `#[serde(default)]`): processore, scala, modelli per processore, rumore Real-CUGAN, shader e dimensione libplacebo, modello/moltiplicatore/soglia scena RIFE, GPU Vulkan (`-d`), decodifica HW (`-a`), encoder (`-c`), qualità, preset, `--pix-fmt`, copia audio/sottotitoli, argomenti extra.
+- **Tabelle dei vincoli** (dal sorgente di Video2X, `tools/video2x/src/argparse.cpp`): `REALESRGAN_MODELS` / `REALCUGAN_MODELS` con le scale ammesse per modello, `realcugan_noise_levels(model, scale)`, `LIBPLACEBO_SHADERS`, `RIFE_MODELS`.
+- **`normalize_options`** riporta le opzioni in uno stato coerente dopo ogni modifica (es. `models-nose` ammette solo 2× e rumore 0; preset dell'encoder ricalcolato quando cambia l'encoder). **`validate_options`** restituisce gli stessi errori che darebbe il binario, mostrati in GUI prima dell'avvio.
+- **Encoder**: Video2X non ha `--crf`/`--preset`; la qualità passa con `-e chiave=valore`. `quality_encoder_options` mappa il valore "tipo CRF" per famiglia: x264/x265/SVT-AV1 → `crf=N`; NVENC → `rc=vbr`, `cq=N`; QSV → `global_quality=N`; AMF → `rc=cqp`, `qp_i/qp_p`. I preset di velocità sono per famiglia (`slow`, `p5`, `6`…).
+- **libplacebo** accetta solo `-w/-h`: in modalità "fattore" DPC calcola la risoluzione dalle dimensioni del sorgente lette con ffprobe (`Video2xParams.source_size`).
+- **`build_video2x_args`** produce la riga completa (verificata da unit test per ogni processore); **`split_args`** divide gli argomenti extra rispettando le virgolette.
+- **`start_video2x`**: guardie in ordine — binario disponibile, input esistente, **output ≠ sorgente** (`validate::paths_refer_to_same_file`), dimensioni note per libplacebo-fattore, opzioni valide. Poi runner generico con `ProgressParser::Percent` in un **process group dedicato** (su Unix `killpg` al cancel, così muoiono anche i worker).
+- **`video2x_available`**: PATH per i nomi semplici (su Windows prova anche `.exe`), CWD per i percorsi con separatori. **`list_devices`** esegue `video2x --list-devices` per il selettore GPU.
+- **Progresso**: barre tqdm/indicatif su stderr ridisegnate con `\r`; `parse_percent_from_line` (runner) è conservativo per evitare falsi positivi.
 
-### 7.2 Il layer Vulkan `vbridge_layer.c`
+### 7.2 Il pannello (`gui/src/ui/upscale_panel.rs`)
 
-Layer **esplicito** `VK_LAYER_VBridge_present` (manifest `VkLayer_vbridge.json`, `library_path` relativo → attivato con `VK_LAYER_PATH` + `VK_INSTANCE_LAYERS`). Ogni hook chiama **sempre** la funzione next: il comportamento di Veyra non viene alterato.
+Organizzato in passaggi numerati:
 
-Hook essenziali:
-- `vb_CreateInstance` (`vbridge_layer.c:457`): cammina la `VK_LAYER_LINK_INFO`, salva `g_next_gipa`/`g_instance`;
-- `vb_CreateDevice` (`:476`): risolve tutti i puntatori next via `vkGetDeviceProcAddr` (macro `VB_GDPA`);
-- `vb_CreateSwapchainKHR` (`:497`): **orringa `VK_IMAGE_USAGE_TRANSFER_SRC_BIT`** a `imageUsage` — senza quel flag `vkCmdCopyImageToBuffer` sulle swapchain image è illegale. È il punto che rende possibile la cattura;
-- `vb_QueuePresentKHR` (`:602`): per ogni swapchain presentata → `vb_publish`.
+1. **Video sorgente** — "Scegli video…", "Usa il file aperto" (quello della scheda File Singolo) o drag & drop sulla finestra mentre la scheda è attiva; ffprobe in background mostra risoluzione, fps, durata e codec.
+2. **Cosa vuoi ottenere?** — profili a un clic (`upscaler::PROFILES`): Anime veloce (Real-ESRGAN animevideov3 2×), Anime qualità (Real-CUGAN SE 2× con denoise), Film/video reali (Real-ESRGAN generalv3 4×), Anime in 4K rapido (Anime4K a 3840×2160), Più fluido (RIFE 2× FPS).
+3. **Algoritmo** — Real-ESRGAN / Real-CUGAN / Anime4K / RIFE con i soli controlli pertinenti; le scale non supportate dal modello sono disabilitate.
+4. **Uscita e codifica** — riepilogo "1280×720 ▶ 2560×1440" (o fps), nome automatico `<nome>_x2.<ext>` (cartella di output predefinita o accanto al sorgente; contenitori diversi da mp4/mkv/mov → mkv), encoder, qualità, velocità, copia tracce; sezione **Avanzate** con GPU ("🔍 Rileva" elenca i dispositivi), decodifica HW, formato pixel, argomenti extra.
 
-**Copia del frame** (`vb_copy_frame`, `:403`, sincrona sul thread di present): barrier `PRESENT_SRC → TRANSFER_SRC`, `CmdCopyImageToBuffer` su uno dei 2 buffer di staging host-visible (ping-pong `rotating++ & 1`), barrier di ritorno, `QueueSubmit` + `WaitForFences` con **timeout 250 ms** (rileva GPU hang senza bloccare per sempre), infine `memcpy` nello slot della shm. Costo: ~1-3 ms/frame.
+**Avvio**: i problemi bloccanti sono elencati sopra il pulsante; durante l'elaborazione barra con % + tempo trascorso/rimanente, **⏹ Ferma**; a fine lavoro "Apri in File Singolo". Il comando esatto è visibile e copiabile; il log è nel pannello (il terminale FFmpeg in basso è nascosto in questa scheda). Gli output incompleti vengono **rinominati `*.partial`**. Le opzioni sono salvate all'avvio dell'elaborazione e alla chiusura dell'app (`Drop for FfGuiApp` ferma anche il processo).
 
-**Due workaround winevulkan indispensabili**:
-1. **Registro globale swapchain** `g_scs` (`:135`): sotto winevulkan gli handle di coda/swapchain si condividono tra device, quindi un lookup per-device trova il device sbagliato → lista globale con campo `owner` e risoluzione a tre gradi (owner della swapchain → device proprietario della coda → primo device);
-2. **`vkGetPhysicalDeviceMemoryProperties` non passa dal device dispatch** → risolta via catena dell'**istanza** (`g_next_gipa(g_instance, …)`, `:340`).
+### 7.3 Installazione e problemi comuni
 
-**Fence create già segnalate** (`VK_FENCE_CREATE_SIGNALED_BIT`, `:383`): senza, il primo `WaitForFences` su una fence mai sottomessa causa deadlock al primo present.
-
-**Formati** (fourcc, contratto condiviso col reader): `1=BGRA8`, `2=RGBA8`, `3=RGBA16F` (scRGB HDR, 1.0 = 80 nit), `4=A2R10G10B10` (HDR10 PQ).
-
-### 7.3 I reader: C standalone e Rust integrato
-
-Due implementazioni dello stesso protocollo di lettura:
-
-- **`vbridge_reader.c`** (standalone, usato dallo script `veyra-capture.fish` per debug/CLI): polla i seq atomici (`usleep(200)` + `ACQUIRE`); se il writer ha sorpassato il reader → **resync al frame più recente** (frame skipping invece di stallo). Per l'HDR scRGB implementa la conversione a P010 **multithread** (fino a 16 pthread).
-- **`BridgeReader` in `core/src/veyra/bridge.rs`** (in-process, usato dalla GUI): stessa logica single-threaded; il layout dell'header è **verificato a compile-time** con assert su size/offset (`bridge.rs:86`) — garanzia che il contratto col layer C non possa degradare silenziosamente.
-
-**Conversione scRGB → P010** (`convert_scrgb_to_p010`, `bridge.rs:371`): `half_to_float` manuale (con test di regresso), scRGB→lineare (1.0 = 80 nit → scala 10000, negativi clampati — scRGB ammette negativi fuori gamut), OETF **PQ ST 2084 precomputata in LUT 4096**, matrice BT.2020 non-constant-luminance applicata sui canali PQ, croma 4:2:0 mediata 2×2 nel dominio PQ, output P010 little-endian. Test di riferimento: bianco scRGB → Y ≈ 490 (limit range), chroma 512.
-
-Il reader espone anche `write_seq()` / `dropped()` per il progress in GUI, e l'errore sentinella **`SHM_RECREATED`** (vedi §7.5).
-
-### 7.4 La sessione (`core/src/veyra/session.rs`)
-
-`veyra::start(StartParams, tx)` avvia un thread dedicato (`run_session`, `session.rs:145`) che:
-
-1. **Prepara l'ambiente Proton** (calco del launcher verificato): `STEAM_COMPAT_DATA_PATH`, `PROTON_ENABLE_NVAPI=1`, e — punto delicato — `WINEDLLOVERRIDES="dxgi=n;d3d12=n;d3d11=n;nvapi64=n;nvcuda=n,b;…"`: disabilita le DLL native che turherebbero la pipeline (bypass dell'export NVENC interno di Veyra). Per Proton CachyOS: `PROTON_NVIDIA_LIBS=1`. Poi l'**iniezione del layer**: `VBRIDGE_ENABLE=1`, `VBRIDGE_SHM=/veyra-dpc-{pid}`, `VK_LAYER_PATH=<layer_dir>`, `VK_INSTANCE_LAYERS=VK_LAYER_VBridge_present`.
-2. **Cattura il log di Veyra+layer** su `<output>.veyra.log` — senza, un layer che non si attacca è indistinguibile da un bridge muto.
-3. **Audio opzionale**: `pw-record` sul monitor del sink PipeWire → `.wav` separato.
-4. **Attende il bridge** (timeout 300 s — Veyra a freddo con ProtonFixes/NGX/shader cache può superare i 2 minuti prima del primo present) con log di battito ogni 30 s.
-5. **Lancia ffmpeg**: `-f rawvideo -pixel_format <fmt> -video_size WxH -framerate <fps> -i pipe:0 -c:v hevc_nvenc -preset p5 -rc vbr -cq <cq>` + tag HDR (`main10`, `bt2020`, `smpte2084`) se il formato è HDR. Poi pompa i frame: `reader.next_frame()` → `write_all` su stdin di ffmpeg, con progress verso la GUI ogni 500 ms.
-
-**Eventi verso la GUI** (`VeyraEvent`): `Log`, `BridgeReady{width, height, format, slots}`, `Progress{frames, dropped}`, `Finished{exit_code}`, `Failed{reason}`. Il pannello `upscale_panel.rs` li consuma e offre: avvio, **"Ferma codifica (finalizza il file)"** (`stop_encoding()` — ferma cattura+encode lasciando Veyra aperto) e **"Chiudi Veyra"** (`cancel()` — uccide anche i processi figli).
-
-### 7.5 Resize, inode e riavvio a parti
-
-Meccanismo elegante che trasforma un potenziale crash in una feature:
-
-1. Ridimensionare la finestra di Veyra (o cambiare aspect ratio) fa **ricreare la swapchain**;
-2. il layer rileva la nuova geometria in `vb_publish` e **ricrea la shm** con `shm_unlink` + `shm_open(O_CREAT|O_EXCL)` → per forza di cose un **nuovo inode**;
-3. il `BridgeReader`, mentre attende frame, rifà `stat()` sul path ogni 500 ms e confronta `dev/ino` con quelli mappati (`shm_recreated`, `bridge.rs:218`) → se cambiato, ritorna `SHM_RECREATED`;
-4. `run_session` gestisce l'evento: finalizza pulitamente il file corrente (chiude lo stdin → ffmpeg scrive il trailer), riapre un reader sulla nuova shm, e riparte su un **file nuovo**: `out.mkv` → `out-parte2.mkv` (a risoluzione diversa).
-
-Risultato: un resize a metà registrazione **non distrugge il lavoro fatto** — produce una serie di file, ognuno coerente alla geometria della sua finestra. La GUI avverte comunque che la cattura segue la **dimensione della finestra**, non del video: per la risoluzione piena serve fullscreen (warning sotto 720p).
-
-### 7.6 Pacing del framerate, drift e parti inutili (fix del "video accelerato")
-
-La prima versione pompare i frame a ffmpeg *appena arrivavano*: ma il bridge consegna un frame **ogni volta che Veyra ne presenta uno nuovo**, a un ritmo non costante (anche migliaia al secondo su scene in movimento, zero su scene ferme). Con `-framerate` fisso su `rawvideo` ogni pausa senza frame diventa un "buco" temporale → **il video risultava accorciato/accelerato** e i frame persi per overflow dell'anello (`resync` a `latest` in `bridge.rs`) spostavano in avanti la cattura.
-
-La versione attuale (in `session.rs`, loop di cattura) fa **pacing**:
-
-1. **Ancoraggio**: si attende il *primo* frame del bridge (`next_frame_timeout`, senza scrivere nulla) e si fissa l'istante `t₀`.
-2. **Un tick per frame target**: ogni `1/fps` secondi si scrive a ffmpeg l'*ultimo* frame catturato nel frattempo (drain fino al target con `next_frame_timeout`, che attende fino alla deadline senza sforare).
-3. **Duplicazione**: se in un tick non ne arriva nessuno si duplica il frame precedente — costo zero, durata reale preservata, niente buchi.
-4. **Recupero del drift**: se l'encoder va lento (write bloccanti, conversione CPU pesante) e il pacing resta indietro rispetto ai tick attesi, i tick mancanti vengono riempiti con duplicati finché il ritardo ≤ 5 s (log visibile "encoder in ritardo di N tick"); oltre, si ri-ancora per non generare minuti di freeze (con log che quantifica l'accorciamento).
-
-`bridge.rs` espone ora `next_frame_timeout(out, cancel, max_wait)` che restituisce `Ok(None)` alla scadenza: `next_frame()` resta come wrapper ad attesa illimitata. **Dettaglio critico** (regressione trovata in review e corretta): il check del resize (`shm_recreated`) usa il campo persistente `last_shm_check` invece di un `Instant` locale alla chiamata — con attese da pacing (≤ 41 ms a 24 fps) una variabile locale non arriva mai ai 500 ms e il resize passerebbe inosservato → video congelato all'infinito. Inoltre la copia del frame da mmap viene **rivestificata** (`slot_seq >= seq+1`): se il layer ha riscritto lo slot durante la copia (frame strappato), il tick viene scartato e risincronizzato al presente. Alla (ri)apertura, `next_seq` parte da `write_seq()` così i frame non vengono letti in ordine di rotazione dell'anello.
-
-A fine sessione entra in gioco la **pulizia e ricomposizione delle parti** (`MIN_VALID_FRAMES = 5`):
-
-- le parti con meno di 5 frame — l'artefatto classico di un resize avvenuto subito dopo l'avvio — vengono eliminate (con log dell'eventuale fallimento);
-- le parti valide con la **stessa geometria** vengono ricomposte in un unico file con il demuxer concat di ffmpeg (`-c copy`, senza ricodifica — `concat_parts` in `session.rs`), scrivendo prima su un file temporaneo per non distruggere mai l'output principale;
-- geometrie diverse → le parti restano file separati con log esplicito (unirle richiederebbe una ricodifica);
-- se l'output principale è junk, una parte valida ne prende il posto.
-
-L'encoder ffmpeg è registrato nel campo `encoder` di `SessionHandle`: così `cancel()` lo può uccidere anche quando il thread di sessione è bloccato in `write_all` su una pipe morta (il kill rompe la pipe, il write fallisce e il loop si sblocca). Un exit != 0 di ffmpeg non dovuto a uno stop volontario viene segnalato come `Failed`. I drop dei frame vengono **accumulati tra i reader** (non azzerati al resize).
-
-### 7.7 Video2X — motore alternativo opzionale (`core/src/upscaler.rs`)
-
-Veyra richiede Proton, il layer Vulkan e una GPU NVIDIA: un ecosistema fragile. Il **secondo motore** di upscaling usa [Video2X](https://github.com/K4yt3x/video2x), upscaler AI nativo per Linux (Real-ESRGAN / Real-CUGAN / libplacebo), senza Proton né Veyra.
-
-- `Video2xParams`: binario (PATH o percorso impostato), input, output, processore, scala (2–4× nel pannello GUI; il core accetta qualsiasi valore > 1), argomenti extra; `build_video2x_args` produce `-i/-o/-p/-s` (verificato da unit test, inclusi i rami di omissione).
-- `start_video2x`: guardie in ordine — binario disponibile, input esistente, **output ≠ sorgente** (stessa regola del resto del progetto: `validate::paths_refer_to_same_file`; senza questo guard video2x troncherebbe il video originale).
-- `video2x_available`: PATH per i soli nomi semplici; un percorso **con separatori** (anche relativo, `./tools/video2x`) viene risolto rispetto al CWD, come farebbe `Command::new`.
-- Il binario viene lanciato tramite il runner generico con `ProgressParser::Percent` e in un **process group dedicato** (`Command::process_group(0)`): il pulsante ⏹ Ferma fa `killpg` e portarsi dietro anche i worker spawnati da video2x, che altrimenti resterebbero orfani attivi.
-- **Progresso**: video2x usa barre tqdm/indicatif su **stderr** ridisegnate con `\r` (senza newline fino a fine job). Il parser Percent usa quindi lo stesso spezzatore `\r`/`\n` di ffmpeg (`for_each_line_cr_aware` in `runner.rs`, UTF-8 lossy) su **entrambi** gli stream, e la funzione `parse_percent_from_line` è conservativa per evitare falsi positivi: accetta solo (1) barre tqdm `NN%|`, (2) righe con parola "progress", (3) righe composte *solo* da una percentuale — "model loaded 100%" resta un log e non fa ballare la barra.
-- `not_found_message` spiega che è **opzionale** e come installarlo.
-
-Il motore si sceglie con i radio **"Veyra (Proton/RTX)" | "Video2X (nativo)"** in cima al pannello di upscaling (persistito in `AppSettings.upscaler_engine`, default `veyra`) e anche nella sezione **"Upscaling (opzionale)"** delle impostazioni, che contiene pure il percorso del binario (`video2x_path`). Il valore letto dal disco viene **normalizzato** (`Storage::normalize_upscaler_engine`: trim + minuscole, valori sconosciuti → `veyra`). I radio sono **disabilitati mentre una sessione è attiva** (cambiare motore nasconderebbe i controlli di stop) e la **tab dell'upscaling mostra sempre il motore attivo** (`main.rs`: "🪄 Upscaling · Veyra" o "· Video2X"). Il pannello Video2X condivide la scelta del video (`upscale_input`) ma ha stato, log e progresso propri; `video2x_available` è messo in cache (path → esito) per non scandire il PATH a ogni frame.
-
-**Regola di architettura**: Veyra, Video2X e Whisper sono tutti componenti *opzionali*. Le uniche dipendenze fondamentali del programma restano FFmpeg/FFprobe; ogni motore extra, se assente, degrada a un messaggio chiaro senza bloccare il resto dell'app. Alla chiusura dell'app, `Drop for FfGuiApp` (`main.rs`) ferma le sessioni attive per non lasciare processi orfani. Gli output incompleti (annullati o terminati con errore) vengono **rinominati `*.partial`** con log + toast, per non confonderli con elaborazioni finite.
-
-### 7.8 Come si usa Video2X (guida pratica)
-
-**1. Installazione (una volta sola, opzionale)**
-
-- Scarica la release da <https://github.com/K4yt3x/video2x/releases> (pacchetto Linux: `video2x-<ver>-linux-x86_64.tar.gz` con binario + modelli).
-- Scompatta dove vuoi, ad esempio `~/opt/video2x/`, e rendi eseguibile il binario: `chmod +x video2x`.
-- Oppure mettilo nel `PATH` (es. `~/.local/bin/`) e non devi configurare nulla.
-- Dipendenze interne: video2x porta con sé i modelli; ha bisogno di una GPU con driver Vulkan (o CPU per libplacebo) — nessuna dipendenza aggiuntiva per il resto di DPC.
-
-**2. Configurazione in DPC**
-
-- Pannello 🪄 Upscaling → radio **Video2X (nativo)** in cima (oppure ⚙ Impostazioni → sezione "Upscaling (opzionale)").
-- Se non è nel PATH: **"Binario video2x:" → Sfoglia…** e punta al binario (o AppImage). La label passa a "🟢 Video2X disponibile".
-
-**3. Uso dalla GUI**
-
-1. "📁 Scegli video…" → il sorgente (il campo è condiviso con Veyra: si chiama `upscale_input`).
-2. Opzionalmente "📁 File di uscita…": altrimenti viene usato `<input>-upscaled.<ext>` accanto al sorgente. **L'uscita non può coincidere con il sorgente** (errore bloccante, protegge l'originale).
-3. Scegli il **processore** (`realesrgan` consigliato per qualità/giù bilanciato; `realcugan` per anime/disegni; `libplacebo` per upscale "classico" via shader), il **fattore di scala** (2×–4×) ed eventuali **argomenti extra** (verbatim al binario, es. `--verbose`).
-4. **▶ Avvia Video2X**: la barra mostra il progresso letto dalle barre tqdm; il log sotto mostra l'output completo. **⏹ Ferma** interrompe l'intero process group; un output incompleto viene rinominato `*.partial`.
-5. Nota: Video2X usa i modelli a seconda dell'impostazione nel suo file YAML/config (`~/.config/video2x/video2x.yaml`): i preset di DPC selezionano solo il processore, i parametri fine restano al tool.
-
-**4. Equivalente da terminale** (cosa fa DPC, per debug):
+- Scarica da <https://github.com/k4yt3x/video2x/releases> (Windows: installer o .zip; Linux: AppImage/pacchetto). Se non è nel PATH, nel pannello: **"Scegli eseguibile…"**.
+- Serve una GPU con driver **Vulkan**; con più GPU usa "Avanzate → Rileva".
+- Equivalente da terminale di un profilo:
 
 ```bash
-video2x -i input.mp4 -o output-upscaled.mp4 -p realesrgan -s 2
+video2x -i in.mp4 -o in_x2.mp4 -p realesrgan -s 2 --realesrgan-model realesr-animevideov3 -c libx264 -e crf=18 -e preset=slow
 ```
 
-**5. Risoluzione dei problemi**
-
-- *"Video2X non trovato"* → componente opzionale: installalo o imposta il percorso; il resto del programma funziona comunque.
-- Spawn fallito su un file "disponibile" → verifica il bit eseguibile (`chmod +x`) e che l'AppImage abbia i suoi FUSE.
-- Errore al primo avvio con `-s` → alcune versioni 6.x collocano il fattore di scala nel file YAML per-processore: rimuovi lo scala dal pannello (lascia 2) e configuralo nel YAML, oppure passa gli argomenti corretti nel campo "Argomenti extra".
-- Processo apparentemente vivo ma barra ferma → guarda il log nel pannello: i log arrivano anche quando la percentuale no (righe senza pattern riconosciuti).
+- Barra ferma ma processo vivo → guarda il log: le righe arrivano anche quando la percentuale no.
 
 ---
 
@@ -563,7 +454,7 @@ video2x -i input.mp4 -o output-upscaled.mp4 -p realesrgan -s 2
 └── sub_burn_safe_*.srt    # copie sicure per il burn-in sottotitoli
 ```
 
-Le impostazioni vengono scritte da più punti (autosave del dialog impostazioni a ogni modifica, bottone Salva, pannello Veyra) — tutte le scritture passano da `Storage::save_settings` con `atomic_write`.
+Le impostazioni vengono scritte da più punti (autosave del dialog impostazioni a ogni modifica, pannello Upscaling) — tutte le scritture passano da `Storage::save_settings` con `atomic_write`.
 
 ---
 
@@ -581,16 +472,12 @@ Categorie principali:
 - **Validate**: regole di contenitore, regole TOML when/unless, stessi file, trim;
 - **Runner**: gli ultimi log arrivano **prima** dell'evento di fine;
 - **Storage**: retrocompatibilità settings (nuovi campi tema/lingua assenti nel JSON vecchio), collisioni nomi preset;
-- **Veyra**: conversione scRGB→P010 (`half_to_float`, bianco → Y 490 / chroma 512), layout header.
+- **Video2X**: riga di comando per ogni processore, normalizzazione/validazione dei vincoli modello-scala-rumore, profili validi, argomenti tra virgolette; test d'integrazione (solo Unix) con un finto binario.
 
 ---
 
 ## 10. Limiti noti e punti di attenzione
 
-- **Cattura Veyra sincrona** (~1-3 ms/frame sul thread di present): per 4K120 + Frame Generation servirebbe staging asincrono con thread dedicato;
-- **Nessun timestamp** nei frame catturati: ffmpeg deduce il timing da `--fps`; con Frame Generation la cadence irregolare può richiedere `-fps_mode cfr`;
-- **Croma mediata nel dominio PQ** con matrice non-CL: fedele alla pipeline ffmpeg/zimg, ma non è un resampling lineare-ottico;
-- **Layout shm triplicato** (layer C, reader C, Rust): il Rust è protetto da assert compile-time, gli altri due per convenzione — modificarne uno richiede aggiornare tutti;
 - **Stima output batch**: euristica fissa al 60% dell'input nel piano (non dipende dal codec); `size_estimator` non modella il CRF;
 - **i18n parziale**: la "cornice" (header/tab/impostazioni) è tradotta, i pannelli di lavoro sono ancora in italiano;
 - **Quirk ffmpeg**: `out_time_ms` è in **microsecondi** nonostante il nome (gestito correttamente nel runner);
@@ -598,4 +485,4 @@ Categorie principali:
 
 ---
 
-*Documento generato dall'analisi del codice (branch `vibe/gui-themes-i18n`, stato del workspace a `250eb7c` + subsystem veyra-bridge della PR #3). Per la guida utente rapida vedi `README.md` e `GUIDA_RAPIDA.md`.*
+*Documento generato dall'analisi del codice (branch `vibe/gui-themes-i18n`; motore Veyra rimosso a dicembre 2026). Per la guida utente rapida vedi `README.md` e `GUIDA_RAPIDA.md`.*

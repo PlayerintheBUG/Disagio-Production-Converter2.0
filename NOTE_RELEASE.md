@@ -1,3 +1,36 @@
+# DPC 2.0 — Note di release 15/12/2026
+
+> Per il funzionamento interno vedi **DOCUMENTAZIONE.md** §6.4 (grafica) e §7 (Video2X).
+
+## 🪟 Compila di nuovo su Windows
+- La causa era il motore **Veyra**: usava `mmap`/`std::os::unix` (shared memory POSIX) senza `#[cfg(unix)]`. Rimosso insieme a `veyra-bridge/`.
+- Il test d'integrazione Video2X (script `sh` finto) ora è marcato `#![cfg(unix)]`, così anche `cargo test` compila su Windows.
+- Verifica da Linux: `cargo check --workspace --all-targets --target x86_64-pc-windows-gnu` → 0 errori, 0 warning.
+
+## 🗑 Veyra rimosso
+- Niente più selettore del motore: l'upscaling usa solo **Video2X**. I vecchi campi nel `settings.json` (`veyra_dir`, `proton_dir`, `vbridge_layer_dir`, `upscaler_engine`) vengono ignorati.
+
+## ✨ Video2X: opzioni complete
+- Tutti i processori di Video2X 6.x: **Real-ESRGAN** (4 modelli), **Real-CUGAN** (3 modelli + riduzione rumore), **Anime4K/libplacebo** (7 shader, fattore o risoluzione libera), **RIFE** (interpolazione 2×/3×/4× FPS, 14 modelli, rilevamento cambi scena).
+- **Profili a un clic**: Anime veloce, Anime qualità, Film e video reali, Anime in 4K rapido, Più fluido (2× FPS).
+- **Codifica**: encoder CPU/NVIDIA/AMD/Intel, qualità tipo CRF, preset di velocità, copia audio/sottotitoli; **Avanzate**: scelta GPU con "Rileva", decodifica HW, formato pixel, argomenti extra (con virgolette).
+- **Vincoli rispettati**: le scale non supportate dal modello sono disabilitate e gli errori appaiono prima dell'avvio.
+- Info sul sorgente (risoluzione, fps, durata, codec), riepilogo "1280×720 ▶ 2560×1440", nome di uscita automatico, ETA, comando copiabile, "Apri in File Singolo" a fine lavoro. Le opzioni vengono ricordate.
+
+## 🎨 Redesign grafico
+- Nuovo tema predefinito **Studio**; tutti i temi riscritti su una palette comune (bordi sottili, accento solo dove serve, testo sempre leggibile).
+- Sezioni in **card** con titoli e passaggi numerati; schede a pillola nella barra superiore; Impostazioni con navigazione a sezioni e salvataggio automatico.
+- Il terminale FFmpeg è nascosto nella scheda Upscaling (che ha il suo log); il drag & drop di un file va nella scheda attiva.
+
+### Checklist rapida
+1. Upscaling senza video2x → riquadro "NON TROVATO" con istruzioni; il resto dell'app funziona.
+2. Con video2x: scegli un video → compaiono i badge; prova ogni profilo e controlla il "Comando video2x".
+3. Real-CUGAN `models-nose` → solo 2× e rumore "Conservativa" selezionabili.
+4. Avvia, poi ⏹ Ferma → il file diventa `*.partial`.
+5. Cambia tema in Impostazioni → Aspetto: testo leggibile in tutte le schede.
+
+---
+
 # DPC 2.0 — Note di release 29/11/2026
 
 > Tutte le modifiche della giornata, con una checklist per provarle a mano.

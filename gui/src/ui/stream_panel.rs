@@ -4,7 +4,7 @@ use ffgui_core::model::StreamKind;
 
 pub fn render(ui: &mut egui::Ui, app: &mut FfGuiApp) {
     ui.vertical(|ui| {
-        ui.heading("File & Stream");
+        crate::ui::widgets::section_title(ui, "📂 File & Stream");
         ui.add_space(4.0);
 
         // Open file button & drop zone
@@ -63,6 +63,7 @@ pub fn render(ui: &mut egui::Ui, app: &mut FfGuiApp) {
             let caps = ffgui_core::containers::container_caps(out_ext);
 
             egui::ScrollArea::vertical()
+                .id_salt("stream_list")
                 .show(ui, |ui| {
                     for (i, stream) in probe.streams.iter().enumerate() {
                         let unsupported_warning = if stream.kind == StreamKind::CoverArt && !caps.cover_art {

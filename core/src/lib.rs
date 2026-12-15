@@ -11,7 +11,6 @@ pub mod builtin_codecs;
 pub mod batch;
 pub mod cmdview;
 pub mod containers;
-pub mod veyra;
 pub mod upscaler;
 pub mod size_estimator;
 

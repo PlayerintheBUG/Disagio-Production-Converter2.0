@@ -4,6 +4,9 @@
 //! che simula l'output reale di video2x (barre tqdm tipo `50%|█████| 25/50`)
 //! per verificare l'intera catena: `start_video2x` → runner → parser percento
 //! → eventi `Progress{percent}` / `Log` / `Finished` verso la GUI.
+//!
+//! Solo Unix: il finto binario è uno script `sh` reso eseguibile con chmod.
+#![cfg(unix)]
 
 use ffgui_core::runner::Event;
 use ffgui_core::upscaler::{start_video2x, Video2xParams};
@@ -56,9 +59,7 @@ fn make_params(binary: &std::path::Path, dir: &std::path::Path) -> Video2xParams
         binary: binary.to_string_lossy().into_owned(),
         input,
         output: dir.join("output.mp4"),
-        processor: Some("realesrgan".into()),
-        scale: Some(2),
-        extra_args: vec![],
+        ..Default::default()
     }
 }
 
@@ -120,9 +121,7 @@ fn test_video2x_start_fails_without_input() {
         binary: binary.to_string_lossy().into_owned(),
         input: dir.path().join("inesistente.mp4"),
         output: dir.path().join("out.mp4"),
-        processor: None,
-        scale: None,
-        extra_args: vec![],
+        ..Default::default()
     };
     let err = match start_video2x(&params) {
         Err(e) => e,

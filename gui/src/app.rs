@@ -209,8 +209,8 @@ pub struct FfGuiApp {
     pub show_settings_window: bool,
     pub show_log_panel: bool,
 
-    // Upscaling via Veyra/Proton
-    pub veyra: crate::ui::upscale_panel::VeyraPanelState,
+    // Upscaling (Video2X, opzionale)
+    pub upscale: crate::ui::upscale_panel::UpscaleState,
 
     // Batch v2 (Section 12)
     pub batch_settings: BatchSettings,
@@ -255,13 +255,8 @@ impl FfGuiApp {
         let _ = Storage::ensure_dirs();
         let settings = Storage::load_settings();
 
-        // Section 7: Global spacing, solid scrollbars and comfortable hitboxes
-        cc.egui_ctx.style_mut(|s| {
-            s.spacing.scroll = eframe::egui::style::ScrollStyle::solid();
-            s.spacing.interact_size.y = 26.0;
-            s.spacing.button_padding = eframe::egui::vec2(10.0, 5.0);
-            s.spacing.combo_height = 360.0;
-        });
+        // Tipografia e spaziature comuni a tutti i temi
+        crate::ui::theme::apply_style(&cc.egui_ctx);
 
         // Tema grafico salvato dall'utente
         crate::ui::theme::apply_theme(&cc.egui_ctx, &settings.theme);
@@ -339,7 +334,7 @@ impl FfGuiApp {
             rx_gpu_detection: Some(rx_gpu),
             show_settings_window: false,
             show_log_panel: true,
-            veyra: crate::ui::upscale_panel::VeyraPanelState::new(),
+            upscale: crate::ui::upscale_panel::UpscaleState::new(),
             batch_settings,
             batch_plan_v2: None,
             batch_discovered_exts: Vec::new(),

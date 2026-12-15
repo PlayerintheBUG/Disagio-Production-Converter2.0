@@ -95,7 +95,7 @@ fn compact_layout(compact: &CompactCommand, changed: &[bool], flashing: bool, wi
 }
 
 pub fn render(ui: &mut egui::Ui, app: &mut FfGuiApp) {
-    ui.group(|ui| {
+    crate::ui::widgets::card(ui, |ui| {
         let shown = compute(app);
 
         // Quali pezzi sono cambiati rispetto al frame precedente (per il lampeggio)

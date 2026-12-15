@@ -5,7 +5,7 @@ use ffgui_core::storage::{Storage, UserPreset};
 
 pub fn render(ui: &mut egui::Ui, app: &mut FfGuiApp) {
     ui.vertical(|ui| {
-        ui.heading("Coda & Preset");
+        crate::ui::widgets::section_title(ui, "📋 Coda & Preset");
         ui.add_space(4.0);
 
         // Queue controls
@@ -45,6 +45,7 @@ pub fn render(ui: &mut egui::Ui, app: &mut FfGuiApp) {
         ui.label(RichText::new("Lavori in coda:").strong());
 
         egui::ScrollArea::vertical()
+            .id_salt("queue_jobs")
             .max_height(200.0)
             .show(ui, |ui| {
                 if app.queue.is_empty() {
@@ -115,7 +116,8 @@ pub fn render(ui: &mut egui::Ui, app: &mut FfGuiApp) {
         ui.label(RichText::new("Preset Utente:").strong());
 
         ui.horizontal(|ui| {
-            ui.text_edit_singleline(&mut app.new_preset_name);
+            let w = (ui.available_width() - 90.0).max(60.0);
+            ui.add(egui::TextEdit::singleline(&mut app.new_preset_name).desired_width(w).hint_text("nome preset"));
             if ui.button("💾 Salva").clicked() && !app.new_preset_name.trim().is_empty() {
                 let mode_str = match app.mode {
                     crate::app::AppMode::Video => "video",
@@ -186,6 +188,7 @@ pub fn render(ui: &mut egui::Ui, app: &mut FfGuiApp) {
         });
 
         egui::ScrollArea::vertical()
+            .id_salt("queue_presets")
             .max_height(140.0)
             .show(ui, |ui| {
                 if app.user_presets.is_empty() {

@@ -1,716 +1,1216 @@
-use eframe::egui::{self, Color32, RichText};
-use ffgui_core::runner::{Event, ProcessController};
-use ffgui_core::veyra::{VeyraEvent, StartParams};
-use std::path::PathBuf;
+//! Pannello Upscaling (Video2X, opzionale).
+//!
+//! Organizzato in passaggi guidati: 1) video sorgente, 2) profilo rapido,
+//! 3) algoritmo e modello, 4) uscita e codifica, poi avvio con progresso.
+//! Le opzioni vivono in `AppSettings.video2x` e vengono ricordate.
 
-/// Stato del pannello di upscaling: contiene sia lo stato della sessione
-/// Veyra/Proton sia quello del motore alternativo Video2X (opzionale).
+use eframe::egui::{self, RichText};
+use ffgui_core::probe::ProbeResult;
+use ffgui_core::runner::{Event, ProcessController};
+use ffgui_core::upscaler::{
+    self, Processor, SizeMode, Video2xParams, ENCODERS, LIBPLACEBO_SHADERS,
+    PROFILES, REALCUGAN_MODELS, REALESRGAN_MODELS, RIFE_MODELS,
+};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Receiver;
+use std::time::Instant;
+
+use super::i18n::Lang;
+use super::widgets::{self, ERR, OK, WARN};
+use crate::app::FfGuiApp;
+
+/// Informazioni essenziali sul video sorgente (da ffprobe).
+#[derive(Debug, Clone, Default)]
+pub struct SourceInfo {
+    pub width: u32,
+    pub height: u32,
+    pub fps: Option<f64>,
+    pub duration_s: Option<f64>,
+    pub codec: Option<String>,
+}
+
+/// Stato del pannello di upscaling.
 #[derive(Default)]
-pub struct VeyraPanelState {
-    pub fps: u32,
-    pub cq: i32,
-    pub container: String,
+pub struct UpscaleState {
+    pub input: Option<PathBuf>,
+    pub source: Option<SourceInfo>,
+    pub source_error: Option<String>,
+    pub probing: bool,
+    probe_rx: Option<Receiver<Result<ProbeResult, String>>>,
+    /// Uscita scelta dall'utente; None = nome automatico accanto al sorgente.
     pub output_path: Option<PathBuf>,
-    pub upscale_input: Option<PathBuf>,
-    pub session: Option<ffgui_core::veyra::SessionHandle>,
-    pub rx: Option<std::sync::mpsc::Receiver<VeyraEvent>>,
-    pub bridge_info: Option<ffgui_core::veyra::BridgeInfo>,
-    pub frames: u64,
-    pub dropped: u64,
-    pub session_alive: bool,
-    pub encoding: bool,
+    /// Output effettivamente usato dall'ultima elaborazione: serve per
+    /// rinominare in `*.partial` un output lasciato incompleto.
+    pub output_used: Option<PathBuf>,
+    /// Ultimo output completato con successo (per il pulsante "Apri").
+    pub last_done: Option<PathBuf>,
+    pub ctrl: Option<ProcessController>,
+    pub rx: Option<Receiver<Event>>,
+    pub running: bool,
+    pub percent: Option<f64>,
+    pub started: Option<Instant>,
     pub log_tail: Vec<String>,
     pub error: Option<String>,
-
-    // ---- Video2X (motore alternativo, opzionale) ---------------------------
-    pub v2x_processor: String,
-    pub v2x_scale: u32,
-    pub v2x_extra_args: String,
-    pub v2x_output_path: Option<PathBuf>,
-    /// Output effettivamente usato dall'ultima elaborazione (anche default):
-    /// serve per rinominare in `*.partial` un output lasciato incompleto.
-    pub v2x_output_used: Option<PathBuf>,
-    pub v2x_ctrl: Option<ProcessController>,
-    pub v2x_rx: Option<std::sync::mpsc::Receiver<Event>>,
-    pub v2x_running: bool,
-    pub v2x_percent: Option<f64>,
-    pub v2x_log_tail: Vec<String>,
-    pub v2x_error: Option<String>,
-    /// Cache della disponibilità del binario (path → esito): evita di scandire
-    /// il PATH a ogni frame di UI.
-    pub v2x_avail_cache: Option<(String, bool)>,
+    /// Cache della disponibilità del binario (path → esito): evita di
+    /// scandire il PATH a ogni frame di UI.
+    pub avail_cache: Option<(String, bool)>,
+    pub devices: Option<Result<Vec<String>, String>>,
+    devices_rx: Option<Receiver<Result<Vec<String>, String>>>,
+    /// Le opzioni sono cambiate e non ancora salvate su disco.
+    pub settings_dirty: bool,
 }
 
-impl VeyraPanelState {
+impl UpscaleState {
     pub fn new() -> Self {
-        Self {
-            fps: 60,
-            cq: 19,
-            container: "mkv".into(),
-            v2x_processor: "realesrgan".into(),
-            v2x_scale: 2,
-            ..Default::default()
+        Self::default()
+    }
+
+    /// Ferma l'elaborazione in corso (anche alla chiusura dell'app).
+    pub fn stop(&mut self) {
+        if let Some(ref ctrl) = self.ctrl {
+            ctrl.cancel();
         }
     }
 
-    pub fn stop_session(&mut self) {
-        if let Some(ref s) = self.session {
-            s.cancel();
-        }
-        self.session_alive = false;
-        self.encoding = false;
-    }
-}
-
-/// Punto d'ingresso del pannello: sceglie il motore selezionato nelle
-/// impostazioni (Veyra sotto Proton oppure Video2X nativo) e lo disegna.
-/// Entrambi i motori sono opzionali: senza nessuno dei due il programma
-/// continua a funzionare normalmente con solo FFmpeg.
-pub fn render(ui: &mut egui::Ui, app: &mut crate::app::FfGuiApp) {
-    poll_events(ui.ctx(), app);
-
-    // ---- selettore motore ---------------------------------------------------
-    let busy = app.veyra.session_alive || app.veyra.v2x_running;
-    ui.horizontal(|ui| {
-        ui.label(app.t("upscale.engine"));
-        let is_v2x = app.settings.upscaler_engine == "video2x";
-        let mut changed = false;
-        let veyra = ui
-            .add_enabled(!busy, egui::RadioButton::new(!is_v2x, app.t("upscale.engine.veyra")))
-            .clicked();
-        let v2x = ui
-            .add_enabled(!busy, egui::RadioButton::new(is_v2x, app.t("upscale.engine.video2x")))
-            .clicked();
-        if veyra {
-            app.settings.upscaler_engine = "veyra".into();
-            changed = true;
-        }
-        if v2x {
-            app.settings.upscaler_engine = "video2x".into();
-            changed = true;
-        }
-        if changed {
-            save_settings(app);
-        }
-        if busy {
-            ui.label(RichText::new(app.t("upscale.busy_hint")).small().color(Color32::from_rgb(230, 180, 80)));
-        }
-    });
-    ui.separator();
-
-    if app.settings.upscaler_engine == "video2x" {
-        render_video2x(ui, app);
-    } else {
-        render_veyra(ui, app);
-    }
-}
-
-/// Salva le impostazioni segnalando gli errori con un toast (invece di
-/// inghiottirli con `.ok()`: un disco pieno non deve sembrare un salvataggio).
-fn save_settings(app: &mut crate::app::FfGuiApp) {
-    if let Err(e) = ffgui_core::storage::Storage::save_settings(&app.settings) {
-        app.set_toast(format!("Impossibile salvare le impostazioni: {}", e));
-    }
-}
-
-fn render_veyra(ui: &mut egui::Ui, app: &mut crate::app::FfGuiApp) {
-    ui.label(
-        RichText::new(
-            "Usa le tecnologie NVIDIA di Veyra (Super Resolution/NR, RTX Video HDR, Frame Generation) \
-             tramite Proton: il flusso migliorato viene intercettato alla swapchain e codificato con NVENC.",
-        )
-        .small()
-        .color(Color32::GRAY),
-    );
-    ui.add_space(6.0);
-
-    // ---- percorsi ----------------------------------------------------------
-    ui.heading("📂 Percorsi");
-    ui.add_space(4.0);
-    egui::Grid::new("veyra_paths").num_columns(3).spacing([6.0, 4.0]).show(ui, |ui| {
-        ui.label("Cartella Veyra (portable, con Veyra.exe):");
-        let veyra_label = app
-            .settings
-            .veyra_dir
-            .as_ref()
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|| "non impostata".into());
-        ui.label(RichText::new(veyra_label).small());
-        if ui.button("Sfoglia…").clicked() {
-            if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                app.settings.veyra_dir = Some(dir);
-                save_settings(app);
-            }
-        }
-
-        ui.label("Cartella del layer VBridge (con libvbridge.so):");
-        let layer_label = app
-            .settings
-            .vbridge_layer_dir
-            .as_ref()
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|| default_layer_dir().display().to_string());
-        ui.label(RichText::new(layer_label).small());
-        if ui.button("Sfoglia…").clicked() {
-            if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                app.settings.vbridge_layer_dir = Some(dir);
-                save_settings(app);
-            }
-        }
-
-        ui.label("Proton (opzionale):");
-        let proton_label = app
-            .settings
-            .proton_dir
-            .as_ref()
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|| "rilevamento automatico".into());
-        ui.label(RichText::new(proton_label).small());
-        if ui.button("Sfoglia…").clicked() {
-            if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                app.settings.proton_dir = Some(dir);
-                save_settings(app);
-            }
-        }
-    });
-
-    ui.add_space(8.0);
-    ui.separator();
-
-    // ---- sorgente e destinazione -------------------------------------------
-    ui.heading("🎞 Video da migliorare e uscita");
-    ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        if ui.button("📁 Scegli video…").clicked() {
-            if let Some(file) = rfd::FileDialog::new().pick_file() {
-                app.veyra.upscale_input = Some(file);
-            }
-        }
-        if let Some(ref f) = &app.veyra.upscale_input {
-            ui.label(RichText::new(f.display().to_string()).small());
-        } else {
-            ui.label(RichText::new("(nessuno: apri il video manualmente in Veyra)").small().color(Color32::GRAY));
-        }
-    });
-
-    ui.add_space(6.0);
-    egui::Grid::new("veyra_enc").num_columns(2).spacing([6.0, 4.0]).show(ui, |ui| {
-        ui.label("FPS codifica:");
-        ui.add(egui::DragValue::new(&mut app.veyra.fps).range(24..=240).speed(1));
-
-        ui.label("Qualità (CQ, minore = migliore):");
-        ui.add(egui::DragValue::new(&mut app.veyra.cq).range(14..=32).speed(0.5));
-
-        ui.label("Contenitore:");
-        egui::ComboBox::from_id_salt("veyra_container")
-            .selected_text(format!(".{}", app.veyra.container))
-            .width(70.0)
-            .show_ui(ui, |ui| {
-                let mut sel = app.veyra.container.clone();
-                ui.selectable_value(&mut sel, "mkv".to_string(), ".mkv");
-                ui.selectable_value(&mut sel, "mp4".to_string(), ".mp4");
-                app.veyra.container = sel;
-            });
-    });
-
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        if ui.button("📁 File di uscita…").clicked() {
-            let ext = app.veyra.container.clone();
-            if let Some(file) = rfd::FileDialog::new()
-                .set_file_name(format!("upscaled.{}", ext))
-                .save_file()
-            {
-                app.veyra.output_path = Some(file);
-            }
-        }
-        if let Some(ref out) = &app.veyra.output_path {
-            ui.label(RichText::new(format!("Uscita: {}", out.display())).small());
-        }
-    });
-
-    ui.add_space(8.0);
-    ui.separator();
-
-    // ---- stato e controlli ---------------------------------------------------
-    ui.heading("⚙ Esecuzione");
-    ui.add_space(4.0);
-    if let Some(ref info) = &app.veyra.bridge_info {
-        ui.label(format!(
-            "🟢 Bridge attivo: {}×{} {:?} (slot {}, frame {} persi {})",
-            info.width, info.height, info.format, info.slots, app.veyra.frames, app.veyra.dropped
-        ));
-    } else if app.veyra.session_alive {
-        ui.horizontal(|ui| {
-            ui.spinner();
-            ui.label("In attesa del primo frame (apri un video in Veyra)…");
+    /// Imposta un nuovo video sorgente e ne avvia l'analisi con ffprobe.
+    pub fn set_input(&mut self, path: PathBuf, ffprobe: PathBuf) {
+        self.input = Some(path.clone());
+        self.source = None;
+        self.source_error = None;
+        self.output_path = None;
+        self.last_done = None;
+        self.probing = true;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.probe_rx = Some(rx);
+        std::thread::spawn(move || {
+            let res = ffgui_core::probe::probe_file_with_program(&ffprobe, &path)
+                .map_err(|e| e.to_string());
+            let _ = tx.send(res);
         });
-    } else {
-        ui.label(RichText::new("⚪ Sessione non avviata").color(Color32::GRAY));
-    }
-
-    ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        if !app.veyra.session_alive {
-            if ui.button("▶ Avvia Veyra + cattura").clicked() {
-                start_session(app);
-            }
-        } else {
-            if app.veyra.encoding && ui.button("⏹ Ferma codifica (finalizza il file)").clicked() {
-                if let Some(ref s) = &app.veyra.session {
-                    s.stop_encoding();
-                }
-            }
-            if ui.button("✖ Chiudi Veyra").clicked() {
-                app.veyra.stop_session();
-            }
-        }
-    });
-
-    if let Some(ref err) = &app.veyra.error {
-        ui.add_space(4.0);
-        ui.label(RichText::new(format!("⚠ {}", err)).color(Color32::RED));
-    }
-
-    ui.add_space(6.0);
-    ui.separator();
-    ui.label(RichText::new("Log").strong().small());
-    egui::ScrollArea::vertical()
-        .id_salt("veyra_log")
-        .max_height(140.0)
-        .stick_to_bottom(true)
-        .show(ui, |ui| {
-            for line in &app.veyra.log_tail {
-                ui.label(RichText::new(line).small().monospace());
-            }
-        });
-}
-
-fn default_layer_dir() -> PathBuf {
-    PathBuf::from("veyra-bridge")
-}
-
-fn start_session(app: &mut crate::app::FfGuiApp) {
-    let veyra = &mut app.veyra;
-    veyra.error = None;
-    veyra.bridge_info = None;
-    veyra.frames = 0;
-    veyra.dropped = 0;
-    veyra.log_tail.clear();
-
-    let veyra_dir = match app.settings.veyra_dir.clone() {
-        Some(d) => d,
-        None => {
-            veyra.error = Some("Imposta prima la cartella di Veyra (portable, con Veyra.exe)".into());
-            return;
-        }
-    };
-    let layer_dir = app.settings.vbridge_layer_dir.clone().unwrap_or_else(default_layer_dir);
-    let output = veyra
-        .output_path
-        .clone()
-        .unwrap_or_else(|| default_output(veyra.upscale_input.as_ref(), &veyra_dir, &veyra.container));
-
-    let ffmpeg = app.settings.ffmpeg_path.as_deref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| "ffmpeg".to_string());
-
-    let params = StartParams {
-        veyra_dir,
-        layer_dir,
-        proton_dir: app.settings.proton_dir.clone(),
-        ffmpeg,
-        fps: veyra.fps,
-        cq: veyra.cq,
-        container: veyra.container.clone(),
-        output,
-        input: veyra.upscale_input.clone(),
-        enable_audio: false,
-    };
-
-    let (tx, rx) = std::sync::mpsc::channel();
-    match ffgui_core::veyra::start(params, tx) {
-        Ok(handle) => {
-            veyra.session = Some(handle);
-            veyra.rx = Some(rx);
-            veyra.session_alive = true;
-            veyra.encoding = true;
-        }
-        Err(e) => {
-            veyra.error = Some(e);
-        }
     }
 }
 
-/// Output predefinito per Veyra: `<input>-upscaled.<ext>` accanto al video di
-/// input (come fa Video2X); solo se l'input manca si cade nella vecchia
-/// posizione nella cartella di Veyra — inquinare la cartella portable del tool
-/// non è desiderabile (mount read-only, confusione).
-fn default_output(input: Option<&PathBuf>, veyra_dir: &std::path::Path, container: &str) -> PathBuf {
-    if let Some(input) = input {
-        let stem = input.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        let name = format!("{}-upscaled.{}", stem, container);
-        return input.with_file_name(name);
-    }
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    veyra_dir.join(format!("dpc-upscaling-{}.{}", stamp, container))
-}
-
-/// Drena gli eventi di entrambi i motori. PUBBLICA e chiamata da `update()`
-/// a ogni frame, NON solo quando la tab upscaling è attiva: altrimenti con
-/// una sessione in background i canali mpsc (unbounded) crescono illimitati
-/// e lo stato mostrato resta congelato.
-pub fn poll_events(ctx: &egui::Context, app: &mut crate::app::FfGuiApp) {
-    // ---- eventi Veyra -------------------------------------------------------
-    {
-        let veyra = &mut app.veyra;
-        let mut events = Vec::new();
-        if let Some(ref rx) = veyra.rx {
-            while let Ok(ev) = rx.try_recv() {
-                events.push(ev);
-            }
-        }
-        if !events.is_empty() {
-            for ev in events {
-                match ev {
-                    VeyraEvent::Log { line } => push_log(veyra, line),
-                    VeyraEvent::BridgeReady { info } => {
-                        veyra.bridge_info = Some(info);
-                        push_log(veyra, "bridge pronto".to_string());
-                    }
-                    VeyraEvent::Progress { frames, dropped } => {
-                        veyra.frames = frames;
-                        veyra.dropped = dropped;
-                    }
-                    VeyraEvent::Finished { exit_code } => {
-                        push_log(veyra, format!("codifica terminata (exit {})", exit_code));
-                        veyra.session_alive = false;
-                        veyra.encoding = false;
-                    }
-                    VeyraEvent::Failed { reason } => {
-                        veyra.error = Some(reason.clone());
-                        push_log(veyra, format!("ERRORE: {}", reason));
-                        veyra.session_alive = false;
-                        veyra.encoding = false;
-                    }
-                }
-            }
-            ctx.request_repaint();
-        }
-    }
-
-    // ---- eventi Video2X -----------------------------------------------------
-    {
-        let st = &mut app.veyra;
-        let mut events = Vec::new();
-        if let Some(ref rx) = st.v2x_rx {
-            while let Ok(ev) = rx.try_recv() {
-                events.push(ev);
-            }
-        }
-        if !events.is_empty() {
-            for ev in events {
-                match ev {
-                    Event::Log { line, .. } => push_v2x_log(st, line),
-                    Event::Progress { percent, .. } => {
-                        if let Some(p) = percent {
-                            st.v2x_percent = Some(p);
-                        }
-                    }
-                    Event::Finished { exit_code } => {
-                        if exit_code == 0 {
-                            push_v2x_log(st, format!("video2x terminato con successo (exit {})", exit_code));
-                            st.v2x_percent = None;
-                        } else {
-                            // Uscita != 0: il file può essere incompleto, lo
-                            // marchiamo per non confonderlo con un output finito.
-                            mark_output_partial(st, &mut app.toast_message, exit_code);
-                            st.v2x_percent = None;
-                        }
-                        st.v2x_running = false;
-                    }
-                    Event::Failed { reason } => {
-                        // Il cancel volontario arriva come Failed ("Processo
-                        // annullato dall'utente"): non è un errore da mostrare
-                        // in rosso, è l'azione dell'utente.
-                        let cancelled = st.v2x_ctrl.as_ref().map(|c| c.is_cancelled()).unwrap_or(false);
-                        if cancelled {
-                            push_v2x_log(st, "elaborazione annullata dall'utente".to_string());
-                            mark_output_partial(st, &mut app.toast_message, 0);
-                        } else {
-                            st.v2x_error = Some(reason.clone());
-                            push_v2x_log(st, format!("ERRORE: {}", reason));
-                        }
-                        st.v2x_running = false;
-                    }
-                }
-            }
-            ctx.request_repaint();
-        }
+fn tr(l: Lang, it: &'static str, en: &'static str) -> &'static str {
+    match l {
+        Lang::It => it,
+        Lang::En => en,
     }
 }
 
-/// Rinomina l'output incompleto in `*.partial` (se esiste) e avvisa con un
-/// log + toast. `exit_code` 0 = annullato dall'utente, altro = errore.
-fn mark_output_partial(st: &mut VeyraPanelState, toast: &mut Option<(String, std::time::Instant)>, exit_code: i32) {
-    if let Some(ref out) = st.v2x_output_used {
-        if out.is_file() {
-            let partial = out.with_extension(format!(
-                "{}partial",
-                out.extension().map(|e| format!("{}.", e.to_string_lossy())).unwrap_or_default()
-            ));
-            match std::fs::rename(out, &partial) {
-                Ok(()) => {
-                    let msg = format!("Output incompleto rinominato in {}", partial.display());
-                    push_v2x_log(st, msg.clone());
-                    *toast = Some((
-                        if exit_code == 0 {
-                            format!("Elaborazione annullata: {} ", msg)
-                        } else {
-                            format!("video2x è terminato con errore (exit {}): {}", exit_code, msg)
-                        },
-                        std::time::Instant::now(),
-                    ));
-                }
-                Err(e) => push_v2x_log(st, format!("ATTENZIONE: l'output {} potrebbe essere incompleto ({}: {})", out.display(), "rinominare in .partial", e)),
-            }
-        }
-    }
-}
-
-fn push_log(state: &mut VeyraPanelState, line: String) {
-    if state.log_tail.len() > 200 {
-        state.log_tail.remove(0);
-    }
-    state.log_tail.push(line);
-}
-
-fn push_v2x_log(state: &mut VeyraPanelState, line: String) {
-    if state.v2x_log_tail.len() > 200 {
-        state.v2x_log_tail.remove(0);
-    }
-    state.v2x_log_tail.push(line);
-}
-
-// =============================================================== Video2X =====
-
-/// Sezione Video2X: upscaler AI nativo, opzionale (nessuna dipendenza da
-/// Proton/Veyra/NVIDIA). Se il binario manca si mostra solo un avviso.
-fn render_video2x(ui: &mut egui::Ui, app: &mut crate::app::FfGuiApp) {
-    let binary = app
-        .settings
+fn binary(app: &FfGuiApp) -> String {
+    app.settings
         .video2x_path
         .as_deref()
         .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "video2x".to_string());
-    // Disponibilità con cache (path → esito): il PATH non cambia durante la
-    // sessione e scandirlo a ogni frame costa decine di stat per repaint.
-    let available = match &app.veyra.v2x_avail_cache {
-        Some((cached_path, avail)) if cached_path == &binary => *avail,
+        .unwrap_or_else(|| "video2x".to_string())
+}
+
+// ================================================================ render ====
+
+pub fn render(ui: &mut egui::Ui, app: &mut FfGuiApp) {
+    poll_events(ui.ctx(), app);
+    let before = app.settings.video2x.clone();
+
+    egui::ScrollArea::vertical()
+        .id_salt("upscale_scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            render_engine_bar(ui, app);
+            ui.add_space(10.0);
+            ui.columns(2, |cols| {
+                render_source(&mut cols[0], app);
+                cols[0].add_space(10.0);
+                render_profiles(&mut cols[0], app);
+                cols[0].add_space(10.0);
+                render_algorithm(&mut cols[0], app);
+
+                render_output(&mut cols[1], app);
+                cols[1].add_space(10.0);
+                render_run(&mut cols[1], app);
+            });
+            ui.add_space(12.0);
+        });
+
+    if app.settings.video2x != before {
+        upscaler::normalize_options(&mut app.settings.video2x);
+        app.upscale.settings_dirty = true;
+    }
+}
+
+/// Barra superiore: stato del binario Video2X e percorso.
+fn render_engine_bar(ui: &mut egui::Ui, app: &mut FfGuiApp) {
+    let l = app.lang();
+    let bin = binary(app);
+    let available = match &app.upscale.avail_cache {
+        Some((cached, avail)) if cached == &bin => *avail,
         _ => {
-            let avail = ffgui_core::upscaler::video2x_available(&binary);
-            app.veyra.v2x_avail_cache = Some((binary.clone(), avail));
+            let avail = upscaler::video2x_available(&bin);
+            app.upscale.avail_cache = Some((bin.clone(), avail));
             avail
         }
     };
 
-    ui.label(RichText::new(app.t("upscale.v2x.desc")).small().color(Color32::GRAY));
-    ui.add_space(6.0);
-
-    // ---- binario ------------------------------------------------------------
-    egui::Grid::new("v2x_binary").num_columns(3).spacing([6.0, 4.0]).show(ui, |ui| {
-        ui.label(app.t("upscale.v2x.binary"));
-        let label = app
-            .settings
-            .video2x_path
-            .as_ref()
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|| app.t("upscale.v2x.path_default").to_string());
-        ui.label(RichText::new(label).small());
-        if ui.button(app.t("upscale.browse")).clicked() {
-            if let Some(file) = rfd::FileDialog::new().pick_file() {
-                app.settings.video2x_path = Some(file);
-                app.veyra.v2x_avail_cache = None; // invalida la cache
-                save_settings(app);
-            }
-        }
-    });
-    ui.add_space(2.0);
-    if available {
-        ui.label(RichText::new(app.t("upscale.v2x.available")).small().color(Color32::from_rgb(80, 200, 120)));
-    } else {
-        ui.label(RichText::new(app.t("upscale.v2x.missing")).small().color(Color32::from_rgb(230, 180, 80)));
-    }
-
-    ui.add_space(8.0);
-    ui.separator();
-    ui.heading("🎞 Video da migliorare e uscita");
-    ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        if ui.button(app.t("upscale.v2x.pick_video")).clicked() {
-            if let Some(file) = rfd::FileDialog::new().pick_file() {
-                app.veyra.upscale_input = Some(file);
-            }
-        }
-        if let Some(ref f) = &app.veyra.upscale_input {
-            ui.label(RichText::new(f.display().to_string()).small());
-        } else {
-            ui.label(RichText::new(app.t("upscale.v2x.no_video")).small().color(Color32::GRAY));
-        }
-    });
-
-    ui.add_space(6.0);
-    let extra_hint = app.t("upscale.v2x.extra_hint").to_string();
-    egui::Grid::new("v2x_opts").num_columns(2).spacing([6.0, 4.0]).show(ui, |ui| {
-        ui.label(app.t("upscale.v2x.processor"));
-        egui::ComboBox::from_id_salt("v2x_processor")
-            .selected_text(app.veyra.v2x_processor.clone())
-            .width(140.0)
-            .show_ui(ui, |ui| {
-                let mut sel = app.veyra.v2x_processor.clone();
-                ui.selectable_value(&mut sel, "realesrgan".into(), app.t("upscale.v2x.realesrgan"));
-                ui.selectable_value(&mut sel, "realcugan".into(), "realcugan");
-                ui.selectable_value(&mut sel, "libplacebo".into(), "libplacebo");
-                app.veyra.v2x_processor = sel;
-            });
-
-        ui.label(app.t("upscale.v2x.scale"));
-        ui.add(egui::DragValue::new(&mut app.veyra.v2x_scale).range(2..=4).speed(1));
-
-        ui.label(app.t("upscale.v2x.extra"));
-        ui.add(
-            egui::TextEdit::singleline(&mut app.veyra.v2x_extra_args)
-                .desired_width(280.0)
-                .hint_text(extra_hint),
-        );
-    });
-
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        if ui.button(app.t("upscale.v2x.output")).clicked() {
-            if let Some(file) = rfd::FileDialog::new()
-                .set_file_name("upscaled.mp4")
-                .save_file()
-            {
-                app.veyra.v2x_output_path = Some(file);
-            }
-        }
-        if let Some(ref out) = &app.veyra.v2x_output_path {
-            ui.label(RichText::new(format!("{}: {}", app.t("upscale.v2x.out_label"), out.display())).small());
-        }
-    });
-
-    ui.add_space(8.0);
-    ui.separator();
-    ui.heading(app.t("upscale.v2x.exec"));
-    ui.add_space(4.0);
-    if app.veyra.v2x_running {
+    widgets::card(ui, |ui| {
         ui.horizontal(|ui| {
-            ui.spinner();
-            match app.veyra.v2x_percent {
-                Some(p) => {
-                    ui.add(
-                        egui::ProgressBar::new((p / 100.0).clamp(0.0, 1.0) as f32)
-                            .show_percentage()
-                            .desired_width(220.0),
+            ui.label(RichText::new("✨ Video2X").strong().size(17.0));
+            if available {
+                widgets::badge(ui, tr(l, "PRONTO", "READY"), OK);
+            } else {
+                widgets::badge(ui, tr(l, "NON TROVATO", "NOT FOUND"), WARN);
+            }
+            ui.add_space(8.0);
+            let shown = app
+                .settings
+                .video2x_path
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| {
+                    tr(
+                        l,
+                        "video2x (dal PATH di sistema)",
+                        "video2x (from system PATH)",
+                    )
+                    .to_string()
+                });
+            ui.label(RichText::new(shown).monospace().weak());
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if app.settings.video2x_path.is_some()
+                    && ui.button(tr(l, "Usa PATH", "Use PATH")).clicked()
+                {
+                    app.settings.video2x_path = None;
+                    save_settings(app);
+                }
+                if ui
+                    .button(tr(l, "📂 Scegli eseguibile…", "📂 Choose executable…"))
+                    .clicked()
+                {
+                    let mut dlg = rfd::FileDialog::new();
+                    if cfg!(windows) {
+                        dlg = dlg.add_filter("video2x", &["exe"]);
+                    }
+                    if let Some(file) = dlg.pick_file() {
+                        app.settings.video2x_path = Some(file);
+                        app.upscale.devices = None;
+                        save_settings(app);
+                    }
+                }
+            });
+        });
+        widgets::hint(
+            ui,
+            tr(
+                l,
+                "Upscaling e interpolazione AI con Real-ESRGAN, Real-CUGAN, Anime4K (libplacebo) e RIFE. Richiede una GPU con Vulkan. Componente opzionale: il resto del programma funziona anche senza.",
+                "AI upscaling and frame interpolation with Real-ESRGAN, Real-CUGAN, Anime4K (libplacebo) and RIFE. Needs a Vulkan GPU. Optional component: the rest of the program works without it.",
+            ),
+        );
+        if !available {
+            ui.add_space(4.0);
+            widgets::callout(
+                ui,
+                WARN,
+                tr(
+                    l,
+                    "Video2X non è installato o non è nel PATH. Scaricalo da github.com/k4yt3x/video2x/releases (Windows: installer o .zip; Linux: AppImage o pacchetto) e poi indica l'eseguibile con «Scegli eseguibile…».",
+                    "Video2X is not installed or not on PATH. Download it from github.com/k4yt3x/video2x/releases (Windows: installer or .zip; Linux: AppImage or package), then point to the executable with “Choose executable…”.",
+                ),
+            );
+        }
+    });
+}
+
+/// Passaggio 1: video sorgente.
+fn render_source(ui: &mut egui::Ui, app: &mut FfGuiApp) {
+    let l = app.lang();
+    widgets::card(ui, |ui| {
+        widgets::step_title(ui, 1, tr(l, "Video sorgente", "Source video"));
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            let busy = app.upscale.running;
+            if ui
+                .add_enabled(
+                    !busy,
+                    egui::Button::new(tr(l, "📁 Scegli video…", "📁 Choose video…")),
+                )
+                .clicked()
+            {
+                if let Some(file) = rfd::FileDialog::new()
+                    .add_filter(
+                        "Video",
+                        &[
+                            "mp4", "mkv", "mov", "avi", "webm", "m4v", "ts", "wmv", "flv", "gif",
+                        ],
+                    )
+                    .add_filter(tr(l, "Tutti i file", "All files"), &["*"])
+                    .pick_file()
+                {
+                    let ffprobe = app.ffprobe_bin();
+                    app.upscale.set_input(file, ffprobe);
+                }
+            }
+            if let Some(path) = app.input_path.clone() {
+                if app.upscale.input.as_ref() != Some(&path)
+                    && ui
+                        .add_enabled(
+                            !busy,
+                            egui::Button::new(tr(l, "Usa il file aperto", "Use the open file")),
+                        )
+                        .on_hover_text(path.display().to_string())
+                        .clicked()
+                {
+                    let ffprobe = app.ffprobe_bin();
+                    app.upscale.set_input(path, ffprobe);
+                }
+            }
+        });
+
+        match &app.upscale.input {
+            None => widgets::hint(
+                ui,
+                tr(
+                    l,
+                    "Nessun video scelto. Puoi anche trascinarlo nella finestra.",
+                    "No video chosen. You can also drag it onto the window.",
+                ),
+            ),
+            Some(input) => {
+                let name = input
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                ui.label(RichText::new(name).strong())
+                    .on_hover_text(input.display().to_string());
+                if app.upscale.probing {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        widgets::hint(ui, tr(l, "Analisi con ffprobe…", "Analysing with ffprobe…"));
+                    });
+                } else if let Some(src) = &app.upscale.source {
+                    ui.horizontal_wrapped(|ui| {
+                        let acc = super::theme::accent(ui);
+                        widgets::badge(ui, &format!("{}×{}", src.width, src.height), acc);
+                        if let Some(fps) = src.fps {
+                            widgets::badge(ui, &format!("{:.3} fps", fps).replace(".000", ""), acc);
+                        }
+                        if let Some(d) = src.duration_s {
+                            widgets::badge(ui, &format_duration(d), acc);
+                        }
+                        if let Some(c) = &src.codec {
+                            widgets::badge(ui, c, acc);
+                        }
+                    });
+                } else if let Some(err) = &app.upscale.source_error {
+                    widgets::callout(
+                        ui,
+                        WARN,
+                        &format!(
+                            "{}: {}",
+                            tr(l, "Impossibile leggere il video", "Cannot read the video"),
+                            err
+                        ),
                     );
                 }
-                None => {
-                    ui.label(app.t("upscale.v2x.processing"));
-                }
-            }
-        });
-    } else {
-        ui.label(RichText::new(app.t("upscale.v2x.idle")).color(Color32::GRAY));
-    }
-
-    ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        if !app.veyra.v2x_running {
-            if ui.button(app.t("upscale.v2x.start")).clicked() {
-                start_video2x_session(app);
-            }
-        } else if ui.button(app.t("upscale.v2x.stop")).clicked() {
-            if let Some(ref ctrl) = app.veyra.v2x_ctrl {
-                ctrl.cancel();
             }
         }
     });
+}
 
-    if let Some(ref err) = &app.veyra.v2x_error {
-        ui.add_space(4.0);
-        ui.label(RichText::new(format!("⚠ {}", err)).color(Color32::RED));
+fn profile_text(l: Lang, id: &str) -> (&'static str, &'static str) {
+    match id {
+        "anime_fast" => (
+            tr(l, "🎌 Anime · veloce", "🎌 Anime · fast"),
+            tr(
+                l,
+                "Real-ESRGAN animevideov3, 2×",
+                "Real-ESRGAN animevideov3, 2×",
+            ),
+        ),
+        "anime_quality" => (
+            tr(l, "✨ Anime · qualità", "✨ Anime · quality"),
+            tr(
+                l,
+                "Real-CUGAN SE, 2×, riduce il rumore",
+                "Real-CUGAN SE, 2×, denoise",
+            ),
+        ),
+        "live_action" => (
+            tr(l, "🎥 Film e video reali", "🎥 Live action"),
+            tr(l, "Real-ESRGAN generalv3, 4×", "Real-ESRGAN generalv3, 4×"),
+        ),
+        "shader_4k" => (
+            tr(l, "⚡ Anime in 4K · rapido", "⚡ Anime in 4K · fast"),
+            tr(l, "Shader Anime4K, 3840×2160", "Anime4K shader, 3840×2160"),
+        ),
+        "smooth_fps" => (
+            tr(l, "🌊 Più fluido (2× FPS)", "🌊 Smoother (2× FPS)"),
+            tr(
+                l,
+                "RIFE v4.26, raddoppia i fotogrammi",
+                "RIFE v4.26, doubles frame rate",
+            ),
+        ),
+        _ => ("", ""),
     }
+}
 
-    ui.add_space(6.0);
-    ui.separator();
-    ui.label(RichText::new("Log").strong().small());
-    egui::ScrollArea::vertical()
-        .id_salt("v2x_log")
-        .max_height(140.0)
-        .stick_to_bottom(true)
-        .show(ui, |ui| {
-            for line in &app.veyra.v2x_log_tail {
-                ui.label(RichText::new(line).small().monospace());
+/// Passaggio 2: profili rapidi.
+fn render_profiles(ui: &mut egui::Ui, app: &mut FfGuiApp) {
+    let l = app.lang();
+    widgets::card(ui, |ui| {
+        widgets::step_title(ui, 2, tr(l, "Cosa vuoi ottenere?", "What do you want?"));
+        widgets::hint(
+            ui,
+            tr(
+                l,
+                "Un clic imposta algoritmo e modello; poi puoi rifinire sotto.",
+                "One click sets algorithm and model; fine-tune below.",
+            ),
+        );
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            for id in PROFILES {
+                let (title, desc) = profile_text(l, id);
+                let mut probe = app.settings.video2x.clone();
+                upscaler::apply_profile(&mut probe, id);
+                upscaler::normalize_options(&mut probe);
+                let active = probe == app.settings.video2x;
+                let btn = egui::Button::new(RichText::new(title).strong())
+                    .selected(active)
+                    .min_size(egui::vec2(150.0, 30.0));
+                if ui
+                    .add_enabled(!app.upscale.running, btn)
+                    .on_hover_text(desc)
+                    .clicked()
+                {
+                    upscaler::apply_profile(&mut app.settings.video2x, id);
+                }
             }
+        });
+    });
+}
+
+fn processor_text(l: Lang, p: Processor) -> (&'static str, &'static str) {
+    match p {
+        Processor::RealEsrgan => (
+            "Real-ESRGAN",
+            tr(l, "Upscaling AI di alta qualità. Ottimo per anime e video generici; più lento.", "High-quality AI upscaling. Great for anime and general video; slower."),
+        ),
+        Processor::RealCugan => (
+            "Real-CUGAN",
+            tr(l, "Upscaling AI pensato per anime, con riduzione del rumore regolabile.", "AI upscaling tuned for anime, with adjustable denoise."),
+        ),
+        Processor::Libplacebo => (
+            "Anime4K",
+            tr(l, "Shader GPU (libplacebo): molto veloce, qualunque risoluzione di uscita.", "GPU shaders (libplacebo): very fast, any output resolution."),
+        ),
+        Processor::Rife => (
+            tr(l, "RIFE (FPS)", "RIFE (FPS)"),
+            tr(l, "Interpolazione: aggiunge fotogrammi per un movimento più fluido. Non cambia la risoluzione.", "Interpolation: adds frames for smoother motion. Does not change resolution."),
+        ),
+    }
+}
+
+fn model_desc(l: Lang, id: &str) -> &'static str {
+    match id {
+        "realesr-animevideov3" => tr(
+            l,
+            "anime/video, veloce · 2×/3×/4×",
+            "anime/video, fast · 2×/3×/4×",
+        ),
+        "realesrgan-plus-anime" => tr(l, "anime, dettaglio massimo · 4×", "anime, max detail · 4×"),
+        "realesrgan-plus" => tr(l, "generico/foto · 4×", "general/photo · 4×"),
+        "realesr-generalv3" => tr(l, "video reali · 4×", "live action · 4×"),
+        "models-se" => tr(l, "standard · 2×/3×/4×", "standard · 2×/3×/4×"),
+        "models-pro" => tr(l, "pro, più nitido · 2×/3×", "pro, sharper · 2×/3×"),
+        "models-nose" => tr(l, "senza denoise · 2×", "no denoise · 2×"),
+        _ => "",
+    }
+}
+
+fn noise_label(l: Lang, n: i32) -> &'static str {
+    match n {
+        -1 => tr(l, "Nessuna", "None"),
+        0 => tr(l, "Conservativa", "Conservative"),
+        1 => tr(l, "Leggera", "Light"),
+        2 => tr(l, "Media", "Medium"),
+        _ => tr(l, "Forte", "Strong"),
+    }
+}
+
+/// Passaggio 3: algoritmo, modello e parametri specifici.
+fn render_algorithm(ui: &mut egui::Ui, app: &mut FfGuiApp) {
+    let l = app.lang();
+    let enabled = !app.upscale.running;
+    widgets::card(ui, |ui| {
+        widgets::step_title(ui, 3, tr(l, "Algoritmo", "Algorithm"));
+        ui.add_space(6.0);
+        ui.add_enabled_ui(enabled, |ui| {
+            let opts = &mut app.settings.video2x;
+            let options: Vec<(Processor, &str)> = Processor::ALL.iter().map(|p| (*p, processor_text(l, *p).0)).collect();
+            widgets::segmented(ui, &mut opts.processor, &options);
+            widgets::hint(ui, processor_text(l, opts.processor).1);
+            ui.add_space(6.0);
+
+            egui::Grid::new("v2x_algo").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                match opts.processor {
+                    Processor::RealEsrgan | Processor::RealCugan => {
+                        let (table, model) = if opts.processor == Processor::RealEsrgan {
+                            (REALESRGAN_MODELS, &mut opts.realesrgan_model)
+                        } else {
+                            (REALCUGAN_MODELS, &mut opts.realcugan_model)
+                        };
+                        widgets::grid_label(ui, tr(l, "Modello", "Model"));
+                        egui::ComboBox::from_id_salt("v2x_model")
+                            .selected_text(model.as_str())
+                            .width(220.0)
+                            .show_ui(ui, |ui| {
+                                for (id, _) in table {
+                                    ui.selectable_value(model, id.to_string(), format!("{}  —  {}", id, model_desc(l, id)));
+                                }
+                            });
+                        ui.end_row();
+
+                        let scales = upscaler::supported_scales(opts).unwrap_or(&[2, 3, 4]);
+                        widgets::grid_label(ui, tr(l, "Ingrandimento", "Scale"));
+                        ui.horizontal(|ui| {
+                            for s in [2u32, 3, 4] {
+                                let ok = scales.contains(&s);
+                                let r = ui.add_enabled(ok, egui::Button::new(format!("{}×", s)).selected(opts.scale == s));
+                                if r.clicked() {
+                                    opts.scale = s;
+                                }
+                            }
+                        });
+                        ui.end_row();
+
+                        if opts.processor == Processor::RealCugan {
+                            widgets::grid_label(ui, tr(l, "Riduzione rumore", "Denoise"));
+                            let levels = upscaler::realcugan_noise_levels(&opts.realcugan_model, opts.scale);
+                            egui::ComboBox::from_id_salt("v2x_noise")
+                                .selected_text(noise_label(l, opts.realcugan_noise))
+                                .width(220.0)
+                                .show_ui(ui, |ui| {
+                                    for n in levels {
+                                        ui.selectable_value(&mut opts.realcugan_noise, *n, format!("{} ({})", noise_label(l, *n), n));
+                                    }
+                                });
+                            ui.end_row();
+                        }
+                    }
+                    Processor::Libplacebo => {
+                        widgets::grid_label(ui, "Shader");
+                        egui::ComboBox::from_id_salt("v2x_shader")
+                            .selected_text(opts.libplacebo_shader.as_str())
+                            .width(220.0)
+                            .show_ui(ui, |ui| {
+                                for s in LIBPLACEBO_SHADERS {
+                                    ui.selectable_value(&mut opts.libplacebo_shader, s.to_string(), *s);
+                                }
+                            });
+                        ui.end_row();
+
+                        widgets::grid_label(ui, tr(l, "Dimensione", "Size"));
+                        ui.horizontal(|ui| {
+                            ui.radio_value(&mut opts.libplacebo_size_mode, SizeMode::Scale, tr(l, "Fattore", "Factor"));
+                            ui.radio_value(&mut opts.libplacebo_size_mode, SizeMode::Resolution, tr(l, "Risoluzione", "Resolution"));
+                        });
+                        ui.end_row();
+
+                        if opts.libplacebo_size_mode == SizeMode::Scale {
+                            widgets::grid_label(ui, tr(l, "Ingrandimento", "Scale"));
+                            ui.horizontal(|ui| {
+                                for s in [2u32, 3, 4] {
+                                    if ui.add(egui::Button::new(format!("{}×", s)).selected(opts.scale == s)).clicked() {
+                                        opts.scale = s;
+                                    }
+                                }
+                            });
+                        } else {
+                            widgets::grid_label(ui, tr(l, "Larghezza × altezza", "Width × height"));
+                            ui.horizontal(|ui| {
+                                ui.add(egui::DragValue::new(&mut opts.width).range(16..=16384).speed(8));
+                                ui.label("×");
+                                ui.add(egui::DragValue::new(&mut opts.height).range(16..=16384).speed(8));
+                                egui::ComboBox::from_id_salt("v2x_res_preset")
+                                    .selected_text(tr(l, "Preset", "Preset"))
+                                    .width(90.0)
+                                    .show_ui(ui, |ui| {
+                                        for (name, w, h) in [("1080p", 1920, 1080), ("1440p", 2560, 1440), ("4K UHD", 3840, 2160), ("8K", 7680, 4320)] {
+                                            if ui.selectable_label(opts.width == w && opts.height == h, name).clicked() {
+                                                opts.width = w;
+                                                opts.height = h;
+                                            }
+                                        }
+                                    });
+                            });
+                        }
+                        ui.end_row();
+                    }
+                    Processor::Rife => {
+                        widgets::grid_label(ui, tr(l, "Modello", "Model"));
+                        egui::ComboBox::from_id_salt("v2x_rife")
+                            .selected_text(opts.rife_model.as_str())
+                            .width(220.0)
+                            .show_ui(ui, |ui| {
+                                for m in RIFE_MODELS {
+                                    ui.selectable_value(&mut opts.rife_model, m.to_string(), *m);
+                                }
+                            });
+                        ui.end_row();
+
+                        widgets::grid_label(ui, tr(l, "Moltiplica FPS", "FPS multiplier"));
+                        ui.horizontal(|ui| {
+                            for m in [2u32, 3, 4] {
+                                if ui.add(egui::Button::new(format!("{}×", m)).selected(opts.frame_rate_mul == m)).clicked() {
+                                    opts.frame_rate_mul = m;
+                                }
+                            }
+                        });
+                        ui.end_row();
+
+                        widgets::grid_label(ui, tr(l, "Rilevamento cambi scena", "Scene-cut detection"));
+                        ui.add(egui::Slider::new(&mut opts.scene_thresh, 0.0..=100.0).step_by(1.0).suffix(" %"))
+                            .on_hover_text(tr(
+                                l,
+                                "Differenza tra fotogrammi oltre la quale si considera un cambio scena (e non si interpola). 100 = disattivato. Consigliato 10–20.",
+                                "Frame difference above which a scene cut is assumed (no interpolation). 100 = disabled. 10–20 recommended.",
+                            ));
+                        ui.end_row();
+                    }
+                }
+            });
+        });
+    });
+}
+
+/// Risoluzione/fps di uscita previsti, come testo riassuntivo.
+fn output_summary(app: &FfGuiApp) -> Option<String> {
+    let o = &app.settings.video2x;
+    let src = app.upscale.source.as_ref()?;
+    Some(match o.processor {
+        Processor::Rife => match src.fps {
+            Some(f) => {
+                format!("{:.3} ▶ {:.3} fps", f, f * o.frame_rate_mul as f64).replace(".000", "")
+            }
+            None => format!("{}× fps", o.frame_rate_mul),
+        },
+        Processor::Libplacebo if o.libplacebo_size_mode == SizeMode::Resolution => {
+            format!("{}×{}  ▶  {}×{}", src.width, src.height, o.width, o.height)
+        }
+        _ => format!(
+            "{}×{}  ▶  {}×{}",
+            src.width,
+            src.height,
+            src.width * o.scale,
+            src.height * o.scale
+        ),
+    })
+}
+
+/// Passaggio 4: uscita, codifica e opzioni avanzate.
+fn render_output(ui: &mut egui::Ui, app: &mut FfGuiApp) {
+    let l = app.lang();
+    let enabled = !app.upscale.running;
+    let auto_out = auto_output(app);
+    widgets::card(ui, |ui| {
+        widgets::step_title(ui, 4, tr(l, "Uscita e codifica", "Output and encoding"));
+        ui.add_space(6.0);
+
+        if let Some(summary) = output_summary(app) {
+            ui.horizontal(|ui| {
+                widgets::grid_label(ui, tr(l, "Risultato:", "Result:"));
+                ui.label(RichText::new(summary).strong().monospace());
+            });
+        }
+
+        // ---- file di uscita
+        ui.horizontal(|ui| {
+            widgets::grid_label(ui, tr(l, "File:", "File:"));
+            let shown = app.upscale.output_path.clone().or(auto_out.clone());
+            match shown {
+                Some(p) => {
+                    let name = p
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    ui.label(RichText::new(name).monospace())
+                        .on_hover_text(p.display().to_string());
+                    if app.upscale.output_path.is_none() {
+                        widgets::badge(ui, "auto", super::theme::accent(ui));
+                    }
+                }
+                None => widgets::hint(
+                    ui,
+                    tr(l, "(scegli prima il video)", "(choose the video first)"),
+                ),
+            }
+        });
+        ui.add_enabled_ui(enabled, |ui| {
+            ui.horizontal(|ui| {
+                if ui.button(tr(l, "💾 Salva come…", "💾 Save as…")).clicked() {
+                    let mut dlg =
+                        rfd::FileDialog::new().add_filter("Video", &["mkv", "mp4", "mov"]);
+                    if let Some(p) = &auto_out {
+                        if let Some(dir) = p.parent() {
+                            dlg = dlg.set_directory(dir);
+                        }
+                        if let Some(n) = p.file_name() {
+                            dlg = dlg.set_file_name(n.to_string_lossy());
+                        }
+                    }
+                    if let Some(file) = dlg.save_file() {
+                        app.upscale.output_path = Some(file);
+                    }
+                }
+                if app.upscale.output_path.is_some()
+                    && ui
+                        .button(tr(l, "Nome automatico", "Automatic name"))
+                        .clicked()
+                {
+                    app.upscale.output_path = None;
+                }
+            });
+        });
+
+        ui.add_space(4.0);
+        ui.separator();
+        ui.add_space(2.0);
+
+        ui.add_enabled_ui(enabled, |ui| {
+            let opts = &mut app.settings.video2x;
+            egui::Grid::new("v2x_enc").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                widgets::grid_label(ui, tr(l, "Encoder", "Encoder"));
+                let current_desc = ENCODERS.iter().find(|(c, _)| *c == opts.codec).map(|(_, d)| *d).unwrap_or("");
+                egui::ComboBox::from_id_salt("v2x_codec")
+                    .selected_text(format!("{}  ·  {}", opts.codec, current_desc))
+                    .width(280.0)
+                    .show_ui(ui, |ui| {
+                        for (c, d) in ENCODERS {
+                            ui.selectable_value(&mut opts.codec, c.to_string(), format!("{}  —  {}", c, d));
+                        }
+                    });
+                ui.end_row();
+
+                let (qmin, qmax) = upscaler::quality_range(&opts.codec);
+                widgets::grid_label(ui, tr(l, "Qualità", "Quality"));
+                ui.vertical(|ui| {
+                    ui.add(egui::Slider::new(&mut opts.quality, qmin..=qmax).text(tr(l, "CRF/CQ", "CRF/CQ")));
+                    widgets::hint(ui, tr(l, "Più basso = qualità migliore e file più grande (16–20 consigliato).", "Lower = better quality and bigger file (16–20 recommended)."));
+                });
+                ui.end_row();
+
+                let presets = upscaler::encoder_presets(&opts.codec);
+                if !presets.is_empty() {
+                    widgets::grid_label(ui, tr(l, "Velocità", "Speed"));
+                    egui::ComboBox::from_id_salt("v2x_preset")
+                        .selected_text(opts.preset.as_str())
+                        .width(140.0)
+                        .show_ui(ui, |ui| {
+                            for p in presets {
+                                ui.selectable_value(&mut opts.preset, p.to_string(), *p);
+                            }
+                        })
+                        .response
+                        .on_hover_text(tr(l, "Preset più lenti = file più piccoli a parità di qualità.", "Slower presets = smaller files at the same quality."));
+                    ui.end_row();
+                }
+
+                widgets::grid_label(ui, tr(l, "Copia tracce", "Copy tracks"));
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut opts.copy_audio, tr(l, "Audio", "Audio"));
+                    ui.checkbox(&mut opts.copy_subtitles, tr(l, "Sottotitoli", "Subtitles"));
+                });
+                ui.end_row();
+            });
+
+            ui.add_space(4.0);
+            egui::CollapsingHeader::new(RichText::new(tr(l, "⚙ Avanzate: GPU, decodifica, argomenti extra", "⚙ Advanced: GPU, decoding, extra arguments")).strong())
+                .id_salt("v2x_advanced")
+                .show(ui, |ui| render_advanced(ui, app));
+        });
+    });
+}
+
+fn render_advanced(ui: &mut egui::Ui, app: &mut FfGuiApp) {
+    let l = app.lang();
+    // Risultato della ricerca GPU (in background).
+    if let Some(rx) = &app.upscale.devices_rx {
+        if let Ok(res) = rx.try_recv() {
+            app.upscale.devices = Some(res);
+            app.upscale.devices_rx = None;
+        }
+    }
+    let bin = binary(app);
+    let opts = &mut app.settings.video2x;
+    egui::Grid::new("v2x_adv")
+        .num_columns(2)
+        .spacing([12.0, 8.0])
+        .show(ui, |ui| {
+            widgets::grid_label(ui, tr(l, "GPU (Vulkan)", "GPU (Vulkan)"));
+            ui.horizontal(|ui| {
+                match &app.upscale.devices {
+                    Some(Ok(list)) if !list.is_empty() => {
+                        let sel = list
+                            .get(opts.device as usize)
+                            .cloned()
+                            .unwrap_or_else(|| format!("#{}", opts.device));
+                        egui::ComboBox::from_id_salt("v2x_device")
+                            .selected_text(sel)
+                            .width(240.0)
+                            .show_ui(ui, |ui| {
+                                for (i, d) in list.iter().enumerate() {
+                                    ui.selectable_value(&mut opts.device, i as u32, d);
+                                }
+                            });
+                    }
+                    _ => {
+                        ui.add(
+                            egui::DragValue::new(&mut opts.device)
+                                .range(0..=15)
+                                .prefix("#"),
+                        );
+                    }
+                }
+                let searching = app.upscale.devices_rx.is_some();
+                if searching {
+                    ui.spinner();
+                } else if ui.button(tr(l, "🔍 Rileva", "🔍 Detect")).clicked() {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    app.upscale.devices_rx = Some(rx);
+                    std::thread::spawn(move || {
+                        let _ = tx.send(upscaler::list_devices(&bin));
+                    });
+                }
+            });
+            ui.end_row();
+            if let Some(Err(e)) = &app.upscale.devices {
+                ui.label("");
+                ui.label(RichText::new(e).small().color(WARN));
+                ui.end_row();
+            }
+
+            widgets::grid_label(ui, tr(l, "Decodifica HW", "HW decoding"));
+            let hw: &[&str] = if cfg!(windows) {
+                &["none", "d3d11va", "dxva2", "cuda", "qsv", "vulkan"]
+            } else {
+                &["none", "vaapi", "cuda", "qsv", "vulkan"]
+            };
+            egui::ComboBox::from_id_salt("v2x_hwaccel")
+                .selected_text(opts.hwaccel.as_str())
+                .width(140.0)
+                .show_ui(ui, |ui| {
+                    for h in hw {
+                        ui.selectable_value(&mut opts.hwaccel, h.to_string(), *h);
+                    }
+                });
+            ui.end_row();
+
+            widgets::grid_label(ui, tr(l, "Formato pixel", "Pixel format"));
+            ui.add(
+                egui::TextEdit::singleline(&mut opts.pix_fmt)
+                    .desired_width(140.0)
+                    .hint_text(tr(l, "automatico", "automatic")),
+            );
+            ui.end_row();
+
+            widgets::grid_label(ui, tr(l, "Argomenti extra", "Extra arguments"));
+            ui.add(
+                egui::TextEdit::singleline(&mut opts.extra_args)
+                    .desired_width(260.0)
+                    .hint_text("-e tune=film --log-level debug"),
+            );
+            ui.end_row();
         });
 }
 
-fn start_video2x_session(app: &mut crate::app::FfGuiApp) {
-    let st = &mut app.veyra;
-    st.v2x_error = None;
-    st.v2x_percent = None;
-    st.v2x_log_tail.clear();
+/// Avvio, progresso, anteprima comando e log.
+fn render_run(ui: &mut egui::Ui, app: &mut FfGuiApp) {
+    let l = app.lang();
+    let params = current_params(app);
+    let mut problems = upscaler::validate_options(&app.settings.video2x);
+    let available = app
+        .upscale
+        .avail_cache
+        .as_ref()
+        .map(|(_, a)| *a)
+        .unwrap_or(false);
+    if app.upscale.input.is_none() {
+        problems.insert(
+            0,
+            tr(
+                l,
+                "Scegli il video sorgente (passaggio 1).",
+                "Choose the source video (step 1).",
+            )
+            .to_string(),
+        );
+    }
+    if !available {
+        problems.push(tr(l, "Video2X non disponibile.", "Video2X not available.").to_string());
+    }
 
-    let input = match st.upscale_input.clone() {
-        Some(f) => f,
-        None => {
-            st.v2x_error = Some("Scegli prima il video da migliorare".into());
-            return;
+    widgets::card(ui, |ui| {
+        widgets::section_title(ui, tr(l, "Avvio", "Run"));
+        ui.add_space(6.0);
+
+        if app.upscale.running {
+            let p = app.upscale.percent.unwrap_or(0.0);
+            let mut text = format!("{:.1}%", p);
+            if let (Some(start), true) = (app.upscale.started, p > 0.5) {
+                let el = start.elapsed().as_secs_f64();
+                let eta = el * (100.0 - p) / p;
+                text = format!(
+                    "{:.1}%  ·  {} {}  ·  {} {}",
+                    p,
+                    tr(l, "trascorso", "elapsed"),
+                    format_duration(el),
+                    tr(l, "rimanente ~", "remaining ~"),
+                    format_duration(eta)
+                );
+            }
+            ui.add(
+                egui::ProgressBar::new((p / 100.0).clamp(0.0, 1.0) as f32)
+                    .text(text)
+                    .animate(app.upscale.percent.is_none()),
+            );
+            ui.add_space(6.0);
+            if widgets::danger_button(ui, tr(l, "⏹ Ferma", "⏹ Stop")).clicked() {
+                app.upscale.stop();
+            }
+        } else {
+            for p in &problems {
+                widgets::callout(ui, WARN, p);
+                ui.add_space(2.0);
+            }
+            ui.horizontal(|ui| {
+                if widgets::primary_button(
+                    ui,
+                    tr(l, "▶ Avvia upscaling", "▶ Start upscaling"),
+                    problems.is_empty(),
+                )
+                .clicked()
+                {
+                    start(app);
+                }
+                if let Some(done) = app.upscale.last_done.clone() {
+                    if ui
+                        .button(tr(l, "🎬 Apri in File Singolo", "🎬 Open in Single File"))
+                        .on_hover_text(done.display().to_string())
+                        .clicked()
+                    {
+                        app.open_file(done);
+                        app.active_tab = crate::app::MainTab::SingleFile;
+                    }
+                }
+            });
         }
+
+        if let Some(err) = &app.upscale.error {
+            ui.add_space(4.0);
+            widgets::callout(ui, ERR, &format!("⚠ {}", err));
+        }
+        if let (Some(done), false) = (&app.upscale.last_done, app.upscale.running) {
+            ui.add_space(4.0);
+            widgets::callout(
+                ui,
+                OK,
+                &format!("✔ {} {}", tr(l, "Completato:", "Done:"), done.display()),
+            );
+        }
+
+        // ---- anteprima del comando
+        if let Some(params) = &params {
+            ui.add_space(6.0);
+            let cmd = command_line(params);
+            egui::CollapsingHeader::new(
+                RichText::new(tr(l, "Comando video2x", "video2x command")).strong(),
+            )
+            .id_salt("v2x_cmd")
+            .default_open(false)
+            .show(ui, |ui| {
+                egui::Frame::new()
+                    .fill(ui.visuals().extreme_bg_color)
+                    .corner_radius(6)
+                    .inner_margin(8)
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.add(egui::Label::new(RichText::new(&cmd).monospace().small()).wrap());
+                    });
+                if ui.button(tr(l, "📋 Copia", "📋 Copy")).clicked() {
+                    ui.ctx().copy_text(cmd.clone());
+                }
+            });
+        }
+
+        // ---- log
+        egui::CollapsingHeader::new(
+            RichText::new(format!("Log ({})", app.upscale.log_tail.len())).strong(),
+        )
+        .id_salt("v2x_log_hdr")
+        .default_open(app.upscale.running)
+        .show(ui, |ui| {
+            egui::Frame::new()
+                .fill(ui.visuals().extreme_bg_color)
+                .corner_radius(6)
+                .inner_margin(8)
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("v2x_log")
+                        .max_height(180.0)
+                        .auto_shrink([false, true])
+                        .stick_to_bottom(true)
+                        .show(ui, |ui| {
+                            if app.upscale.log_tail.is_empty() {
+                                widgets::hint(ui, tr(l, "(vuoto)", "(empty)"));
+                            }
+                            for line in &app.upscale.log_tail {
+                                ui.label(RichText::new(line).small().monospace());
+                            }
+                        });
+                });
+        });
+    });
+}
+
+// ============================================================== logica ======
+
+fn format_duration(s: f64) -> String {
+    let s = s.max(0.0).round() as u64;
+    let (h, m, sec) = (s / 3600, (s % 3600) / 60, s % 60);
+    if h > 0 {
+        format!("{}:{:02}:{:02}", h, m, sec)
+    } else {
+        format!("{}:{:02}", m, sec)
+    }
+}
+
+/// Riga di comando leggibile (argomenti con spazi tra virgolette).
+fn command_line(p: &Video2xParams) -> String {
+    std::iter::once(p.binary.clone())
+        .chain(upscaler::build_video2x_args(p))
+        .map(|a| {
+            if a.contains(char::is_whitespace) || a.is_empty() {
+                format!("\"{}\"", a)
+            } else {
+                a
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Nome automatico: `<nome>_<suffisso>.<ext>` nella cartella di output
+/// predefinita o accanto al sorgente.
+fn auto_output(app: &FfGuiApp) -> Option<PathBuf> {
+    let input = app.upscale.input.as_ref()?;
+    let o = &app.settings.video2x;
+    let stem = input
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "video".into());
+    let suffix = match o.processor {
+        Processor::Rife => format!("{}xfps", o.frame_rate_mul),
+        Processor::Libplacebo if o.libplacebo_size_mode == SizeMode::Resolution => {
+            format!("{}p", o.height)
+        }
+        _ => format!("x{}", o.scale),
     };
-    let output = st.v2x_output_path.clone().unwrap_or_else(|| default_v2x_output(&input));
-
-    let binary = app
+    let ext = input
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .filter(|e| matches!(e.as_str(), "mp4" | "mkv" | "mov"))
+        .unwrap_or_else(|| "mkv".into());
+    let dir = app
         .settings
-        .video2x_path
-        .as_deref()
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "video2x".to_string());
+        .default_output_dir
+        .clone()
+        .unwrap_or_else(|| input.parent().unwrap_or(Path::new(".")).to_path_buf());
+    Some(dir.join(format!("{}_{}.{}", stem, suffix, ext)))
+}
 
-    let params = ffgui_core::upscaler::Video2xParams {
-        binary,
+fn current_params(app: &FfGuiApp) -> Option<Video2xParams> {
+    let input = app.upscale.input.clone()?;
+    let output = app
+        .upscale
+        .output_path
+        .clone()
+        .or_else(|| auto_output(app))?;
+    Some(Video2xParams {
+        binary: binary(app),
         input,
         output,
-        processor: if st.v2x_processor.trim().is_empty() {
-            None
-        } else {
-            Some(st.v2x_processor.clone())
-        },
-        scale: Some(st.v2x_scale),
-        extra_args: st.v2x_extra_args.split_whitespace().map(|s| s.to_string()).collect(),
-    };
-    st.v2x_output_used = Some(params.output.clone());
+        source_size: app.upscale.source.as_ref().map(|s| (s.width, s.height)),
+        options: app.settings.video2x.clone(),
+    })
+}
 
-    match ffgui_core::upscaler::start_video2x(&params) {
+fn save_settings(app: &mut FfGuiApp) {
+    match ffgui_core::storage::Storage::save_settings(&app.settings) {
+        Ok(()) => app.upscale.settings_dirty = false,
+        Err(e) => app.set_toast(format!("Impossibile salvare le impostazioni: {}", e)),
+    }
+}
+
+/// Salva le opzioni se modificate (chiamata alla chiusura dell'app).
+pub fn flush_settings(app: &mut FfGuiApp) {
+    if app.upscale.settings_dirty {
+        save_settings(app);
+    }
+}
+
+fn start(app: &mut FfGuiApp) {
+    flush_settings(app);
+    let Some(params) = current_params(app) else {
+        return;
+    };
+    let st = &mut app.upscale;
+    st.error = None;
+    st.percent = None;
+    st.last_done = None;
+    st.log_tail.clear();
+    st.log_tail.push(format!("$ {}", command_line(&params)));
+    st.output_used = Some(params.output.clone());
+    match upscaler::start_video2x(&params) {
         Ok((ctrl, rx)) => {
-            st.v2x_ctrl = Some(ctrl);
-            st.v2x_rx = Some(rx);
-            st.v2x_running = true;
+            st.ctrl = Some(ctrl);
+            st.rx = Some(rx);
+            st.running = true;
+            st.started = Some(Instant::now());
         }
-        Err(e) => {
-            st.v2x_error = Some(e);
+        Err(e) => st.error = Some(e),
+    }
+}
+
+/// Drena gli eventi di Video2X e del probe. PUBBLICA e chiamata da `update()`
+/// a ogni frame, NON solo quando la tab è attiva: altrimenti con
+/// un'elaborazione in background i canali mpsc crescono illimitati e lo stato
+/// mostrato resta congelato.
+pub fn poll_events(ctx: &egui::Context, app: &mut FfGuiApp) {
+    // ---- probe del sorgente
+    if let Some(rx) = &app.upscale.probe_rx {
+        if let Ok(res) = rx.try_recv() {
+            let st = &mut app.upscale;
+            st.probe_rx = None;
+            st.probing = false;
+            match res {
+                Ok(probe) => match probe
+                    .video_streams()
+                    .into_iter()
+                    .find(|s| !s.is_attached_pic)
+                {
+                    Some(v) => {
+                        st.source = Some(SourceInfo {
+                            width: v.width.unwrap_or(0),
+                            height: v.height.unwrap_or(0),
+                            fps: v.fps,
+                            duration_s: probe.duration_s.or(v.duration_s),
+                            codec: v.codec_name.clone(),
+                        })
+                    }
+                    None => st.source_error = Some("nessuna traccia video".into()),
+                },
+                Err(e) => st.source_error = Some(e),
+            }
+            ctx.request_repaint();
+        }
+    }
+
+    // ---- eventi di video2x
+    let mut events = Vec::new();
+    if let Some(ref rx) = app.upscale.rx {
+        while let Ok(ev) = rx.try_recv() {
+            events.push(ev);
+        }
+    }
+    if events.is_empty() {
+        return;
+    }
+    let st = &mut app.upscale;
+    for ev in events {
+        match ev {
+            Event::Log { line, .. } => push_log(st, line),
+            Event::Progress { percent, .. } => {
+                if let Some(p) = percent {
+                    st.percent = Some(p);
+                }
+            }
+            Event::Finished { exit_code } => {
+                if exit_code == 0 {
+                    push_log(st, "video2x terminato con successo".to_string());
+                    st.last_done = st.output_used.clone();
+                    app.toast_message = Some(("Upscaling completato".into(), Instant::now()));
+                } else {
+                    // Uscita != 0: il file può essere incompleto, lo
+                    // marchiamo per non confonderlo con un output finito.
+                    st.error = Some(format!(
+                        "video2x è terminato con errore (exit {}): controlla il log",
+                        exit_code
+                    ));
+                    mark_output_partial(st, &mut app.toast_message, exit_code);
+                }
+                st.percent = None;
+                st.running = false;
+            }
+            Event::Failed { reason } => {
+                // Il cancel volontario arriva come Failed: non è un errore
+                // da mostrare in rosso, è l'azione dell'utente.
+                let cancelled = st.ctrl.as_ref().map(|c| c.is_cancelled()).unwrap_or(false);
+                if cancelled {
+                    push_log(st, "elaborazione annullata dall'utente".to_string());
+                    mark_output_partial(st, &mut app.toast_message, 0);
+                } else {
+                    st.error = Some(reason.clone());
+                    push_log(st, format!("ERRORE: {}", reason));
+                }
+                st.percent = None;
+                st.running = false;
+            }
+        }
+    }
+    ctx.request_repaint();
+}
+
+/// Rinomina l'output incompleto in `*.partial` (se esiste) e avvisa con un
+/// log + toast. `exit_code` 0 = annullato dall'utente, altro = errore.
+fn mark_output_partial(
+    st: &mut UpscaleState,
+    toast: &mut Option<(String, Instant)>,
+    exit_code: i32,
+) {
+    if let Some(ref out) = st.output_used {
+        if out.is_file() {
+            let partial = out.with_extension(format!(
+                "{}partial",
+                out.extension()
+                    .map(|e| format!("{}.", e.to_string_lossy()))
+                    .unwrap_or_default()
+            ));
+            match std::fs::rename(out, &partial) {
+                Ok(()) => {
+                    let msg = format!("Output incompleto rinominato in {}", partial.display());
+                    push_log(st, msg.clone());
+                    *toast = Some((
+                        if exit_code == 0 {
+                            format!("Elaborazione annullata: {}", msg)
+                        } else {
+                            format!("video2x è terminato con errore (exit {}): {}", exit_code, msg)
+                        },
+                        Instant::now(),
+                    ));
+                }
+                Err(e) => push_log(
+                    st,
+                    format!("ATTENZIONE: l'output {} potrebbe essere incompleto (rinominare in .partial: {})", out.display(), e),
+                ),
+            }
         }
     }
 }
 
-/// Output predefinito per Video2X: `<input>-upscaled.<ext>` accanto all'input.
-fn default_v2x_output(input: &std::path::Path) -> PathBuf {
-    let stem = input.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let ext = input
-        .extension()
-        .map(|e| e.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "mp4".into());
-    input.with_file_name(format!("{}-upscaled.{}", stem, ext))
+fn push_log(state: &mut UpscaleState, line: String) {
+    if state.log_tail.len() > 300 {
+        state.log_tail.remove(0);
+    }
+    state.log_tail.push(line);
 }

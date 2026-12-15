@@ -8,3 +8,4 @@ pub mod settings_dialog;
 pub mod upscale_panel;
 pub mod theme;
 pub mod i18n;
+pub mod widgets;

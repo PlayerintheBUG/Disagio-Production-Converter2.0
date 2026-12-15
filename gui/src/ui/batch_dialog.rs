@@ -75,9 +75,9 @@ pub fn render_batch_page(ui: &mut egui::Ui, app: &mut FfGuiApp) {
 // 1. SORGENTE & TIPI DI FILE
 // ---------------------------------------------------------------------------
 fn render_source_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
-    ui.group(|ui| {
+    crate::ui::widgets::card(ui, |ui| {
         ui.horizontal(|ui| {
-            ui.heading(RichText::new("1. SORGENTE").color(Color32::from_rgb(0, 180, 255)));
+            crate::ui::widgets::step_title(ui, 1, "Sorgente");
             if app.is_batch_scanning {
                 ui.spinner();
                 ui.colored_label(Color32::from_rgb(100, 200, 255), "Scansione...");
@@ -187,12 +187,12 @@ fn render_profiles_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
     let video_summary = app.batch_settings.profiles.get(&MediaKind::Video).map(|p| p.describe(&app.catalog));
     let audio_summary = app.batch_settings.profiles.get(&MediaKind::Audio).map(|p| p.describe(&app.catalog));
 
-    ui.group(|ui| {
-        ui.heading(RichText::new("2. IMPOSTAZIONI PER TIPO").color(Color32::from_rgb(0, 180, 255)));
+    crate::ui::widgets::card(ui, |ui| {
+        crate::ui::widgets::step_title(ui, 2, "Impostazioni per tipo");
         ui.add_space(4.0);
 
         // --- VIDEO PROFILE ---
-        ui.group(|ui| {
+        crate::ui::widgets::card(ui, |ui| {
             let mut set_profile: Option<BatchProfile> = None;
             let mut do_copy_main = false;
 
@@ -291,7 +291,7 @@ fn render_profiles_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
         ui.add_space(4.0);
 
         // --- AUDIO PROFILE ---
-        ui.group(|ui| {
+        crate::ui::widgets::card(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("🎵 Audio").strong());
                 if let Some(ref summary) = audio_summary {
@@ -349,7 +349,7 @@ fn render_profiles_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
         ui.add_space(4.0);
 
         // --- IMAGE PROFILE ---
-        ui.group(|ui| {
+        crate::ui::widgets::card(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("🖼 Immagini").strong());
                 if let Some(prof) = app.batch_settings.profiles.get_mut(&MediaKind::Image) {
@@ -386,8 +386,8 @@ fn render_profiles_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
 // 3. DESTINAZIONE & NOMI
 // ---------------------------------------------------------------------------
 fn render_destination_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
-    ui.group(|ui| {
-        ui.heading(RichText::new("3. DESTINAZIONE").color(Color32::from_rgb(0, 180, 255)));
+    crate::ui::widgets::card(ui, |ui| {
+        crate::ui::widgets::step_title(ui, 3, "Destinazione");
         ui.add_space(4.0);
 
         ui.horizontal(|ui| {
@@ -470,9 +470,9 @@ fn render_destination_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
 // RIGHT COLUMN: PIANO LIVE
 // ---------------------------------------------------------------------------
 fn render_plan_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
-    ui.group(|ui| {
+    crate::ui::widgets::card(ui, |ui| {
         ui.horizontal(|ui| {
-            ui.heading(RichText::new("PIANO DI CONVERSIONE (LIVE)").color(Color32::from_rgb(0, 180, 255)));
+            crate::ui::widgets::section_title(ui, "Piano di conversione (live)");
             if let Some(ref plan) = app.batch_plan_v2 {
                 ui.label(RichText::new(format!("({} elementi)", plan.items.len())).small().color(Color32::GRAY));
             }
@@ -557,8 +557,8 @@ fn render_plan_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
 // RIGHT COLUMN: RIEPILOGO & CONTROLLO DISCO
 // ---------------------------------------------------------------------------
 fn render_summary_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
-    ui.group(|ui| {
-        ui.heading(RichText::new("RIEPILOGO & SPAZIO").color(Color32::from_rgb(0, 180, 255)));
+    crate::ui::widgets::card(ui, |ui| {
+        crate::ui::widgets::section_title(ui, "Riepilogo e spazio");
         ui.add_space(2.0);
 
         let Some(ref plan) = app.batch_plan_v2 else {
@@ -596,9 +596,9 @@ fn render_summary_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
 // RIGHT COLUMN: ANTEPRIMA COMANDO
 // ---------------------------------------------------------------------------
 fn render_cmd_preview_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
-    ui.group(|ui| {
+    crate::ui::widgets::card(ui, |ui| {
         ui.horizontal(|ui| {
-            ui.heading(RichText::new("ANTEPRIMA COMANDO FFMPEG").color(Color32::from_rgb(0, 180, 255)));
+            crate::ui::widgets::section_title(ui, "Anteprima comando FFmpeg");
             if app.settings.gpu_enabled {
                 ui.colored_label(Color32::from_rgb(100, 220, 150), RichText::new("⚡ GPU").small().strong());
             }
@@ -644,8 +644,8 @@ fn render_cmd_preview_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
 // RIGHT COLUMN: CONTROLLI DI ESECUZIONE & AVVIO
 // ---------------------------------------------------------------------------
 fn render_execution_controls(ui: &mut egui::Ui, app: &mut FfGuiApp) {
-    ui.group(|ui| {
-        ui.heading(RichText::new("ESECUZIONE").color(Color32::from_rgb(0, 180, 255)));
+    crate::ui::widgets::card(ui, |ui| {
+        crate::ui::widgets::section_title(ui, "Esecuzione");
         ui.add_space(4.0);
 
         ui.horizontal(|ui| {

@@ -437,7 +437,6 @@ mod tests {
     use crate::model::OutStream;
     use serde_json::json;
     use std::collections::HashMap;
-    use std::process::Command;
 
     fn compact(job: &Job, catalog: &Catalog, hw: Option<&str>, input: Option<&InputSummary>) -> CompactCommand {
         let args = CommandBuilder::build_with_options(job, catalog, None, hw);

@@ -44,36 +44,23 @@ pub struct AppSettings {
     /// Audio bitrate mode for the single-file panel
     #[serde(default)]
     pub audio_quality: AudioQualityMode,
-    /// Cartella di Veyra (con Veyra.exe) per il pannello di upscaling Proton
-    #[serde(default)]
-    pub veyra_dir: Option<PathBuf>,
-    /// Override del percorso di Proton per il pannello di upscaling
-    #[serde(default)]
-    pub proton_dir: Option<PathBuf>,
-    /// Cartella del layer VBridge compilato (libvbridge.so + manifest)
-    #[serde(default)]
-    pub vbridge_layer_dir: Option<PathBuf>,
     /// Tema della GUI (id tra quelli in gui::ui::theme::THEMES)
     #[serde(default = "default_theme")]
     pub theme: String,
     /// Lingua della GUI ("it" | "en")
     #[serde(default = "default_ui_language")]
     pub ui_language: String,
-    /// Motore di upscaling preferito: "veyra" (Proton/RTX) o "video2x" (nativo).
-    /// Entrambi sono opzionali: il programma funziona anche con solo FFmpeg.
-    #[serde(default = "default_upscaler_engine")]
-    pub upscaler_engine: String,
     /// Percorso del binario video2x; se None si assume che sia nel PATH.
+    /// Video2X è opzionale: il programma funziona anche con solo FFmpeg.
     #[serde(default)]
     pub video2x_path: Option<PathBuf>,
-}
-
-fn default_upscaler_engine() -> String {
-    "veyra".to_string()
+    /// Ultima configurazione usata nel pannello Upscaling (Video2X).
+    #[serde(default)]
+    pub video2x: crate::upscaler::Video2xOptions,
 }
 
 fn default_theme() -> String {
-    "midnight".to_string()
+    "studio".to_string()
 }
 
 fn default_ui_language() -> String {
@@ -133,13 +120,10 @@ impl Default for AppSettings {
             max_gpu_sessions: default_max_gpu_sessions(),
             video_quality: QualityMode::default(),
             audio_quality: AudioQualityMode::default(),
-            veyra_dir: None,
-            proton_dir: None,
-            vbridge_layer_dir: None,
             theme: default_theme(),
             ui_language: default_ui_language(),
-            upscaler_engine: default_upscaler_engine(),
             video2x_path: None,
+            video2x: crate::upscaler::Video2xOptions::default(),
         }
     }
 }
@@ -227,24 +211,13 @@ impl Storage {
         Self::config_dir().join("settings.json")
     }
 
-    /// Normalizza il valore di `upscaler_engine` letto dal disco: accetta solo
-    /// "veyra" e "video2x" (trim + minuscole); qualsiasi altro valore corrotto
-    /// torna al default "veyra" senza riscrivere il file.
-    pub fn normalize_upscaler_engine(settings: &mut AppSettings) {
-        let engine = settings.upscaler_engine.trim().to_lowercase();
-        settings.upscaler_engine = match engine.as_str() {
-            "video2x" => "video2x".to_string(),
-            _ => "veyra".to_string(),
-        };
-    }
-
     pub fn load_settings() -> AppSettings {
         let path = Self::settings_file_path();
         if path.exists() {
             if let Ok(content) = fs::read_to_string(&path) {
                 match serde_json::from_str::<AppSettings>(&content) {
                     Ok(mut settings) => {
-                        Self::normalize_upscaler_engine(&mut settings);
+                        crate::upscaler::normalize_options(&mut settings.video2x);
                         return settings;
                     }
                     Err(e) => {
@@ -369,23 +342,20 @@ mod tests {
     fn test_settings_backward_compat_theme_language() {
         let old = r#"{"log_level": "warning"}"#;
         let deserialized: AppSettings = serde_json::from_str(old).unwrap();
-        assert_eq!(deserialized.theme, "midnight");
+        assert_eq!(deserialized.theme, "studio");
         assert_eq!(deserialized.ui_language, "it");
         // retrocompatibilità dei campi upscaling aggiunti dopo
-        assert_eq!(deserialized.upscaler_engine, "veyra");
         assert_eq!(deserialized.video2x_path, None);
+        assert_eq!(deserialized.video2x, crate::upscaler::Video2xOptions::default());
     }
 
+    /// I campi Veyra/Proton e `upscaler_engine` delle versioni precedenti
+    /// devono essere ignorati senza far fallire il caricamento.
     #[test]
-    fn test_upscaler_engine_normalization() {
-        let mut s = AppSettings::default();
-        s.upscaler_engine = "  Video2X ".into();
-        Storage::normalize_upscaler_engine(&mut s);
-        assert_eq!(s.upscaler_engine, "video2x");
-
-        s.upscaler_engine = "valore-corrotto".into();
-        Storage::normalize_upscaler_engine(&mut s);
-        assert_eq!(s.upscaler_engine, "veyra");
+    fn test_settings_ignore_removed_veyra_fields() {
+        let old = r#"{"veyra_dir": "/x", "proton_dir": null, "vbridge_layer_dir": "/y", "upscaler_engine": "veyra"}"#;
+        let s: AppSettings = serde_json::from_str(old).unwrap();
+        assert_eq!(s.log_level, "info");
     }
 
     #[test]

@@ -1,15 +1,16 @@
 mod app;
 mod ui;
 
-use app::FfGuiApp;
-use eframe::egui::{self, Color32, RichText};
+use app::{FfGuiApp, MainTab};
+use eframe::egui::{self, RichText};
 use std::time::Duration;
+use ui::widgets;
 
 fn main() -> eframe::Result<()> {
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1240.0, 840.0])
-            .with_min_inner_size([960.0, 640.0])
+            .with_inner_size([1320.0, 860.0])
+            .with_min_inner_size([1000.0, 660.0])
             .with_title("ffgui - FFmpeg GUI"),
         ..Default::default()
     };
@@ -22,231 +23,192 @@ fn main() -> eframe::Result<()> {
 }
 
 impl eframe::App for FfGuiApp {
-    /// Chiusura dell'app (Drop alla fine dello shutdown): ferma le sessioni di
-    /// upscaling per non lasciare processi orfani (Proton/Veyra, encoder NVENC,
-    /// video2x e i suoi worker) che continuerebbero a scrivere l'output.
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Poll runner events & async tasks
         self.poll_runner_events();
         self.poll_probe();
         self.poll_gpu_detection();
         self.poll_batch_scan();
-        // Eventi di upscaling (Veyra e Video2X) anche FUORI dalla loro tab:
-        // senza drain i canali mpsc crescono illimitati e la sessione resta
-        // invisibile/congelata finché non si torna sul pannello.
+        // Eventi di upscaling anche FUORI dalla sua tab: senza drain i canali
+        // mpsc crescono illimitati e lo stato resta congelato.
         ui::upscale_panel::poll_events(ctx, self);
 
-        // Repaint periodically while a job is running or background tasks active (Section 3.2)
+        // Repaint periodico mentre ci sono lavori o attività in background
         if self.is_running
             || self.is_probing
             || self.is_detecting_gpu
             || self.rx_events.is_some()
             || !self.running_tasks.is_empty()
             || self.is_batch_scanning
-            // sessioni di upscaling attive: progresso/logs anche su altre tab
-            || self.veyra.session_alive
-            || self.veyra.v2x_running
+            || self.upscale.running
+            || self.upscale.probing
         {
             ctx.request_repaint_after(Duration::from_millis(50));
         }
 
-        // Handle drag and drop files or folders
-        ctx.input(|i| {
-            if let Some(file) = i.raw.dropped_files.first() {
-                if let Some(ref path) = file.path {
-                    if path.is_dir() {
-                        self.batch_settings.source.folder = path.clone();
-                        self.active_tab = app::MainTab::Batch;
-                        self.trigger_batch_scan();
-                    } else {
-                        self.open_file(path.clone());
-                        self.active_tab = app::MainTab::SingleFile;
-                    }
+        // Drag & drop: cartella → Batch; file → tab Upscaling se è quella
+        // attiva, altrimenti File Singolo.
+        let dropped = ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone()));
+        if let Some(path) = dropped {
+            if path.is_dir() {
+                self.batch_settings.source.folder = path;
+                self.active_tab = MainTab::Batch;
+                self.trigger_batch_scan();
+            } else if self.active_tab == MainTab::Upscaling {
+                if !self.upscale.running {
+                    let ffprobe = self.ffprobe_bin();
+                    self.upscale.set_input(path, ffprobe);
                 }
+            } else {
+                self.open_file(path);
+                self.active_tab = MainTab::SingleFile;
             }
-        });
+        }
 
-        // Etichette tradotte (calcolate prima dei borrow mutabili)
-        let lbl_tagline = self.t("app.tagline");
-        let lbl_tab_single = self.t("tab.single");
-        let lbl_tab_batch = self.t("tab.batch");
-        // L'etichetta della tab upscaling mostra sempre il motore attivo
-        // (Veyra o Video2X), così la selezione fatta nel pannello è visibile.
-        let lbl_tab_upscale = {
-            let engine = if self.settings.upscaler_engine == "video2x" { "Video2X" } else { "Veyra" };
-            RichText::new(format!("{} · {}", self.t("tab.upscaling"), engine)).strong()
-        };
-        let lbl_settings = self.t("btn.settings");
-        let lbl_show_term = self.t("btn.show_terminal");
-        let lbl_hide_term = self.t("btn.hide_terminal");
+        self.render_header(ctx);
 
-        // Top Header
-        egui::TopBottomPanel::top("top_header").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading(RichText::new("ffgui").strong().color(Color32::from_rgb(0, 180, 255)));
-                ui.label(RichText::new(lbl_tagline).italics().color(Color32::GRAY));
-
-                ui.add_space(16.0);
-
-                // Tab Switcher buttons
-                let single_btn = ui.selectable_value(
-                    &mut self.active_tab,
-                    app::MainTab::SingleFile,
-                    RichText::new(lbl_tab_single).strong(),
-                );
-                if single_btn.clicked() {
-                    self.active_tab = app::MainTab::SingleFile;
-                }
-
-                let batch_btn = ui.selectable_value(
-                    &mut self.active_tab,
-                    app::MainTab::Batch,
-                    RichText::new(lbl_tab_batch).strong(),
-                );
-                if batch_btn.clicked() {
-                    self.active_tab = app::MainTab::Batch;
-                    if self.batch_plan_v2.is_none() && !self.batch_settings.source.folder.as_os_str().is_empty() {
-                        self.trigger_batch_scan();
-                    }
-                }
-
-                let upscale_btn = ui.selectable_value(
-                    &mut self.active_tab,
-                    app::MainTab::Upscaling,
-                    lbl_tab_upscale,
-                );
-                if upscale_btn.clicked() {
-                    self.active_tab = app::MainTab::Upscaling;
-                }
-
-                ui.add_space(12.0);
-
-                // Settings button
-                if ui.button(lbl_settings).clicked() {
-                    self.show_settings_window = true;
-                }
-
-                ui.add_space(8.0);
-
-                // Log Panel toggle button
-                let log_text = if self.show_log_panel {
-                    RichText::new(lbl_hide_term).color(Color32::from_rgb(100, 220, 255))
-                } else {
-                    RichText::new(lbl_show_term).strong().color(Color32::from_rgb(255, 200, 80))
-                };
-                if ui.button(log_text).clicked() {
-                    self.show_log_panel = !self.show_log_panel;
-                }
-
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if let Some((ref msg, time)) = self.toast_message {
-                        if time.elapsed() < Duration::from_secs(3) {
-                            ui.colored_label(Color32::from_rgb(100, 255, 150), format!("ℹ {}", msg));
-                        }
-                    }
-                });
-            });
-        });
-
-        // Dedicated bottom dock: always-visible, resizable Terminal & Execution bar (Section 5)
-        if self.show_log_panel {
+        // Terminale/log di FFmpeg in basso, ridimensionabile. Nascosto nella
+        // scheda Upscaling, che ha un proprio log di Video2X.
+        if self.show_log_panel && self.active_tab != MainTab::Upscaling {
             egui::TopBottomPanel::bottom("bottom_terminal_panel")
                 .resizable(true)
-                .min_height(170.0)
+                .min_height(150.0)
                 .max_height(ctx.screen_rect().height() * 0.45)
-                .default_height(240.0)
+                .default_height(220.0)
+                .frame(
+                    egui::Frame::side_top_panel(&ctx.style())
+                        .inner_margin(egui::Margin::symmetric(14, 8)),
+                )
                 .show(ctx, |ui| {
                     ui::log_panel::render(ui, self);
                 });
         }
 
-        // Render modal settings window
         ui::settings_dialog::render(ctx, self);
 
-        // Central main panel
-        egui::CentralPanel::default().show(ctx, |ui| {
-            match self.active_tab {
-                app::MainTab::SingleFile => {
-                    egui::ScrollArea::vertical()
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            // Three columns layout for the upper work area
-                            let total_width = ui.available_width();
-                            let col1_w = (total_width * 0.30).max(260.0);
-                            let col2_w = (total_width * 0.44).max(340.0);
-                            let col3_w = (total_width - col1_w - col2_w - 20.0).max(200.0);
-
-                            ui.horizontal_top(|ui| {
-                                // Left column: Files & streams
-                                ui.allocate_ui_with_layout(
-                                    egui::vec2(col1_w, 350.0),
-                                    egui::Layout::top_down(egui::Align::Min),
-                                    |ui| {
-                                        ui::stream_panel::render(ui, self);
-                                    },
-                                );
-
-                                ui.separator();
-
-                                // Center column: Codec controls & settings
-                                ui.allocate_ui_with_layout(
-                                    egui::vec2(col2_w, 350.0),
-                                    egui::Layout::top_down(egui::Align::Min),
-                                    |ui| {
-                                        ui::controls_panel::render(ui, self);
-                                    },
-                                );
-
-                                ui.separator();
-
-                                // Right column: Queue & Presets
-                                ui.allocate_ui_with_layout(
-                                    egui::vec2(col3_w, 350.0),
-                                    egui::Layout::top_down(egui::Align::Min),
-                                    |ui| {
-                                        ui::queue_panel::render(ui, self);
-                                    },
-                                );
-                            });
-
-                            ui.add_space(8.0);
-                            ui.separator();
-                            ui.add_space(4.0);
-
-                            // Middle section: Command Preview & Copy
-                            ui::preview_panel::render(ui, self);
-
-                            // If bottom dock is hidden, provide a banner to reopen it
-                            if !self.show_log_panel {
-                                ui.add_space(12.0);
-                                ui.horizontal(|ui| {
-                                    if ui.button(RichText::new("🖥 Mostra Terminale & Log").strong().color(Color32::from_rgb(0, 180, 255))).clicked() {
-                                        self.show_log_panel = true;
-                                    }
-                                    ui.label(RichText::new("(Il terminale inferiore è temporaneamente nascosto)").italics().color(Color32::GRAY));
-                                });
-                            }
-                        });
-                }
-                app::MainTab::Batch => {
-                    ui::batch_dialog::render_batch_page(ui, self);
-                }
-                app::MainTab::Upscaling => {
-                    ui::upscale_panel::render(ui, self);
-                }
-            }
-        });
+        egui::CentralPanel::default()
+            .frame(egui::Frame::central_panel(&ctx.style()).inner_margin(egui::Margin::same(14)))
+            .show(ctx, |ui| match self.active_tab {
+                MainTab::SingleFile => self.render_single_file(ui),
+                MainTab::Batch => ui::batch_dialog::render_batch_page(ui, self),
+                MainTab::Upscaling => ui::upscale_panel::render(ui, self),
+            });
     }
 }
 
-/// All'uscita (anche per chiusura finestra) fermiamo le sessioni di upscaling:
-/// senza questo Proton/Veyra, l'encoder NVENC e video2x resterebbero processi
-/// orfani che continuano a scrivere il file di output.
+impl FfGuiApp {
+    /// Barra superiore: marchio, navigazione a schede, azioni e notifiche.
+    fn render_header(&mut self, ctx: &egui::Context) {
+        let lbl_tagline = self.t("app.tagline");
+        let tabs = [
+            (MainTab::SingleFile, self.t("tab.single").to_string()),
+            (MainTab::Batch, self.t("tab.batch").to_string()),
+            (MainTab::Upscaling, {
+                let base = self.t("tab.upscaling");
+                match (self.upscale.running, self.upscale.percent) {
+                    (true, Some(p)) => format!("{}  ·  {:.0}%", base, p),
+                    (true, None) => format!("{}  ·  …", base),
+                    _ => base.to_string(),
+                }
+            }),
+        ];
+        let lbl_settings = self.t("btn.settings");
+        let lbl_term = if self.show_log_panel { self.t("btn.hide_terminal") } else { self.t("btn.show_terminal") };
+
+        let style = ctx.style();
+        let frame = egui::Frame::new()
+            .fill(style.visuals.window_fill)
+            .inner_margin(egui::Margin::symmetric(16, 10))
+            .stroke(egui::Stroke::new(1.0, style.visuals.widgets.noninteractive.bg_stroke.color));
+
+        egui::TopBottomPanel::top("top_header").frame(frame).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                let acc = ui::theme::accent(ui);
+                ui.label(RichText::new("ffgui").strong().size(22.0).color(acc));
+                ui.label(RichText::new(lbl_tagline).small().weak());
+                ui.add_space(24.0);
+
+                for (tab, label) in tabs {
+                    let selected = self.active_tab == tab;
+                    let text = if selected {
+                        RichText::new(label).strong().color(ui::theme::on_color(acc))
+                    } else {
+                        RichText::new(label).strong()
+                    };
+                    let mut btn = egui::Button::new(text).min_size(egui::vec2(0.0, 32.0)).corner_radius(16);
+                    btn = if selected { btn.fill(acc) } else { btn.frame(false) };
+                    if ui.add(btn).clicked() && !selected {
+                        self.active_tab = tab;
+                        if tab == MainTab::Batch
+                            && self.batch_plan_v2.is_none()
+                            && !self.batch_settings.source.folder.as_os_str().is_empty()
+                        {
+                            self.trigger_batch_scan();
+                        }
+                    }
+                }
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button(lbl_settings).clicked() {
+                        self.show_settings_window = true;
+                    }
+                    if self.active_tab != MainTab::Upscaling
+                        && ui.add(egui::Button::new(lbl_term).selected(self.show_log_panel)).clicked()
+                    {
+                        self.show_log_panel = !self.show_log_panel;
+                    }
+                    if let Some((ref msg, time)) = self.toast_message {
+                        if time.elapsed() < Duration::from_secs(4) {
+                            ui.add_space(8.0);
+                            widgets::badge(ui, &format!("ℹ {}", msg), widgets::OK);
+                            ctx.request_repaint_after(Duration::from_millis(250));
+                        }
+                    }
+                });
+            });
+        });
+    }
+
+    /// Scheda File Singolo: tre colonne in card + comando live.
+    fn render_single_file(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let gap = 12.0;
+                let total = ui.available_width() - 2.0 * gap;
+                let col1_w = (total * 0.29).max(260.0);
+                let col2_w = (total * 0.45).max(340.0);
+                let col3_w = (total - col1_w - col2_w).max(220.0);
+
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    for (i, w) in [col1_w, col2_w, col3_w].into_iter().enumerate() {
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(w, 360.0),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                widgets::card(ui, |ui| match i {
+                                    0 => ui::stream_panel::render(ui, self),
+                                    1 => ui::controls_panel::render(ui, self),
+                                    _ => ui::queue_panel::render(ui, self),
+                                });
+                            },
+                        );
+                    }
+                });
+
+                ui.add_space(12.0);
+                ui::preview_panel::render(ui, self);
+            });
+    }
+}
+
+/// All'uscita (anche per chiusura finestra) fermiamo l'upscaling: senza
+/// questo video2x e i suoi worker resterebbero processi orfani che
+/// continuano a scrivere il file di output. Salviamo anche le opzioni.
 impl Drop for FfGuiApp {
     fn drop(&mut self) {
-        self.veyra.stop_session();
-        if let Some(ref ctrl) = self.veyra.v2x_ctrl {
-            ctrl.cancel();
-        }
+        self.upscale.stop();
+        ui::upscale_panel::flush_settings(self);
     }
 }
