@@ -11,7 +11,7 @@ fn main() -> eframe::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1320.0, 860.0])
             .with_min_inner_size([1000.0, 660.0])
-            .with_title("ffgui - FFmpeg GUI"),
+            .with_title(concat!("ffgui ", env!("CARGO_PKG_VERSION"), " - FFmpeg GUI")),
         ..Default::default()
     };
 
@@ -125,6 +125,7 @@ impl FfGuiApp {
             ui.horizontal(|ui| {
                 let acc = ui::theme::accent(ui);
                 ui.label(RichText::new("ffgui").strong().size(22.0).color(acc));
+                ui.label(RichText::new(concat!("v", env!("CARGO_PKG_VERSION"))).small().weak());
                 ui.label(RichText::new(lbl_tagline).small().weak());
                 ui.add_space(24.0);
 

@@ -1,4 +1,4 @@
-# DPC 2.0 — Note di release 15/12/2026
+# DPC 2.0 — v1.4 (15/12/2026) · modifiche dalla 1.3
 
 > Per il funzionamento interno vedi **DOCUMENTAZIONE.md** §6.4 (grafica) e §7 (Video2X).
 
