@@ -44,6 +44,9 @@ pub struct AppSettings {
     /// Audio bitrate mode for the single-file panel
     #[serde(default)]
     pub audio_quality: AudioQualityMode,
+    /// Trasparenza, animazioni e altre opzioni di elaborazione del pannello principale.
+    #[serde(default)]
+    pub processing: crate::model::ProcessingOptions,
     /// Tema della GUI (id tra quelli in gui::ui::theme::THEMES)
     #[serde(default = "default_theme")]
     pub theme: String,
@@ -120,6 +123,7 @@ impl Default for AppSettings {
             max_gpu_sessions: default_max_gpu_sessions(),
             video_quality: QualityMode::default(),
             audio_quality: AudioQualityMode::default(),
+            processing: Default::default(),
             theme: default_theme(),
             ui_language: default_ui_language(),
             video2x_path: None,

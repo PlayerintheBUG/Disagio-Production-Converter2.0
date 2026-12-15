@@ -606,6 +606,8 @@ pub struct BatchProfile {
     pub video_quality: QualityMode,
     #[serde(default)]
     pub audio_quality: AudioQualityMode,
+    #[serde(default)]
+    pub options: crate::model::ProcessingOptions,
 }
 
 impl BatchProfile {
@@ -666,6 +668,7 @@ impl BatchProfile {
             copy_cover_art: true,
             video_quality: QualityMode::auto_default(),
             audio_quality: AudioQualityMode::Auto,
+            options: Default::default(),
         }
     }
 
@@ -679,14 +682,20 @@ impl BatchProfile {
         ("m4a", "aac", "AAC / M4A (compatibile)"),
         ("mp3", "libmp3lame", "MP3 (universale)"),
         ("flac", "flac", "FLAC (senza perdita)"),
+        ("ogg", "libvorbis", "Vorbis / OGG"),
+        ("ac3", "ac3", "AC-3 (Dolby Digital)"),
+        ("m4a", "alac", "ALAC (Apple Lossless)"),
+        ("wav", "pcm_s16le", "WAV (non compresso)"),
     ];
 
     /// Profilo "solo audio" per il formato scelto, con qualità automatica.
+    /// `format` può essere l'id del codec (es. `alac`) o l'estensione (es. `m4a` = AAC).
     pub fn audio_profile(format: &str) -> Self {
         let (ext, codec, label) = Self::AUDIO_FORMATS
             .iter()
             .copied()
-            .find(|(e, _, _)| *e == format)
+            .find(|(_, c, _)| *c == format)
+            .or_else(|| Self::AUDIO_FORMATS.iter().copied().find(|(e, _, _)| *e == format))
             .unwrap_or(Self::AUDIO_FORMATS[0]);
         let mut p = std::collections::HashMap::new();
         match codec {
@@ -703,6 +712,12 @@ impl BatchProfile {
             "flac" => {
                 p.insert("compression_level".to_string(), serde_json::json!(8));
             }
+            "libvorbis" => {
+                p.insert("bitrate".to_string(), serde_json::json!("160k"));
+            }
+            "ac3" => {
+                p.insert("bitrate".to_string(), serde_json::json!("448k"));
+            }
             _ => {}
         }
         Self {
@@ -717,6 +732,7 @@ impl BatchProfile {
             copy_cover_art: false, // Opus muxer rejects cover art streams
             video_quality: QualityMode::Manual,
             audio_quality: AudioQualityMode::Auto,
+            options: Default::default(),
         }
     }
 
@@ -733,6 +749,12 @@ impl BatchProfile {
         ("webp", "libwebp", "WebP (consigliato)"),
         ("jpg", "mjpeg", "JPEG (universale)"),
         ("png", "png", "PNG (senza perdita)"),
+        ("avif", "avif", "AVIF (molto piccolo)"),
+        ("jxl", "jxl", "JPEG XL"),
+        ("tif", "tiff", "TIFF (stampa)"),
+        ("gif", "gif", "GIF (animazioni)"),
+        ("apng", "apng", "APNG (PNG animato)"),
+        ("bmp", "bmp", "BMP"),
     ];
 
     /// Profilo immagini per il formato scelto, con qualità automatica.
@@ -740,7 +762,7 @@ impl BatchProfile {
         let (ext, codec, label) = Self::IMAGE_FORMATS
             .iter()
             .copied()
-            .find(|(e, _, _)| *e == format)
+            .find(|(e, c, _)| *e == format || *c == format)
             .unwrap_or(Self::IMAGE_FORMATS[0]);
         Self {
             name: format!("Immagini {}", label),
@@ -757,6 +779,7 @@ impl BatchProfile {
             copy_cover_art: false,
             video_quality: QualityMode::auto_default(),
             audio_quality: AudioQualityMode::Auto,
+            options: Default::default(),
         }
     }
 
@@ -793,6 +816,7 @@ impl BatchProfile {
             copy_cover_art: true,
             video_quality: QualityMode::auto_default(),
             audio_quality: AudioQualityMode::Auto,
+            options: Default::default(),
         }
     }
 
@@ -829,6 +853,7 @@ impl BatchProfile {
             copy_cover_art: true,
             video_quality: QualityMode::auto_default(),
             audio_quality: AudioQualityMode::Auto,
+            options: Default::default(),
         }
     }
 
@@ -917,6 +942,7 @@ impl BatchProfile {
             copy_cover_art: self.copy_cover_art,
             video_quality: self.video_quality.clone(),
             audio_quality: self.audio_quality,
+            options: self.options.clone(),
         }
     }
 }
@@ -2427,5 +2453,56 @@ mod auto_batch_tests {
             // Un APNG di un solo fotogramma è a tutti gli effetti un PNG.
             assert!(got == Some(name) || (ext == "apng" && got == Some("png")), "{}: {:?}", ext, got);
         }
+    }
+
+    #[test]
+    fn real_alpha_flatten_and_animation() {
+        let temp = tempfile::tempdir().unwrap();
+        // PNG trasparente con un quadrato blu al centro
+        let png = temp.path().join("alpha.png");
+        assert!(ffmpeg(&[
+            "-f", "lavfi", "-i", "color=red@0.0:s=64x64,format=rgba",
+            "-f", "lavfi", "-i", "color=blue:s=32x32,format=rgba",
+            "-filter_complex", "[0][1]overlay=16:16", "-frames:v", "1", png.to_str().unwrap(),
+        ]));
+        let mut prof = BatchProfile::image_profile("jpg");
+        prof.options.background_color = "#00FF00".to_string();
+        let jpg = temp.path().join("alpha.jpg");
+        run_profile(&prof, &png, &jpg);
+        let pixel = |path: &std::path::Path, x: u32, y: u32| -> Vec<u8> {
+            let out = std::process::Command::new("ffmpeg")
+                .args(["-v", "error", "-i", path.to_str().unwrap(), "-vf", &format!("crop=1:1:{}:{}", x, y)])
+                .args(["-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+                .output()
+                .unwrap();
+            out.stdout
+        };
+        let corner = pixel(&jpg, 0, 0);
+        assert!(corner[1] > 200 && corner[0] < 60 && corner[2] < 60, "sfondo non verde: {:?}", corner);
+        let center = pixel(&jpg, 32, 32);
+        assert!(center[2] > 200 && center[1] < 60, "centro non blu: {:?}", center);
+
+        // GIF animata → WebP / APNG / GIF: l'animazione resta; → PNG: un fotogramma
+        let gif = temp.path().join("anim.gif");
+        assert!(ffmpeg(&["-f", "lavfi", "-i", "testsrc=d=1:s=64x64:r=5", gif.to_str().unwrap()]));
+        let frames = |path: &std::path::Path| -> u32 {
+            let out = std::process::Command::new("ffprobe")
+                .args(["-v", "error", "-count_frames", "-select_streams", "v:0"])
+                .args(["-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", path.to_str().unwrap()])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().parse().unwrap_or(0)
+        };
+        for (fmt, expect) in [("webp", 5), ("apng", 5), ("png", 1)] {
+            let prof = BatchProfile::image_profile(fmt);
+            let out = temp.path().join(format!("anim_out.{}", fmt));
+            run_profile(&prof, &gif, &out);
+            assert_eq!(frames(&out), expect, "{}", fmt);
+        }
+        let mut still = BatchProfile::image_profile("webp");
+        still.options.keep_animation = false;
+        let out = temp.path().join("still.webp");
+        run_profile(&still, &gif, &out);
+        assert_eq!(frames(&out), 1);
     }
 }

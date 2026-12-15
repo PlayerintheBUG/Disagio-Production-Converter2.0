@@ -546,6 +546,7 @@ fn render_image_controls(ui: &mut egui::Ui, app: &mut FfGuiApp) {
 
     let catalog = app.catalog.clone();
     let ctrl = &mut app.stream_controls[idx];
+    let mut new_image_ext: Option<String> = None;
 
     ui.horizontal(|ui| {
         ui.label(RichText::new("Formato Immagine:").strong());
@@ -559,10 +560,40 @@ fn render_image_controls(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                 for codec in catalog.by_kind(StreamKind::Image) {
                     if ui.selectable_label(ctrl.codec_id == codec.id, &codec.label).clicked() {
                         ctrl.change_codec(&codec.id, &catalog);
+                        new_image_ext = codec.containers.first().cloned();
                     }
                 }
             });
     });
+    // L'estensione del file di uscita segue il formato immagine scelto
+    if let Some(ext) = new_image_ext {
+        if let Some(ref mut out) = app.output_path {
+            out.set_extension(ext);
+        }
+    }
+    let ctrl = &mut app.stream_controls[idx];
+
+    let codec_now = ctrl.codec_id.clone();
+    let opts = &mut app.settings.processing;
+    let mut opts_changed = false;
+    ui.horizontal(|ui| {
+        ui.label("Sfondo al posto della trasparenza:");
+        let mut rgb = crate::ui::widgets::hex_to_rgb(&opts.background_color);
+        if ui.color_edit_button_srgb(&mut rgb).changed() {
+            opts.background_color = format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]);
+            opts_changed = true;
+        }
+        if !ffgui_core::model::codec_keeps_alpha(&codec_now) {
+            ui.label(RichText::new("(questo formato non ha trasparenza)").small().color(Color32::GRAY));
+        }
+    });
+    if ui.checkbox(&mut opts.keep_animation, "Mantieni le animazioni (GIF, APNG, WebP)").changed() {
+        opts_changed = true;
+    }
+    if opts_changed {
+        let _ = ffgui_core::storage::Storage::save_settings(&app.settings);
+    }
+    let ctrl = &mut app.stream_controls[idx];
 
     if let Some(codec_def) = catalog.get_codec(&ctrl.codec_id) {
         if !codec_def.presets.is_empty() {

@@ -103,6 +103,9 @@ pub struct OutStream {
     pub codec: CodecConfig,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub filters: Vec<String>,
+    /// Immagine animata (GIF/APNG/WebP): niente `-frames:v 1`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub animated: bool,
 }
 
 impl OutStream {
@@ -112,6 +115,7 @@ impl OutStream {
             source_index,
             codec: CodecConfig::Copy,
             filters: Vec::new(),
+            animated: false,
         }
     }
 
@@ -129,6 +133,7 @@ impl OutStream {
                 params,
             },
             filters: Vec::new(),
+            animated: false,
         }
     }
 }
@@ -211,6 +216,105 @@ pub struct JobTemplate {
     pub video_quality: crate::batch::QualityMode,
     #[serde(default)]
     pub audio_quality: crate::batch::AudioQualityMode,
+    #[serde(default)]
+    pub options: ProcessingOptions,
+}
+
+/// Opzioni di elaborazione aggiuntive (trasparenza, animazioni...), comuni a batch e file singolo.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProcessingOptions {
+    /// Colore che sostituisce la trasparenza quando il formato di uscita non la supporta
+    /// (JPEG, AVIF, BMP, video...). Formato `#RRGGBB`.
+    pub background_color: String,
+    /// Conserva le animazioni di GIF/APNG/WebP se il formato di uscita le supporta.
+    pub keep_animation: bool,
+}
+
+impl Default for ProcessingOptions {
+    fn default() -> Self {
+        Self {
+            background_color: "#FFFFFF".to_string(),
+            keep_animation: true,
+        }
+    }
+}
+
+/// Il formato pixel ha un canale alfa (trasparenza)?
+pub fn pix_fmt_has_alpha(pix_fmt: &str) -> bool {
+    let p = pix_fmt.to_ascii_lowercase();
+    p.starts_with("yuva")
+        || p.starts_with("rgba")
+        || p.starts_with("bgra")
+        || p.starts_with("argb")
+        || p.starts_with("abgr")
+        || p.starts_with("gbrap")
+        || p.starts_with("ya8")
+        || p.starts_with("ya16")
+        || p == "pal8"
+}
+
+/// Codec di uscita in grado di conservare la trasparenza.
+pub fn codec_keeps_alpha(codec_id: &str) -> bool {
+    matches!(codec_id, "png" | "apng" | "libwebp" | "tiff" | "jxl" | "gif" | "ffv1" | "qtrle")
+}
+
+/// Codec/formati di uscita che supportano l'animazione.
+pub fn codec_supports_animation(codec_id: &str) -> bool {
+    matches!(codec_id, "gif" | "apng" | "libwebp")
+}
+
+/// `#RRGGBB` → `0xRRGGBB` per i filtri ffmpeg (bianco se non valido).
+pub fn ffmpeg_color(hex: &str) -> String {
+    let h = hex.trim().trim_start_matches('#');
+    if h.len() == 6 && h.chars().all(|c| c.is_ascii_hexdigit()) {
+        format!("0x{}", h.to_ascii_uppercase())
+    } else {
+        "0xFFFFFF".to_string()
+    }
+}
+
+/// Filtro che appiattisce la trasparenza sopra un fondo pieno del colore indicato.
+pub fn flatten_alpha_filter(hex: &str) -> String {
+    format!(
+        "split[ffgui_fg][ffgui_b];[ffgui_b]drawbox=c={}@1:t=fill[ffgui_bg];[ffgui_bg][ffgui_fg]overlay=format=auto",
+        ffmpeg_color(hex)
+    )
+}
+
+/// Estensioni di uscita trattate come immagine.
+pub fn is_image_ext(ext: &str) -> bool {
+    matches!(ext, "jpg" | "jpeg" | "png" | "webp" | "bmp" | "tif" | "tiff" | "avif" | "gif" | "apng" | "jxl")
+}
+
+/// Applica trasparenza (colore di sfondo) e animazione a un flusso video/immagine in uscita.
+pub fn apply_image_options(
+    out_stream: &mut OutStream,
+    src: &crate::probe::MediaStream,
+    out_ext: &str,
+    opts: &ProcessingOptions,
+) {
+    let CodecConfig::Encode { ref id, .. } = out_stream.codec else {
+        return;
+    };
+    let id = id.clone();
+    let has_alpha = src.pix_fmt.as_deref().map(pix_fmt_has_alpha).unwrap_or(false);
+    let flatten = flatten_alpha_filter(&opts.background_color);
+    if has_alpha && !codec_keeps_alpha(&id) && !out_stream.filters.iter().any(|f| f.contains("ffgui_bg")) {
+        out_stream.filters.insert(0, flatten);
+    }
+    if out_stream.kind == StreamKind::Image {
+        // PNG statico non anima: per conservare l'animazione serve .apng
+        let target_animates = codec_supports_animation(&id) && out_ext != "png";
+        out_stream.animated = opts.keep_animation && target_animates && is_animated_source(src);
+    }
+}
+
+/// Il flusso sorgente è un'immagine animata (più di un fotogramma)?
+pub fn is_animated_source(stream: &crate::probe::MediaStream) -> bool {
+    let codec = stream.codec_name.as_deref().unwrap_or("");
+    let anim_codec = matches!(codec, "gif" | "apng" | "webp" | "webp_anim");
+    anim_codec && stream.nb_frames.map(|n| n > 1).unwrap_or(codec == "webp_anim" || codec == "apng")
 }
 
 impl JobTemplate {
@@ -263,13 +367,11 @@ impl JobTemplate {
                                 }
                             }
 
-                            // Uscita immagine (jpg/png/webp...): un solo fotogramma.
-                            if matches!(
-                                out_ext.as_str(),
-                                "jpg" | "jpeg" | "png" | "webp" | "bmp" | "tif" | "tiff" | "avif" | "gif" | "apng" | "jxl"
-                            ) {
+                            // Uscita immagine (jpg/png/webp...): un solo fotogramma, salvo animazioni.
+                            if is_image_ext(&out_ext) {
                                 out_stream.kind = StreamKind::Image;
                             }
+                            apply_image_options(&mut out_stream, stream, &out_ext, &self.options);
                             job.output.streams.push(out_stream);
                         }
                     }

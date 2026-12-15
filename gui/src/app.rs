@@ -626,6 +626,22 @@ impl FfGuiApp {
                 out_stream.filters.push(format!("scale={}:{}", ctrl.custom_width, ctrl.custom_height));
             }
 
+            // Trasparenza (colore di sfondo) e immagini animate
+            if matches!(out_stream.kind, StreamKind::Video | StreamKind::Image) {
+                if let Some(src) = self
+                    .probe_result
+                    .as_ref()
+                    .and_then(|p| p.streams.iter().find(|s| s.index == ctrl.source_index))
+                {
+                    let out_ext = output_path
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .unwrap_or("")
+                        .to_lowercase();
+                    ffgui_core::model::apply_image_options(&mut out_stream, src, &out_ext, &self.settings.processing);
+                }
+            }
+
             job.output.streams.push(out_stream);
         }
 
@@ -1862,6 +1878,7 @@ impl FfGuiApp {
             copy_cover_art: true,
             video_quality: self.settings.video_quality.clone(),
             audio_quality: self.settings.audio_quality,
+            options: Default::default(),
         };
 
         self.batch_settings.profiles.insert(MediaKind::Video, prof);

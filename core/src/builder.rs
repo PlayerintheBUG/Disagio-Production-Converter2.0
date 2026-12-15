@@ -251,8 +251,13 @@ impl CommandBuilder {
             }
         }
 
-        // Single image support: -frames:v 1
-        if has_image {
+        // Single image support: -frames:v 1 (non per le immagini animate)
+        let has_still_image = job
+            .output
+            .streams
+            .iter()
+            .any(|st| st.kind == StreamKind::Image && !st.animated);
+        if has_image && has_still_image {
             args.push("-frames:v".to_string());
             args.push("1".to_string());
         }

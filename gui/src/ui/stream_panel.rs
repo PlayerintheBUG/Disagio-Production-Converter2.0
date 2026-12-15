@@ -183,6 +183,9 @@ pub fn render(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                             ui.selectable_value(&mut selected_ext, "mp4".to_string(), ".mp4 (MPEG-4)");
                             ui.selectable_value(&mut selected_ext, "mov".to_string(), ".mov (QuickTime)");
                             ui.selectable_value(&mut selected_ext, "webm".to_string(), ".webm (WebM)");
+                            ui.selectable_value(&mut selected_ext, "avi".to_string(), ".avi (AVI)");
+                            ui.selectable_value(&mut selected_ext, "mpg".to_string(), ".mpg (MPEG-PS, DVD)");
+                            ui.selectable_value(&mut selected_ext, "ts".to_string(), ".ts (MPEG-TS)");
                         }
                         AppMode::Audio => {
                             ui.selectable_value(&mut selected_ext, "mp3".to_string(), ".mp3 (MP3)");
@@ -190,11 +193,22 @@ pub fn render(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                             ui.selectable_value(&mut selected_ext, "opus".to_string(), ".opus (Opus)");
                             ui.selectable_value(&mut selected_ext, "m4a".to_string(), ".m4a (AAC)");
                             ui.selectable_value(&mut selected_ext, "wav".to_string(), ".wav (PCM Wave)");
+                            ui.selectable_value(&mut selected_ext, "ogg".to_string(), ".ogg (Vorbis)");
+                            ui.selectable_value(&mut selected_ext, "ac3".to_string(), ".ac3 (Dolby Digital)");
+                            ui.selectable_value(&mut selected_ext, "eac3".to_string(), ".eac3 (Dolby Digital Plus)");
+                            ui.selectable_value(&mut selected_ext, "mka".to_string(), ".mka (Matroska audio)");
+                            ui.selectable_value(&mut selected_ext, "mp2".to_string(), ".mp2 (MPEG Layer II)");
                         }
                         AppMode::Image => {
                             ui.selectable_value(&mut selected_ext, "webp".to_string(), ".webp (WebP)");
                             ui.selectable_value(&mut selected_ext, "png".to_string(), ".png (PNG)");
                             ui.selectable_value(&mut selected_ext, "jpg".to_string(), ".jpg (JPEG)");
+                            ui.selectable_value(&mut selected_ext, "avif".to_string(), ".avif (AVIF)");
+                            ui.selectable_value(&mut selected_ext, "jxl".to_string(), ".jxl (JPEG XL)");
+                            ui.selectable_value(&mut selected_ext, "tif".to_string(), ".tif (TIFF)");
+                            ui.selectable_value(&mut selected_ext, "gif".to_string(), ".gif (GIF)");
+                            ui.selectable_value(&mut selected_ext, "apng".to_string(), ".apng (PNG animato)");
+                            ui.selectable_value(&mut selected_ext, "bmp".to_string(), ".bmp (BMP)");
                         }
                     }
                 });

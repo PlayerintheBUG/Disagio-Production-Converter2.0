@@ -387,14 +387,19 @@ fn render_audio_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
             return;
         };
 
-        let cur_ext = prof.target_container.clone();
+        let cur_codec = prof.audio_codec().unwrap_or("").to_string();
         ui.horizontal_wrapped(|ui| {
             ui.label("Formato:");
-            for (ext, _, label) in BatchProfile::AUDIO_FORMATS {
-                if ui.selectable_label(cur_ext == *ext, *label).clicked() && cur_ext != *ext {
+            for (_, codec, label) in BatchProfile::AUDIO_FORMATS {
+                if !catalog.codecs.iter().any(|c| c.id == *codec) {
+                    continue; // encoder non presente in questo ffmpeg
+                }
+                if ui.selectable_label(cur_codec == *codec, *label).clicked() && cur_codec != *codec {
                     let q = prof.audio_quality;
-                    *prof = BatchProfile::audio_profile(ext);
+                    let opts = prof.options.clone();
+                    *prof = BatchProfile::audio_profile(codec);
                     prof.audio_quality = q;
+                    prof.options = opts;
                     trigger_rescan = true;
                 }
             }
@@ -418,6 +423,8 @@ fn render_audio_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
                 "libopus" => "Da FLAC/WAV: 160k stereo (trasparente). Da MP3/AAC: bitrate equivalente (es. MP3 128k = Opus 96k). Da Opus: copia.",
                 "aac" => "Da FLAC/WAV: 256k stereo. Da MP3/Opus: bitrate equivalente. Da AAC: copia. Frequenza di campionamento conservata.",
                 "libmp3lame" => "Da FLAC/WAV: VBR V0 (~245k). Da AAC/Opus: livello VBR equivalente. Da MP3: copia.",
+                "libvorbis" => "Da FLAC/WAV: 192k stereo (trasparente). Da formati con perdita: bitrate equivalente. Da Vorbis: copia.",
+                "ac3" => "Stereo 224k, 5.1 640k (massimo AC-3). Da AC-3: copia.",
                 _ => "Senza perdita: frequenza conservata, compressione massima. Da FLAC: copia. Da formati con perdita non si recupera qualità.",
             };
             crate::ui::widgets::hint(ui, text);
@@ -468,6 +475,7 @@ fn render_audio_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
 
 fn render_image_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
     let mut trigger_rescan = false;
+    let catalog = app.catalog.clone();
     crate::ui::widgets::card(ui, |ui| {
         ui.label(RichText::new("🖼 Immagini").strong());
         let Some(prof) = app.batch_settings.profiles.get_mut(&MediaKind::Image) else {
@@ -477,15 +485,40 @@ fn render_image_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
         let cur_ext = prof.target_container.clone();
         ui.horizontal_wrapped(|ui| {
             ui.label("Formato:");
-            for (ext, _, label) in BatchProfile::IMAGE_FORMATS {
+            for (ext, codec, label) in BatchProfile::IMAGE_FORMATS {
+                if !catalog.codecs.iter().any(|c| c.id == *codec) {
+                    continue; // encoder non presente in questo ffmpeg
+                }
                 if ui.selectable_label(cur_ext == *ext, *label).clicked() && cur_ext != *ext {
                     let q = prof.video_quality.clone();
+                    let opts = prof.options.clone();
                     *prof = BatchProfile::image_profile(ext);
                     prof.video_quality = q;
+                    prof.options = opts;
                     trigger_rescan = true;
                 }
             }
         });
+
+        // Trasparenza e animazioni
+        ui.horizontal(|ui| {
+            ui.label("Sfondo al posto della trasparenza:");
+            let mut rgb = crate::ui::widgets::hex_to_rgb(&prof.options.background_color);
+            if ui.color_edit_button_srgb(&mut rgb).changed() {
+                prof.options.background_color = format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]);
+            }
+            for (name, hex) in [("Bianco", "#FFFFFF"), ("Nero", "#000000")] {
+                if ui.small_button(name).clicked() {
+                    prof.options.background_color = hex.to_string();
+                }
+            }
+        });
+        crate::ui::widgets::hint(
+            ui,
+            "Usato solo quando il formato scelto non supporta la trasparenza (JPEG, AVIF, BMP). PNG, WebP, TIFF, JPEG XL e GIF la conservano.",
+        );
+        ui.checkbox(&mut prof.options.keep_animation, "Mantieni le animazioni (GIF, APNG, WebP animati)")
+            .on_hover_text("Con GIF, WebP o APNG come destinazione l'animazione resta intatta; con gli altri formati si salva il primo fotogramma");
 
         let is_auto = matches!(prof.video_quality, QualityMode::Auto(_));
         ui.horizontal(|ui| {
@@ -505,6 +538,9 @@ fn render_image_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
         };
         if is_auto {
             let text = match v.codec_id.as_str() {
+                "avif" => "Da PNG/BMP/TIFF: AVIF CRF 18 4:4:4. Da JPEG: CRF 24. Circa la metà di un JPEG a pari qualità.",
+                "jxl" => "Da PNG/BMP/TIFF: JPEG XL senza perdita. Da JPEG: distanza 1.0 (visivamente identico).",
+                "tiff" | "bmp" | "gif" | "apng" => "Formato senza parametri di qualità: conversione diretta.",
                 "libwebp" => "Da PNG/BMP/TIFF: WebP senza perdita. Da JPEG: WebP qualità 90. File già WebP: copiati.",
                 "mjpeg" => "Qualità JPEG massima pratica (q 2). File già JPEG: copiati (ricomprimerli peggiora). La trasparenza si perde.",
                 _ => "PNG è sempre senza perdita: compressione massima. File già PNG: copiati.",
@@ -538,6 +574,41 @@ fn render_image_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
                             trigger_rescan = true;
                         }
                     });
+                }
+                "avif" => {
+                    let mut q = v.params.get("crf").and_then(|x| x.as_i64()).unwrap_or(24) as i32;
+                    ui.horizontal(|ui| {
+                        ui.label("CRF (più basso = migliore):");
+                        if ui.add(egui::Slider::new(&mut q, 0..=63)).changed() {
+                            v.params.insert("crf".to_string(), serde_json::json!(q));
+                            trigger_rescan = true;
+                        }
+                    });
+                }
+                "jxl" => {
+                    let mut d = v.params.get("distance").and_then(|x| x.as_f64()).unwrap_or(1.0) as f32;
+                    ui.horizontal(|ui| {
+                        ui.label("Distanza (0 = senza perdita, 1 = identico a vista):");
+                        if ui.add(egui::Slider::new(&mut d, 0.0..=6.0).step_by(0.1)).changed() {
+                            v.params.insert("distance".to_string(), serde_json::json!(d));
+                            trigger_rescan = true;
+                        }
+                    });
+                }
+                "tiff" => {
+                    let cur = v.params.get("compression_algo").and_then(|x| x.as_str()).unwrap_or("deflate").to_string();
+                    ui.horizontal(|ui| {
+                        ui.label("Compressione (senza perdita):");
+                        for c in ["deflate", "lzw", "packbits", "raw"] {
+                            if ui.selectable_label(cur == c, c).clicked() {
+                                v.params.insert("compression_algo".to_string(), serde_json::json!(c));
+                                trigger_rescan = true;
+                            }
+                        }
+                    });
+                }
+                "gif" | "apng" | "bmp" => {
+                    crate::ui::widgets::hint(ui, "Questo formato non ha parametri di qualità.");
                 }
                 _ => {
                     let mut lvl = v.params.get("compression_level").and_then(|x| x.as_i64()).unwrap_or(9) as i32;
@@ -907,3 +978,4 @@ fn render_execution_controls(ui: &mut egui::Ui, app: &mut FfGuiApp) {
         });
     });
 }
+
