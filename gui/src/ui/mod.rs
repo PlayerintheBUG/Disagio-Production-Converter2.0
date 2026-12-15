@@ -9,3 +9,4 @@ pub mod upscale_panel;
 pub mod theme;
 pub mod i18n;
 pub mod widgets;
+pub mod options_panel;

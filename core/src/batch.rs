@@ -575,17 +575,27 @@ pub fn apply_quality_to_job(
         }
         let src_audio = src_stream(stream.source_index, StreamKind::Audio);
         let mut make_copy = false;
+        let has_filters = !stream.filters.is_empty();
+        let downmixed = stream.filters.iter().any(|f| f == crate::model::DOWNMIX_FILTER);
         match &mut stream.codec {
             CodecConfig::Encode { id, params } => match audio_mode {
                 AudioQualityMode::Auto => {
-                    let src = src_audio.map(AudioSource::from_stream).unwrap_or(AudioSource {
+                    let mut src = src_audio.map(AudioSource::from_stream).unwrap_or(AudioSource {
                         bits_per_sample: None,
                         codec: String::new(),
                         channels: 2,
                         sample_rate: None,
                         bitrate_bps: None,
                     });
-                    match auto_audio(&src, id, true) {
+                    if downmixed {
+                        // Il bitrate va scelto per lo stereo risultante, non per il 5.1 di partenza.
+                        if let Some(b) = src.bitrate_bps {
+                            src.bitrate_bps = Some(b * 2.0 / src.channels.max(2) as f64);
+                        }
+                        src.channels = 2;
+                    }
+                    // Con filtri (volume/downmix) la copia non è possibile: si ricodifica.
+                    match auto_audio(&src, id, !has_filters) {
                         AudioAutoDecision::Copy { summary } => {
                             make_copy = true;
                             summaries.push(format!("Audio → AUTO {}", summary));
@@ -669,12 +679,15 @@ pub fn apply_quality_to_job(
                 Some(SizeCap::Megabytes(mb)) => src_file_size.map(|s| (s as f64) <= mb * 1024.0 * 1024.0).unwrap_or(false),
                 Some(SizeCap::PercentReduction(_)) => false,
             };
-            if same_family && stream.filters.is_empty() && fits_cap {
+            // setparams (metadati HDR) non altera l'immagine: non impedisce la copia.
+            let only_metadata_filters = stream.filters.iter().all(|f| f.starts_with("setparams="));
+            if same_family && only_metadata_filters && fits_cap {
                 summaries.push(format!(
                     "Video → AUTO sorgente già in {} alla stessa risoluzione: copia senza perdita (nessuna ricodifica)",
                     src_codec
                 ));
                 stream.codec = CodecConfig::Copy;
+                stream.filters.clear();
                 continue;
             }
         }
@@ -2754,5 +2767,64 @@ mod auto_batch_tests {
         run_profile(&p, &src, &out);
         let pr = crate::probe::probe_file(&out).unwrap();
         assert_eq!(pr.video_streams()[0].codec_name.as_deref(), Some("prores"));
+    }
+
+    #[test]
+    fn real_loudnorm_downmix_metadata_cover() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("album");
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("Brano uno.flac");
+        assert!(ffmpeg(&[
+            "-f", "lavfi", "-i", "sine=duration=2:sample_rate=44100,volume=0.05",
+            "-af", "pan=5.1|FL=c0|FR=c0|FC=c0|LFE=c0|BL=c0|BR=c0",
+            "-metadata", "comment=da togliere", src.to_str().unwrap(),
+        ]));
+        let cover = dir.join("cover.jpg");
+        assert!(ffmpeg(&["-f", "lavfi", "-i", "color=red:s=64x64", "-frames:v", "1", cover.to_str().unwrap()]));
+
+        for fmt in ["libopus", "libmp3lame", "aac"] {
+            let mut prof = BatchProfile::audio_profile(fmt);
+            prof.options.downmix_stereo = true;
+            prof.options.loudness = crate::model::LoudnessTarget::Podcast;
+            prof.options.strip_metadata = true;
+            prof.options.title_from_filename = true;
+            prof.options.tag_artist = "Artista".to_string();
+            prof.options.cover_from_folder = true;
+            prof.copy_cover_art = true;
+            let out = temp.path().join(format!("out.{}", prof.target_container));
+            let lines = run_profile(&prof, &src, &out);
+            let p = crate::probe::probe_file(&out).unwrap();
+            let a = p.audio_streams()[0].clone();
+            assert_eq!(a.channels, Some(2), "{}: {:?}", fmt, lines);
+            let tags = std::process::Command::new("ffprobe")
+                .args(["-v", "error", "-show_entries", "format_tags:stream_tags", "-of", "default=nw=1", out.to_str().unwrap()])
+                .output()
+                .unwrap();
+            let tags = String::from_utf8_lossy(&tags.stdout).to_lowercase();
+            assert!(tags.contains("title=brano uno"), "{}: {}", fmt, tags);
+            assert!(tags.contains("artist=artista"), "{}: {}", fmt, tags);
+            assert!(!tags.contains("da togliere"), "{}: {}", fmt, tags);
+            if fmt != "libopus" {
+                assert!(
+                    p.streams.iter().any(|s| s.kind == crate::model::StreamKind::CoverArt),
+                    "{}: copertina mancante",
+                    fmt
+                );
+            }
+            // Volume portato verso -16 LUFS (il sorgente è a ~-33)
+            let meas = std::process::Command::new("ffmpeg")
+                .args(["-hide_banner", "-nostats", "-i", out.to_str().unwrap(), "-map", "0:a", "-af", "ebur128", "-f", "null", "-"])
+                .output()
+                .unwrap();
+            let err = String::from_utf8_lossy(&meas.stderr).to_string();
+            let i = err
+                .lines()
+                .rev()
+                .find_map(|l| l.trim().strip_prefix("I:").map(|r| r.trim().trim_end_matches("LUFS").trim().parse::<f64>()))
+                .and_then(|r| r.ok())
+                .unwrap();
+            assert!((i - -16.0).abs() < 3.0, "{}: loudness {}", fmt, i);
+        }
     }
 }

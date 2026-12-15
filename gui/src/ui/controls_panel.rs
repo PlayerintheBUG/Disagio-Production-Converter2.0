@@ -34,6 +34,19 @@ pub fn render(ui: &mut egui::Ui, app: &mut FfGuiApp) {
             AppMode::Image => render_image_controls(ui, app),
             AppMode::Subtitles => render_subtitles_controls(ui, app),
         }
+
+        let kind = match app.mode {
+            AppMode::Video => Some(crate::ui::options_panel::OptKind::Video),
+            AppMode::Audio => Some(crate::ui::options_panel::OptKind::Audio),
+            AppMode::Image => Some(crate::ui::options_panel::OptKind::Image),
+            AppMode::Subtitles => None,
+        };
+        if let Some(kind) = kind {
+            ui.add_space(6.0);
+            if crate::ui::options_panel::render(ui, &mut app.settings.processing, kind, "main") {
+                let _ = ffgui_core::storage::Storage::save_settings(&app.settings);
+            }
+        }
     });
 }
 

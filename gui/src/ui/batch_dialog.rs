@@ -291,7 +291,11 @@ fn render_video_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
             }
         });
 
-        if let Some(prof) = set_profile {
+        if let Some(mut prof) = set_profile {
+            // Le opzioni avanzate scelte restano anche cambiando profilo
+            if let Some(old) = app.batch_settings.profiles.get(&MediaKind::Video) {
+                prof.options = old.options.clone();
+            }
             app.batch_settings.profiles.insert(MediaKind::Video, prof);
             trigger_rescan = true;
         }
@@ -374,6 +378,11 @@ fn render_video_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
             });
         }
     });
+    if let Some(prof) = app.batch_settings.profiles.get_mut(&MediaKind::Video) {
+        if crate::ui::options_panel::render(ui, &mut prof.options, crate::ui::options_panel::OptKind::Video, "batch_v") {
+            trigger_rescan = true;
+        }
+    }
     trigger_rescan
 }
 
@@ -470,6 +479,11 @@ fn render_audio_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
             }
         }
     });
+    if let Some(prof) = app.batch_settings.profiles.get_mut(&MediaKind::Audio) {
+        if crate::ui::options_panel::render(ui, &mut prof.options, crate::ui::options_panel::OptKind::Audio, "batch_a") {
+            trigger_rescan = true;
+        }
+    }
     trigger_rescan
 }
 
@@ -622,6 +636,11 @@ fn render_image_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
             }
         }
     });
+    if let Some(prof) = app.batch_settings.profiles.get_mut(&MediaKind::Image) {
+        if crate::ui::options_panel::render(ui, &mut prof.options, crate::ui::options_panel::OptKind::Image, "batch_i") {
+            trigger_rescan = true;
+        }
+    }
     trigger_rescan
 }
 

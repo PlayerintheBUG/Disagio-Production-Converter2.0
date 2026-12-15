@@ -65,11 +65,23 @@ impl CommandBuilder {
         // 4. -i with input file
         args.push("-i".to_string());
         args.push(job.input.path.to_string_lossy().to_string());
+        for extra in &job.output.extra_inputs {
+            args.push("-i".to_string());
+            args.push(extra.to_string_lossy().to_string());
+        }
 
         // 5. -map for each output stream
         for stream in &job.output.streams {
             args.push("-map".to_string());
-            args.push(format!("0:{}", stream.source_index));
+            args.push(format!("{}:{}", stream.input_index, stream.source_index));
+        }
+        if job.output.strip_metadata {
+            args.push("-map_metadata".to_string());
+            args.push("-1".to_string());
+        }
+        for (k, v) in &job.output.metadata {
+            args.push("-metadata".to_string());
+            args.push(format!("{}={}", k, v));
         }
 
         // 6. Per-stream codec settings and filters
@@ -248,6 +260,18 @@ impl CommandBuilder {
             if !effective_filters.is_empty() {
                 args.push(format!("-filter:{}", spec));
                 args.push(effective_filters.join(","));
+            }
+        }
+
+        // Copertine da file esterno: vanno marcate come immagine allegata
+        let mut v_index = 0;
+        for st in &job.output.streams {
+            if st.kind.ffmpeg_specifier() == "v" {
+                if st.kind == StreamKind::CoverArt && st.input_index > 0 {
+                    args.push(format!("-disposition:v:{}", v_index));
+                    args.push("attached_pic".to_string());
+                }
+                v_index += 1;
             }
         }
 

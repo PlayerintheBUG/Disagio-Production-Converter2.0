@@ -648,6 +648,17 @@ impl FfGuiApp {
                 }
             }
 
+            // Volume e downmix (solo tracce ricodificate)
+            if out_stream.kind == StreamKind::Audio && !matches!(out_stream.codec, CodecConfig::Copy) {
+                if let Some(src) = self
+                    .probe_result
+                    .as_ref()
+                    .and_then(|p| p.streams.iter().find(|s| s.index == ctrl.source_index))
+                {
+                    out_stream.filters.extend(ffgui_core::model::audio_filters(src, &self.settings.processing));
+                }
+            }
+
             // Trasparenza (colore di sfondo) e immagini animate
             if matches!(out_stream.kind, StreamKind::Video | StreamKind::Image) {
                 if let Some(src) = self
@@ -668,6 +679,11 @@ impl FfGuiApp {
             }
 
             job.output.streams.push(out_stream);
+        }
+
+        if let Some(probe) = self.probe_result.as_ref() {
+            let out_ext = output_path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+            ffgui_core::model::apply_metadata_options(&mut job, &probe.streams, &out_ext, &self.settings.processing);
         }
 
         let mut quality_summaries = Vec::new();
@@ -1904,7 +1920,7 @@ impl FfGuiApp {
             copy_cover_art: true,
             video_quality: self.settings.video_quality.clone(),
             audio_quality: self.settings.audio_quality,
-            options: Default::default(),
+            options: self.settings.processing.clone(),
         };
 
         self.batch_settings.profiles.insert(MediaKind::Video, prof);

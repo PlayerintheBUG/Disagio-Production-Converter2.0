@@ -106,6 +106,13 @@ pub struct OutStream {
     /// Immagine animata (GIF/APNG/WebP): niente `-frames:v 1`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub animated: bool,
+    /// Ingresso da cui proviene il flusso: 0 = file principale, ≥1 = `Output::extra_inputs`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub input_index: usize,
+}
+
+fn is_zero(v: &usize) -> bool {
+    *v == 0
 }
 
 impl OutStream {
@@ -116,6 +123,7 @@ impl OutStream {
             codec: CodecConfig::Copy,
             filters: Vec::new(),
             animated: false,
+            input_index: 0,
         }
     }
 
@@ -134,6 +142,7 @@ impl OutStream {
             },
             filters: Vec::new(),
             animated: false,
+            input_index: 0,
         }
     }
 }
@@ -145,6 +154,15 @@ pub struct Output {
     pub format: Option<String>,
     #[serde(default)]
     pub streams: Vec<OutStream>,
+    /// Tag globali da scrivere (`title`, `artist`, `album`...).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub metadata: Vec<(String, String)>,
+    /// Non copiare i metadati del sorgente (`-map_metadata -1`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub strip_metadata: bool,
+    /// Ingressi aggiuntivi (es. immagine di copertina); gli OutStream li indicano con `input_index` ≥ 1.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_inputs: Vec<PathBuf>,
 }
 
 impl Output {
@@ -153,6 +171,9 @@ impl Output {
             path: path.into(),
             format: None,
             streams: Vec::new(),
+            metadata: Vec::new(),
+            strip_metadata: false,
+            extra_inputs: Vec::new(),
         }
     }
 }
@@ -286,6 +307,144 @@ pub struct ProcessingOptions {
     pub subtitle_languages: String,
     /// Gestione dei video HDR (HDR10/HLG).
     pub hdr_mode: HdrMode,
+    /// Normalizzazione del volume (EBU R128 / loudnorm).
+    pub loudness: LoudnessTarget,
+    /// Riduci le tracce multicanale (5.1, 7.1) a stereo.
+    pub downmix_stereo: bool,
+    /// Metadati del sorgente: conserva o elimina.
+    pub strip_metadata: bool,
+    /// Imposta il titolo uguale al nome del file.
+    pub title_from_filename: bool,
+    /// Tag da scrivere su ogni file (vuoti = non toccati).
+    pub tag_artist: String,
+    pub tag_album: String,
+    pub tag_genre: String,
+    pub tag_year: String,
+    pub tag_comment: String,
+    /// Incorpora come copertina cover.jpg/folder.jpg/front.jpg (o un'immagine con lo stesso
+    /// nome del file) trovata nella cartella del sorgente, se il file non ne ha già una.
+    pub cover_from_folder: bool,
+    /// Copertina scelta a mano (ha la precedenza sulla ricerca nella cartella).
+    pub cover_image: String,
+}
+
+/// Obiettivo di volume per la normalizzazione.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum LoudnessTarget {
+    #[default]
+    Off,
+    /// -14 LUFS (Spotify, YouTube)
+    Streaming,
+    /// -16 LUFS (podcast, Apple)
+    Podcast,
+    /// -23 LUFS (EBU R128, TV)
+    Broadcast,
+}
+
+impl LoudnessTarget {
+    /// (LUFS integrati, true peak dBTP)
+    pub fn values(self) -> Option<(f64, f64)> {
+        match self {
+            LoudnessTarget::Off => None,
+            LoudnessTarget::Streaming => Some((-14.0, -1.0)),
+            LoudnessTarget::Podcast => Some((-16.0, -1.5)),
+            LoudnessTarget::Broadcast => Some((-23.0, -1.0)),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            LoudnessTarget::Off => "Nessuna",
+            LoudnessTarget::Streaming => "Streaming (-14 LUFS)",
+            LoudnessTarget::Podcast => "Podcast (-16 LUFS)",
+            LoudnessTarget::Broadcast => "TV / EBU R128 (-23 LUFS)",
+        }
+    }
+}
+
+/// Filtro di downmix a stereo (matrice standard di ffmpeg: centro e surround a -3 dB).
+pub const DOWNMIX_FILTER: &str = "aformat=channel_layouts=stereo";
+
+/// Filtri audio (volume, downmix) per una traccia ricodificata.
+pub fn audio_filters(src: &crate::probe::MediaStream, opts: &ProcessingOptions) -> Vec<String> {
+    let mut f = Vec::new();
+    if opts.downmix_stereo && src.channels.unwrap_or(2) > 2 {
+        f.push(DOWNMIX_FILTER.to_string());
+    }
+    if let Some((i, tp)) = opts.loudness.values() {
+        // loudnorm lavora a 192 kHz: si torna alla frequenza del sorgente.
+        let rate = src.sample_rate.filter(|r| *r > 0).unwrap_or(48_000);
+        f.push(format!("loudnorm=I={}:TP={}:LRA=11,aresample={}", i, tp, rate));
+    }
+    f
+}
+
+/// Cerca una copertina accanto al file: stesso nome (.jpg/.png) o cover/folder/front.
+pub fn find_folder_cover(input: &std::path::Path) -> Option<PathBuf> {
+    let dir = input.parent()?;
+    let stem = input.file_stem()?.to_string_lossy().to_string();
+    let mut names: Vec<String> = Vec::new();
+    for ext in ["jpg", "jpeg", "png"] {
+        names.push(format!("{}.{}", stem, ext));
+    }
+    for base in ["cover", "folder", "front", "Cover", "Folder", "Front", "album", "Album"] {
+        for ext in ["jpg", "jpeg", "png"] {
+            names.push(format!("{}.{}", base, ext));
+        }
+    }
+    names.into_iter().map(|n| dir.join(n)).find(|p| p.is_file() && p != input)
+}
+
+/// Applica tag, rimozione metadati e copertina all'uscita.
+pub fn apply_metadata_options(
+    job: &mut Job,
+    streams: &[crate::probe::MediaStream],
+    out_ext: &str,
+    opts: &ProcessingOptions,
+) {
+    job.output.strip_metadata = opts.strip_metadata;
+    if opts.title_from_filename {
+        if let Some(stem) = job.input.path.file_stem() {
+            job.output.metadata.push(("title".to_string(), stem.to_string_lossy().to_string()));
+        }
+    }
+    for (k, v) in [
+        ("artist", &opts.tag_artist),
+        ("album", &opts.tag_album),
+        ("genre", &opts.tag_genre),
+        ("date", &opts.tag_year),
+        ("comment", &opts.tag_comment),
+    ] {
+        if !v.trim().is_empty() {
+            job.output.metadata.push((k.to_string(), v.trim().to_string()));
+        }
+    }
+
+    // Copertina esterna: solo se il contenitore la supporta e il file non ne ha già una in uscita.
+    let caps = crate::containers::container_caps(out_ext);
+    let has_cover = job.output.streams.iter().any(|s| s.kind == StreamKind::CoverArt);
+    let has_video = job.output.streams.iter().any(|s| matches!(s.kind, StreamKind::Video | StreamKind::Image));
+    // MKV usa gli allegati per le copertine: lì non si incorpora come attached_pic.
+    let cover_ok = caps.cover_art && !matches!(out_ext, "mkv" | "mka" | "webm");
+    if !cover_ok || has_cover || has_video {
+        return;
+    }
+    let explicit = Some(PathBuf::from(opts.cover_image.trim())).filter(|p| !opts.cover_image.trim().is_empty() && p.is_file());
+    let found = explicit.or_else(|| if opts.cover_from_folder { find_folder_cover(&job.input.path) } else { None });
+    let _ = streams;
+    if let Some(cover) = found {
+        let is_png = cover.extension().map(|e| e.eq_ignore_ascii_case("png")).unwrap_or(false);
+        job.output.extra_inputs.push(cover.clone());
+        let mut st = if is_png && out_ext == "mp3" {
+            // L'ID3 accetta PNG, ma alcuni lettori no: JPEG è la scelta più compatibile.
+            OutStream::new_encode(StreamKind::CoverArt, 0, "mjpeg", HashMap::new())
+        } else {
+            OutStream::new_copy(StreamKind::CoverArt, 0)
+        };
+        st.input_index = job.output.extra_inputs.len();
+        job.output.streams.push(st);
+        job.warnings.push(format!("Copertina incorporata: {}", cover.display()));
+    }
 }
 
 /// Cosa fare con un sorgente HDR.
@@ -403,6 +562,17 @@ impl Default for ProcessingOptions {
             audio_languages: String::new(),
             subtitle_languages: String::new(),
             hdr_mode: HdrMode::Auto,
+            loudness: LoudnessTarget::Off,
+            downmix_stereo: false,
+            strip_metadata: false,
+            title_from_filename: false,
+            tag_artist: String::new(),
+            tag_album: String::new(),
+            tag_genre: String::new(),
+            tag_year: String::new(),
+            tag_comment: String::new(),
+            cover_from_folder: false,
+            cover_image: String::new(),
         }
     }
 }
@@ -637,6 +807,29 @@ impl JobTemplate {
                 _ => {}
             }
         }
+
+        // Volume e downmix sulle tracce audio ricodificate; avviso per quelle copiate.
+        let afilters_wanted = self.options.loudness != LoudnessTarget::Off || self.options.downmix_stereo;
+        if afilters_wanted {
+            let mut copied = false;
+            for st in job.output.streams.iter_mut().filter(|st| st.kind == StreamKind::Audio) {
+                let Some(src) = streams.iter().find(|s| s.index == st.source_index) else {
+                    continue;
+                };
+                if matches!(st.codec, CodecConfig::Copy) {
+                    copied = true;
+                    continue;
+                }
+                st.filters.extend(audio_filters(src, &self.options));
+            }
+            if copied {
+                job.warnings.push(
+                    "Volume/downmix non applicati alle tracce audio copiate: scegli un codec audio per ricodificarle"
+                        .to_string(),
+                );
+            }
+        }
+        apply_metadata_options(&mut job, streams, &out_ext, &self.options);
 
         job
     }
