@@ -242,6 +242,8 @@ pub struct FfGuiApp {
     pub cmd_prev_tokens: Vec<String>,
     pub cmd_changed_flags: Vec<bool>,
     pub cmd_changed_at: Option<std::time::Instant>,
+    /// Stima a campioni e confronto prima/dopo
+    pub preview_tools: crate::ui::compare_view::PreviewTools,
 
     pub toast_message: Option<(String, std::time::Instant)>,
 
@@ -366,6 +368,7 @@ impl FfGuiApp {
             cmd_prev_tokens: Vec::new(),
             cmd_changed_flags: Vec::new(),
             cmd_changed_at: None,
+            preview_tools: Default::default(),
             toast_message: None,
             user_presets,
             new_preset_name: String::new(),

@@ -231,10 +231,13 @@ pub fn render(ui: &mut egui::Ui, app: &mut FfGuiApp) {
             if estimate.total.bytes > 0 {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    ui.colored_label(Color32::from_rgb(100, 200, 255), RichText::new("\u{2192} Dimensione stimata:").strong());
+                    ui.colored_label(Color32::from_rgb(100, 200, 255), RichText::new("Dimensione stimata:").strong());
                     ui.colored_label(Color32::from_rgb(200, 220, 255), RichText::new(estimate.format_compact()).monospace());
                 });
             }
+        }
+        if !app.is_running {
+            crate::ui::compare_view::render_buttons(ui, app);
         }
         }
 
