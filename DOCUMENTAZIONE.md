@@ -23,6 +23,9 @@
    - [5.9 containers.rs e size_estimator.rs](#59-containersrs-e-size_estimatorrs)
    - [5.10 storage.rs — impostazioni e percorsi](#510-storagers---impostazioni-e-percorsi)
    - [5.11 backends/ — GPU, Whisper, helper ffmpeg](#511-backends---gpu-whisper-helper-ffmpeg)
+   - [5.12 Elaborazione: trasparenza, animazioni, HDR, sottotitoli, audio, metadati](#512-elaborazione-trasparenza-animazioni-hdr-sottotitoli-audio-metadati)
+   - [5.13 verify.rs, batch_log.rs, calibration.rs — affidabilità del batch](#513-verifyrs-batch_logrs-calibrationrs--affidabilità-del-batch)
+   - [5.14 preview.rs e tools.rs — stima a campioni, confronto, strumenti rapidi](#514-previewrs-e-toolsrs--stima-a-campioni-confronto-strumenti-rapidi)
 6. [La GUI (ffgui)](#6-la-gui-ffgui)
    - [6.1 Ciclo di vita e modello di concorrenza](#61-ciclo-di-vita-e-modello-di-concorrenza)
    - [6.2 Lo stato centrale FfGuiApp](#62-lo-stato-centrale-ffguiapp)
@@ -128,7 +131,7 @@ cargo check --workspace --all-targets --target x86_64-pc-windows-gnu
 
 ## 4. Il catalogo codec: dati al posto del codice
 
-Tutti i codec vivono in **file TOML** (cartella `codecs/`, 28 file), **embedded nel binario** via `include_str!` in `builtin_codecs.rs` e ridefinibili in cascata. Aggiungere un codec non richiede ricompilazione.
+Tutti i codec vivono in **file TOML** (cartella `codecs/`, 53 file), **embedded nel binario** via `include_str!` in `builtin_codecs.rs` e ridefinibili in cascata. Aggiungere un codec non richiede ricompilazione.
 
 **Ordine di caricamento** (`Catalog::load_default(query_ffmpeg)`, `core/src/catalog.rs`):
 
@@ -140,8 +143,9 @@ Tutti i codec vivono in **file TOML** (cartella `codecs/`, 28 file), **embedded 
 **Schema TOML** (`CodecDef`, `catalog.rs`):
 
 ```toml
-id = "hevc_nvenc"          # = identificatore esatto dell'encoder ffmpeg
-kind = "video"             # video | audio | image
+id = "hevc_nvenc"          # = identificatore dell'encoder ffmpeg (salvo `encoder`)
+kind = "video"             # video | audio | image | subtitle
+# encoder = "libaom-av1"   # encoder ffmpeg se diverso dall'id (es. id "avif" immagine)
 label = "H.265 / HEVC NVENC"
 containers = ["mkv", "mp4", "mov"]
 hw = "nvenc"               # marcatura hardware (opzionale)
@@ -155,6 +159,7 @@ flag = "-cq"               # flag ffmpeg; flag = "" → parametro-meta (solo log
 type = "int"               # int | float | choice | bool | string
 min = 0; max = 51; default = 24
 only_if = { param = "rc", in = ["vbr"] }   # visibilità condizionale
+# no_spec = true           # opzione del muxer (-loop, -plays): niente specificatore :v:0
 
 [[preset]]
 id = "media"; label = "Media"
@@ -167,6 +172,8 @@ then   = { warn = "Il profilo 4444 richiede un formato 4:4:4..." }
 ```
 
 **Meccanismo chiave — `only_if`:** `ParamDef::is_active(params, all_params)` (`catalog.rs`) valuta la condizione contro i parametri correnti (con fallback al default del parametro referenziato). È ciò che rende dinamica la UI: `cq` appare solo con `rc=vbr`, `b_v` solo con `rc=cbr`. `values_equal` (`catalog.rs`) confronta numeri con tolleranza `1e-9` per evitare falsi negativi sui float JSON.
+
+**Codec presenti** (dicembre 2026): video x264, x265, SVT-AV1, **libaom-AV1, VP9 (libvpx), MPEG-2, MPEG-4, Xvid**, ProRes (ks/aw), DNxHD/HR; GPU NVENC/QSV/AMF/VAAPI per H.264/HEVC/AV1, **VP9 VAAPI/QSV**, **Vulkan H.264/HEVC/AV1**; audio AAC, Opus, MP3, FLAC, PCM, DSD, **Vorbis, AC-3, E-AC-3, ALAC, MP2**; immagini WebP, JPEG, PNG, **AVIF, JPEG XL, GIF, APNG, TIFF, BMP**; sottotitoli **SRT, ASS, WebVTT, mov_text**. Esclusi per scelta (vedi memoria del progetto): rav1e, FFV1/HuffYUV/UT Video, HEIC in uscita.
 
 **Esempio emblematico** — `hevc_nvenc.toml` implementa il rate control a tre modalità: `rc ∈ {vbr, cbr, constqp}` con `cq` / `b_v` / `qp` ciascuno attivo solo nella propria modalità. Il builder sfrutta questo schema (§5.4).
 
@@ -334,6 +341,40 @@ Il modulo più corposo (1975 righe). Quattro aree:
 
 ---
 
+### 5.12 Elaborazione: trasparenza, animazioni, HDR, sottotitoli, audio, metadati
+
+Tutto passa da `ProcessingOptions` (`model.rs`), presente in `BatchProfile`/`JobTemplate` (campo `options`) e in `AppSettings.processing` per il pannello principale; le funzioni sono condivise così batch e file singolo si comportano allo stesso modo.
+
+| Funzione | Dove | Come |
+|---|---|---|
+| Trasparenza → colore | `apply_image_options` | se `pix_fmt` del sorgente ha alfa e il codec di uscita non la conserva (`codec_keeps_alpha`: png, apng, libwebp, tiff, jxl, gif) si antepone `split → drawbox(colore) → overlay` |
+| Animazioni | `apply_image_options`, `is_animated_source` | GIF/APNG/WebP con più fotogrammi verso gif/apng/libwebp: `OutStream.animated = true` e il builder non emette `-frames:v 1` |
+| HDR | `apply_hdr` | sorgente `smpte2084`/`arib-std-b67`: con encoder a 10 bit (`hdr_pix_fmt`) → `pix_fmt` 10 bit + `setparams` BT.2020; altrimenti tone mapping `TONEMAP_FILTER` (zscale + hable); senza zscale avviso. `HdrMode` Auto/Keep/ToneMap |
+| Sottotitoli | `subtitle_plan` | mp4/mov → mov_text, webm → webvtt, mkv copia (mov_text → srt), .srt/.ass/.vtt in uscita; a immagini verso mp4/webm saltati con avviso in `Job.warnings` |
+| Lingue | `language_matches` | filtro tracce audio/sottotitoli per codice ISO (ita/it); se nessuna traccia audio corrisponde si tengono tutte |
+| Volume | `audio_filters` | `loudnorm` single-pass (-14/-16/-23 LUFS) + `aresample` alla frequenza del sorgente; mai sulle tracce copiate (avviso) |
+| Downmix | `audio_filters` | `aformat=channel_layouts=stereo`; l'Auto audio sceglie il bitrate per lo stereo |
+| Metadati e copertina | `apply_metadata_options` | `-map_metadata -1`, tag (`Output.metadata`), copertina esterna come secondo ingresso (`Output.extra_inputs`, `OutStream.input_index`) con `-disposition attached_pic` |
+
+ProRes/DNxHR (`resolve_intra_quality` in `batch.rs`, `intra_profiles`/`auto_intra_profile` in `quality.rs`): in Auto e nei livelli si sceglie il **profilo** (distribuzione → Standard/SQ, 10 bit o da montaggio → HQ/HQX, alfa → 4444/444) con il formato pixel corretto; il tetto di dimensione si rispetta scendendo di profilo; le stime usano i bitrate nominali per profilo scalati su risoluzione e fps.
+
+### 5.13 verify.rs, batch_log.rs, calibration.rs — affidabilità del batch
+
+- **`verify::verify_output`**: dopo ogni file del batch (opzione `RunOptions.verify_outputs`, attiva di default) controlla tracce presenti, durata attesa (taglio compreso, tolleranza 2% o 1 s) e decodifica degli ultimi 3 s; i file troncati falliscono. Se non passa, l'errore inizia con `VERIFY_FAIL_PREFIX` e la GUI **non cancella** il `.part`.
+- **`verify::measure_quality`**: VMAF (`libvmaf`, 1 fotogramma su 5) o SSIM, uscita riportata alla risoluzione del sorgente (`RunOptions.quality_check`).
+- **`batch_log::BatchLog`**: nella cartella comune delle uscite crea `ffgui_batch_<data>.log` (eventi e righe ffmpeg senza statistiche) e `..._info.txt` (per file: esito, profilo, parametri Auto, avvisi, dimensioni, stima, tempo, verifica, qualità, comando). Scritture in append a blocchi: sicure con più lavori in parallelo.
+- **`calibration`**: dopo ogni lavoro riuscito confronta dimensione reale e stima "grezza" (`estimate_job_size_raw`) e aggiorna per encoder un fattore (media mobile, limiti 0,3–3) in `~/.config/ffgui/calibration.json`; il fattore si applica da 2 campioni in su a `estimate_job_size` e a `estimate_plan_output`.
+
+L'orchestrazione è nel thread di `StepKind::FfmpegTemplate` (`app.rs`): intercetta `Finished`, esegue verifica → qualità → taratura → record, e solo dopo inoltra l'evento finale. Le opzioni del batch viaggiano nel passo come `queue::BatchRunInfo`.
+
+### 5.14 preview.rs e tools.rs — stima a campioni, confronto, strumenti rapidi
+
+- **`preview::sample_estimate`**: codifica 3 spezzoni da 8 s (20/50/80%) con gli stessi argomenti del lavoro e proietta dimensione e tempo (file ≤ 24 s: tutto).
+- **`preview::compare_frame`**: codifica 2 s, estrae lo stesso fotogramma da sorgente e risultato come RGBA via pipe (`-f rawvideo -pix_fmt rgba`), calcola la mappa delle differenze (`blend=difference`, ×8, `pseudocolor=turbo`) e il PSNR. Nessuna libreria di immagini: le texture egui si creano direttamente dai byte.
+- **`tools`**: costruttori di argomenti per taglio senza ricodifica, unione (`concat` demuxer se `can_concat_copy`, altrimenti filtro `concat` con scala/pad/fps e audio 48 kHz stereo), estrazione audio, GIF (palettegen/paletteuse) o WebP animata, miniature, foglio provini (`tile`), copertina aggiungi/estrai. La GUI li mette in coda come `StepKind::FfmpegArgs`.
+
+---
+
 ## 6. La GUI (ffgui)
 
 ### 6.1 Ciclo di vita e modello di concorrenza
@@ -375,6 +416,9 @@ Punti chiave del ciclo di vita:
 | **Preview** | `ui/preview_panel.rs` | comando live in vista **Compatta** (token colorati, segnaposto) o **Esatta** (`.part`, `-progress`, `-loglevel`); **lampeggio dei token cambiati** (900 ms, repaint autolimitato); copia con percorsi reali o con segnaposto; stima dimensione; **validazione live** (gli stessi errori che bloccherebbero l'avvio) |
 | **Log** | `ui/log_panel.rs` | terminale monospace **virtualizzato** (`show_rows`, regge decine di migliaia di righe), colorazione a cascata di pattern, filtro live, coalescenza delle righe di statistiche (replace in place invece di appendere); progress indeterminata animata quando il progresso non è ancora noto; **rimedi a un click**: catalogo errori noti (NVENC → riprova con CPU, output dir mancante → creala, cover art non supportata → disabilitala, …) che applicano la correzione **e riavviano** |
 | **Batch** | `ui/batch_dialog.rs` | due colonne: sorgente (chips estensioni con conteggi), profili per tipo (con editor qualità/codec/contenitore), destinazione (template naming, collision policy); piano live (stato per file: NUOVO/SALTA/SOVRASCRIVI/RINOMINA, escludi/ripristina), riepilogo spazio, esecuzione concorrente (slider paralleli + sessioni GPU, on-error, fallback CPU) |
+| **Opzioni avanzate** | `ui/options_panel.rs` | sezione richiudibile condivisa (batch video/audio/immagini e pannello principale): HDR, volume, downmix, lingue (solo batch), metadati, tag, copertina |
+| **Confronto / Stima precisa** | `ui/compare_view.rs` | pulsanti sotto il comando; finestra prima/dopo/differenze con PSNR; elaborazioni in thread con `mpsc` |
+| **Strumenti** | `ui/tools_panel.rs` | scheda con taglio, unione, estrai audio, GIF/WebP, miniature/provini, copertina |
 | **Settings** | `ui/settings_dialog.rs` | vedi §6.4 e §8 |
 | **Upscaling** | `ui/upscale_panel.rs` | vedi §7 |
 
@@ -443,6 +487,8 @@ video2x -i in.mp4 -o in_x2.mp4 -p realesrgan -s 2 --realesrgan-model realesr-ani
 ~/.config/ffgui/
 ├── settings.json          # AppSettings (tutti i campi con default → retrocompatibile)
 ├── presets/               # preset utente (nome+hash FNV-1a.json)
+├── batch_presets/         # preset del batch (regole per tipo, opzioni, esecuzione)
+├── calibration.json       # taratura automatica delle stime per encoder
 └── codecs/                # override dei codec TOML
 
 ~/.local/share/ffgui/
@@ -471,13 +517,17 @@ Categorie principali:
 - **Validate**: regole di contenitore, regole TOML when/unless, stessi file, trim;
 - **Runner**: gli ultimi log arrivano **prima** dell'evento di fine;
 - **Storage**: retrocompatibilità settings (nuovi campi tema/lingua assenti nel JSON vecchio), collisioni nomi preset;
-- **Video2X**: riga di comando per ogni processore, normalizzazione/validazione dei vincoli modello-scala-rumore, profili validi, argomenti tra virgolette; test d'integrazione (solo Unix) con un finto binario.
+- **Conversioni reali** (`batch.rs`, `preview.rs`, `tools.rs`): nuovi codec in Auto, trasparenza con colore di sfondo, animazioni, sottotitoli per contenitore, lingue, HDR conservato/tone mapping, ProRes Auto e tetto, volume a -16 LUFS misurato con `ebur128`, downmix, tag e copertine, verifica (anche file troncati), SSIM/VMAF, stima a campioni (errore < 35% sul file reale), confronto con heatmap, strumenti rapidi;
+- **Video2X**: riga di comando per ogni processore, normalizzazione/validazione dei vincoli modello-scala-rumore, profili validi, argomenti tra virgolette; test d'integrazione (solo Unix) con un finto binario. I test sono serializzati: eseguire uno script appena scritto mentre un altro test fa `fork` dà ETXTBSY (era la causa dei fallimenti intermittenti).
 
 ---
 
 ## 10. Limiti noti e punti di attenzione
 
-- **Stima output batch**: euristica fissa al 60% dell'input nel piano (non dipende dal codec); `size_estimator` non modella il CRF;
+- **Stima output batch**: il piano usa rapporti di efficienza tra codec (senza probe); per un valore affidabile c'è la «Stima precisa» a campioni e la taratura automatica;
+- **Loudnorm a un passaggio**: preciso entro ~1 LU; la versione a due passaggi richiederebbe una prima analisi completa del file;
+- **HDR**: i metadati di mastering (MaxCLL/MaxFALL, mastering display) non vengono riportati; restano primarie, trasferimento e matrice BT.2020;
+- **Sottotitoli a immagini** (PGS/DVD) non si convertono in testo (servirebbe OCR): verso MP4/WebM vengono saltati;
 - **i18n parziale**: la "cornice" (header/tab/impostazioni) è tradotta, i pannelli di lavoro sono ancora in italiano;
 - **Quirk ffmpeg**: `out_time_ms` è in **microsecondi** nonostante il nome (gestito correttamente nel runner);
 - **Pannello preview** con fill hardcoded: resta scuro anche con il tema Light (coerenza visiva parziale, scelta di compromesso).

@@ -951,6 +951,7 @@ pub fn intra_bitrate(codec: &str, profile: &str, width: u32, height: u32, fps: f
 /// - sorgente con trasparenza → 4444 / 444
 /// - sorgente 10 bit, HDR o già da montaggio (ProRes/DNx/FFV1/RAW) → HQ / HQX
 /// - sorgente di distribuzione (H.264, HEVC, AV1...) → Standard / SQ: già oltre la sua qualità
+///
 /// `tier` forza il livello (Alta/Media/Bassa) invece dell'automatico.
 pub fn auto_intra_profile(codec: &str, src_codec: &str, deep: bool, alpha: bool, tier: Option<Tier>) -> &'static str {
     let prores = codec.starts_with("prores");
