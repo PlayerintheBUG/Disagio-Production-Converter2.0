@@ -127,7 +127,12 @@ impl CommandBuilder {
                 }
                 CodecConfig::Encode { id, params } => {
                     args.push(format!("-c:{}", spec));
-                    args.push(id.clone());
+                    args.push(
+                        catalog
+                            .get_codec(id)
+                            .map(|c| c.ffmpeg_encoder().to_string())
+                            .unwrap_or_else(|| id.clone()),
+                    );
 
                     if let Some(codec_def) = catalog.get_codec(id) {
                         for param_def in &codec_def.params {
@@ -144,7 +149,9 @@ impl CommandBuilder {
                             let val_opt = params.get(&param_def.id).or(param_def.default.as_ref());
                             if let Some(val) = val_opt {
                                 let raw_flag = param_def.flag.as_str();
-                                let flag_with_spec = if (raw_flag.ends_with(":v") && spec.starts_with("v:"))
+                                let flag_with_spec = if param_def.no_spec {
+                                    raw_flag.to_string()
+                                } else if (raw_flag.ends_with(":v") && spec.starts_with("v:"))
                                     || (raw_flag.ends_with(":a") && spec.starts_with("a:"))
                                     || (raw_flag.ends_with(":s") && spec.starts_with("s:"))
                                 {

@@ -1,0 +1,31 @@
+id = "libxvid"
+kind = "video"
+label = "Xvid (libxvid)"
+containers = ["avi", "mkv"]
+
+[[param]]
+id = "qscale"
+label = "Qualità (q, 2 = migliore)"
+flag = "-q:v"
+type = "int"
+min = 1
+max = 31
+default = 3
+hint = "2-4 = alta qualità"
+
+[[param]]
+id = "b_v"
+label = "Bitrate video (es. 2000k, vuoto = qualità fissa)"
+flag = "-b:v"
+type = "string"
+hint = "Imposta un bitrate fisso invece della qualità"
+
+[[preset]]
+id = "alta"
+label = "Alta qualità (q 2)"
+values = { qscale = 2 }
+
+[[preset]]
+id = "media"
+label = "Media (q 4)"
+values = { qscale = 4 }

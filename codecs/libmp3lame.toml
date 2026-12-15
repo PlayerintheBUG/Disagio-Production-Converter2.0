@@ -1,7 +1,7 @@
 id = "libmp3lame"
 kind = "audio"
 label = "MP3 (LAME)"
-containers = ["mp3", "mkv"]
+containers = ["mp3", "mkv", "mka", "avi", "mp4", "mov"]
 
 [[param]]
 id = "sample_rate"

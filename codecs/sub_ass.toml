@@ -1,0 +1,4 @@
+id = "ass"
+kind = "subtitle"
+label = "ASS / SSA (stili e posizioni)"
+containers = ["ass", "ssa", "mkv", "mka"]

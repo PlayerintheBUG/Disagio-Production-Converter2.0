@@ -1,0 +1,4 @@
+id = "srt"
+kind = "subtitle"
+label = "SubRip (SRT)"
+containers = ["srt", "mkv", "mka"]

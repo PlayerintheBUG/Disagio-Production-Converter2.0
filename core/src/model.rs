@@ -266,7 +266,7 @@ impl JobTemplate {
                             // Uscita immagine (jpg/png/webp...): un solo fotogramma.
                             if matches!(
                                 out_ext.as_str(),
-                                "jpg" | "jpeg" | "png" | "webp" | "bmp" | "tif" | "tiff" | "avif"
+                                "jpg" | "jpeg" | "png" | "webp" | "bmp" | "tif" | "tiff" | "avif" | "gif" | "apng" | "jxl"
                             ) {
                                 out_stream.kind = StreamKind::Image;
                             }

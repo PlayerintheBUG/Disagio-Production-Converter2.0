@@ -290,7 +290,11 @@ impl FfGuiApp {
         profiles.insert(MediaKind::Image, BatchProfile::default_image());
 
         let mut active_exts = HashSet::new();
-        for ext in &["mp4", "mkv", "mov", "avi", "webm", "flac", "mp3", "wav", "m4a", "ogg", "opus", "jpg", "jpeg", "png", "webp"] {
+        for ext in ffgui_core::batch::VIDEO_EXTS
+            .iter()
+            .chain(ffgui_core::batch::AUDIO_EXTS)
+            .chain(ffgui_core::batch::IMAGE_EXTS)
+        {
             active_exts.insert(ext.to_string());
         }
 

@@ -48,6 +48,9 @@ pub struct ParamDef {
     pub hint: Option<String>,
     #[serde(default)]
     pub only_if: Option<ParamCondition>,
+    /// Opzione del contenitore/globale (es. `-loop` del muxer GIF): niente specificatore `:v:0`.
+    #[serde(default)]
+    pub no_spec: bool,
 }
 
 pub fn values_equal(a: &serde_json::Value, b: &serde_json::Value) -> bool {
@@ -141,6 +144,9 @@ pub struct CodecDef {
     pub is_default: bool,
     #[serde(default)]
     pub hw: Option<String>,
+    /// Nome dell'encoder ffmpeg, se diverso dall'id (es. id `avif` → encoder `libaom-av1`).
+    #[serde(default)]
+    pub encoder: Option<String>,
     #[serde(default)]
     pub input_args: Vec<String>,
     #[serde(default)]
@@ -224,6 +230,11 @@ impl CodecDef {
         Ok(def)
     }
 
+    /// Encoder da passare a `-c:<tipo>`.
+    pub fn ffmpeg_encoder(&self) -> &str {
+        self.encoder.as_deref().unwrap_or(&self.id)
+    }
+
     pub fn get_param(&self, id: &str) -> Option<&ParamDef> {
         self.params.iter().find(|p| p.id == id)
     }
@@ -299,7 +310,7 @@ impl Catalog {
         // 4. Query ffmpeg
         if query_ffmpeg {
             if let Ok(available) = query_available_ffmpeg_encoders() {
-                catalog.codecs.retain(|c| available.contains(&c.id));
+                catalog.codecs.retain(|c| available.contains(c.ffmpeg_encoder()));
             }
         }
 
@@ -333,7 +344,7 @@ impl Catalog {
 
         if query_ffmpeg {
             if let Ok(available) = query_available_ffmpeg_encoders() {
-                catalog.codecs.retain(|c| available.contains(&c.id));
+                catalog.codecs.retain(|c| available.contains(c.ffmpeg_encoder()));
             }
         }
 
@@ -500,7 +511,7 @@ mod tests {
                     args.push("-i".to_string());
                     args.push("testsrc=duration=0.2:size=160x120:rate=10".to_string());
                     args.push("-c:v".to_string());
-                    args.push(codec.id.clone());
+                    args.push(codec.ffmpeg_encoder().to_string());
                     if codec.id.starts_with("prores") {
                         args.push("-pix_fmt".to_string());
                         args.push("yuv422p10le".to_string());
@@ -510,7 +521,7 @@ mod tests {
                     args.push("-i".to_string());
                     args.push("sine=duration=0.2:frequency=440".to_string());
                     args.push("-c:a".to_string());
-                    args.push(codec.id.clone());
+                    args.push(codec.ffmpeg_encoder().to_string());
                 }
                 StreamKind::Image => {
                     args.push("-i".to_string());
@@ -518,7 +529,7 @@ mod tests {
                     args.push("-frames:v".to_string());
                     args.push("1".to_string());
                     args.push("-c:v".to_string());
-                    args.push(codec.id.clone());
+                    args.push(codec.ffmpeg_encoder().to_string());
                 }
                 _ => continue,
             }

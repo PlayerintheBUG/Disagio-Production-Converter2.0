@@ -25,11 +25,25 @@ impl MediaKind {
     }
 }
 
+/// Estensioni riconosciute come video.
+pub const VIDEO_EXTS: &[&str] = &[
+    "mkv", "mp4", "mov", "avi", "webm", "m4v", "ts", "m2ts", "mts", "wmv", "flv", "vob", "ogv", "mpg", "mpeg",
+    "m2v", "3gp", "3g2", "mxf", "divx", "asf", "rm", "rmvb", "f4v",
+];
+/// Estensioni riconosciute come audio.
+pub const AUDIO_EXTS: &[&str] = &[
+    "mp3", "flac", "wav", "opus", "m4a", "ogg", "oga", "aac", "wma", "aif", "aiff", "alac", "ape", "wv", "dsf", "dff",
+    "ac3", "eac3", "dts", "mka", "caf", "tta", "mp2", "amr",
+];
+/// Estensioni riconosciute come immagini.
+pub const IMAGE_EXTS: &[&str] = &[
+    "jpg", "jpeg", "png", "webp", "bmp", "tiff", "tif", "gif", "tga", "dng", "raw", "cr2", "nef", "arw", "heic",
+    "heif", "avif", "jxl", "apng",
+];
+
 pub fn is_image_ext(ext: &str) -> bool {
-    matches!(
-        ext.to_lowercase().as_str(),
-        "jpg" | "jpeg" | "png" | "webp" | "bmp" | "tiff" | "tif" | "gif" | "tga" | "dng" | "raw" | "cr2" | "nef" | "arw"
-    )
+    let e = ext.to_lowercase();
+    IMAGE_EXTS.contains(&e.as_str())
 }
 
 pub fn detect_media_kind(path: &Path) -> MediaKind {
@@ -120,7 +134,13 @@ pub struct ResolvedQuality {
 
 /// Id del parametro di controllo qualità (rate control) per famiglia di encoder.
 pub fn rate_control_param(codec_id: &str) -> &'static str {
-    if codec_id.ends_with("_nvenc") {
+    if crate::quality::is_qscale_encoder(codec_id) {
+        "qscale"
+    } else if codec_id == "vp9_vaapi" {
+        "global_quality"
+    } else if codec_id.ends_with("_vulkan") {
+        "qp"
+    } else if codec_id.ends_with("_nvenc") {
         "cq"
     } else if codec_id.ends_with("_vaapi") {
         "qp"
@@ -134,15 +154,11 @@ pub fn rate_control_param(codec_id: &str) -> &'static str {
 }
 
 fn crf_max_for(codec_id: &str) -> i32 {
-    if codec_id.contains("svtav1") {
-        63
-    } else {
-        51
-    }
+    crate::quality::quality_max(codec_id)
 }
 
 /// Chiavi dei parametri di rate control da neutralizzare in modalità bitrate.
-const RATE_CONTROL_KEYS: &[&str] = &["crf", "cq", "qp", "global_quality", "qp_i", "qp_p"];
+const RATE_CONTROL_KEYS: &[&str] = &["crf", "cq", "qp", "global_quality", "qp_i", "qp_p", "qscale"];
 
 pub fn resolve_quality(
     mode: &QualityMode,
@@ -269,6 +285,9 @@ pub fn resolve_quality(
                             if codec_id.ends_with("_nvenc") || codec_id.ends_with("_amf") {
                                 extra_params.insert("rc".to_string(), serde_json::json!("cbr"));
                             }
+                            if codec_id.ends_with("_vulkan") {
+                                extra_params.insert("rc_mode".to_string(), serde_json::json!("vbr"));
+                            }
                             let warn = if reachable {
                                 "qualità ridotta per stare nel tetto".to_string()
                             } else {
@@ -321,13 +340,20 @@ fn insert_quality_param(extra: &mut HashMap<String, serde_json::Value>, codec_id
     if key == "cq" {
         extra.insert("rc".to_string(), serde_json::json!("vbr"));
     }
+    if codec_id.ends_with("_vulkan") {
+        extra.insert("rc_mode".to_string(), serde_json::json!("cqp"));
+    }
+    if codec_id == "libvpx-vp9" {
+        // Con libvpx il CRF vale solo con -b:v 0 (qualità costante pura)
+        extra.insert("b_v".to_string(), serde_json::json!("0"));
+    }
     extra.insert(key.to_string(), serde_json::json!(val));
     key
 }
 
 /// Encoder che accettano `-maxrate/-bufsize` insieme al CRF (CRF "con tetto").
 fn supports_vbv_cap(codec_id: &str) -> bool {
-    matches!(codec_id, "libx264" | "libx265")
+    matches!(codec_id, "libx264" | "libx265" | "libvpx-vp9" | "mpeg2video")
 }
 
 /// Dimensioni di uscita a partire da quelle del sorgente e dai lati imposti dal filtro scala.
@@ -427,6 +453,7 @@ pub fn apply_quality_to_job(
             CodecConfig::Encode { id, params } => match audio_mode {
                 AudioQualityMode::Auto => {
                     let src = src_audio.map(AudioSource::from_stream).unwrap_or(AudioSource {
+                        bits_per_sample: None,
                         codec: String::new(),
                         channels: 2,
                         sample_rate: None,
@@ -1351,6 +1378,7 @@ pub fn estimate_plan_output(prof: &BatchProfile, kind: MediaKind, src_ext: &str,
                 }
             } else if prof.audio_quality == AudioQualityMode::Auto {
                 let src = AudioSource {
+                    bits_per_sample: None,
                     codec: src_codec.to_string(),
                     channels: 2,
                     sample_rate: None,
@@ -1476,17 +1504,13 @@ impl BatchReport {
 }
 
 pub fn is_audio_ext(ext: &str) -> bool {
-    matches!(
-        ext.to_lowercase().as_str(),
-        "mp3" | "flac" | "wav" | "opus" | "m4a" | "ogg" | "aac" | "wma" | "aiff" | "alac"
-    )
+    let e = ext.to_lowercase();
+    AUDIO_EXTS.contains(&e.as_str())
 }
 
 pub fn is_video_ext(ext: &str) -> bool {
-    matches!(
-        ext.to_lowercase().as_str(),
-        "mkv" | "mp4" | "mov" | "avi" | "webm" | "m4v" | "ts" | "m2ts" | "wmv" | "flv" | "vob" | "ogv"
-    )
+    let e = ext.to_lowercase();
+    VIDEO_EXTS.contains(&e.as_str())
 }
 
 /// Plan folder conversion from source directory to target destination.
@@ -2347,5 +2371,61 @@ mod auto_batch_tests {
         let lines = run_profile(&BatchProfile::compatible_video(None), &src, &out);
         assert!(lines.iter().any(|l| l.contains("copia senza perdita (nessuna ricodifica)")), "{:?}", lines);
         assert!(lines.iter().any(|l| l.contains("Audio → AUTO stesso formato")), "{:?}", lines);
+    }
+
+    fn video_profile(codec: &str, container: &str, audio: &str) -> BatchProfile {
+        let mut p = BatchProfile::archive_video(None);
+        p.target_container = container.to_string();
+        if let Some(ref mut v) = p.video_rule {
+            v.codec_id = codec.to_string();
+            v.params.clear();
+        }
+        p.audio_rule = AudioRule::EncodeAll { codec_id: audio.to_string(), params: HashMap::new() };
+        p.subtitle_rule = crate::model::SubtitleRule::Ignore;
+        p
+    }
+
+    #[test]
+    fn real_conversions_new_codecs() {
+        let temp = tempfile::tempdir().unwrap();
+        let src = temp.path().join("clip.mp4");
+        assert!(ffmpeg(&[
+            "-f", "lavfi", "-i", "testsrc=duration=1:size=320x240:rate=25",
+            "-f", "lavfi", "-i", "sine=duration=1:sample_rate=48000",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ac", "2",
+            src.to_str().unwrap(),
+        ]));
+        for (codec, container, audio, v_name, a_name) in [
+            ("libvpx-vp9", "webm", "libvorbis", "vp9", "vorbis"),
+            ("libaom-av1", "mkv", "eac3", "av1", "eac3"),
+            ("mpeg2video", "mpg", "mp2", "mpeg2video", "mp2"),
+            ("mpeg4", "avi", "ac3", "mpeg4", "ac3"),
+            ("libxvid", "mkv", "alac", "mpeg4", "alac"),
+        ] {
+            let out = temp.path().join(format!("out_{}.{}", codec, container));
+            let lines = run_profile(&video_profile(codec, container, audio), &src, &out);
+            let p = crate::probe::probe_file(&out).unwrap();
+            assert_eq!(p.video_streams()[0].codec_name.as_deref(), Some(v_name), "{}: {:?}", codec, lines);
+            assert_eq!(p.audio_streams()[0].codec_name.as_deref(), Some(a_name), "{}: {:?}", codec, lines);
+        }
+
+        // Immagini: AVIF, JPEG XL, TIFF, BMP, GIF, APNG
+        let png = temp.path().join("pic.png");
+        assert!(ffmpeg(&["-f", "lavfi", "-i", "testsrc=size=160x120", "-frames:v", "1", png.to_str().unwrap()]));
+        for (ext, name) in [("avif", "av1"), ("jxl", "jpegxl"), ("tif", "tiff"), ("bmp", "bmp"), ("gif", "gif"), ("apng", "apng")] {
+            let mut prof = BatchProfile::image_profile("webp");
+            prof.target_container = ext.to_string();
+            let codec = match ext {
+                "tif" => "tiff",
+                other => other,
+            };
+            prof.video_rule.as_mut().unwrap().codec_id = codec.to_string();
+            let out = temp.path().join(format!("pic.{}", ext));
+            run_profile(&prof, &png, &out);
+            let p = crate::probe::probe_file(&out).unwrap();
+            let got = p.streams[0].codec_name.as_deref();
+            // Un APNG di un solo fotogramma è a tutti gli effetti un PNG.
+            assert!(got == Some(name) || (ext == "apng" && got == Some("png")), "{}: {:?}", ext, got);
+        }
     }
 }

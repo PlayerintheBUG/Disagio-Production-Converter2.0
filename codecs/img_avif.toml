@@ -1,0 +1,52 @@
+id = "avif"
+kind = "image"
+label = "AVIF (molto efficiente)"
+encoder = "libaom-av1"
+containers = ["avif"]
+
+[[param]]
+id = "crf"
+label = "Qualità (CRF, più basso = migliore)"
+flag = "-crf"
+type = "int"
+min = 0
+max = 63
+default = 24
+hint = "18-24 = qualità alta; 30 = buona per il web"
+
+[[param]]
+id = "cpu_used"
+label = "Velocità (cpu-used)"
+flag = "-cpu-used"
+type = "int"
+min = 0
+max = 8
+default = 6
+hint = "Più alto = più veloce"
+
+[[param]]
+id = "still_picture"
+label = "Immagine fissa"
+flag = "-still-picture"
+type = "bool"
+default = true
+hint = "Disattivalo solo per AVIF animati"
+
+[[param]]
+id = "pix_fmt"
+label = "Formato colore"
+flag = "-pix_fmt"
+type = "choice"
+choices = ["yuv420p", "yuv444p", "yuv420p10le"]
+default = "yuv444p"
+hint = "yuv444p conserva i colori pieni (consigliato per foto e grafica)"
+
+[[preset]]
+id = "alta"
+label = "Alta qualità (CRF 18)"
+values = { crf = 18 }
+
+[[preset]]
+id = "web"
+label = "Web (CRF 30)"
+values = { crf = 30 }

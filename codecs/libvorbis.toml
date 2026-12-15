@@ -1,0 +1,37 @@
+id = "libvorbis"
+kind = "audio"
+label = "Vorbis (OGG)"
+containers = ["ogg", "oga", "mka", "mkv", "webm"]
+
+[[param]]
+id = "sample_rate"
+label = "Frequenza di campionamento"
+flag = "-ar"
+type = "choice"
+choices = ["8000", "16000", "22050", "32000", "44100", "48000"]
+default = "48000"
+hint = "44.1k per la musica da CD, 48k per i video"
+
+[[param]]
+id = "bitrate"
+label = "Bitrate"
+flag = "-b"
+type = "choice"
+choices = ["64k", "96k", "128k", "160k", "192k", "256k", "320k"]
+default = "160k"
+hint = "160k è trasparente per la maggior parte dei brani stereo"
+
+[[preset]]
+id = "alta"
+label = "Alta fedeltà (192k)"
+values = { bitrate = "192k" }
+
+[[preset]]
+id = "standard"
+label = "Standard (160k)"
+values = { bitrate = "160k" }
+
+[[preset]]
+id = "voce"
+label = "Voce (96k)"
+values = { bitrate = "96k" }

@@ -1,0 +1,37 @@
+id = "ac3"
+kind = "audio"
+label = "Dolby Digital (AC-3)"
+containers = ["ac3", "mka", "mkv", "mp4", "mov", "ts", "mpg", "vob", "avi"]
+
+[[param]]
+id = "sample_rate"
+label = "Frequenza di campionamento"
+flag = "-ar"
+type = "choice"
+choices = ["32000", "44100", "48000"]
+default = "48000"
+hint = "48 kHz è lo standard per video e DVD"
+
+[[param]]
+id = "bitrate"
+label = "Bitrate"
+flag = "-b"
+type = "choice"
+choices = ["128k", "192k", "224k", "256k", "320k", "384k", "448k", "640k"]
+default = "448k"
+hint = "Stereo 192-256k; 5.1 384-448k (DVD), 640k massimo"
+
+[[preset]]
+id = "stereo"
+label = "Stereo (224k)"
+values = { bitrate = "224k" }
+
+[[preset]]
+id = "dvd51"
+label = "5.1 DVD (448k)"
+values = { bitrate = "448k" }
+
+[[preset]]
+id = "max"
+label = "Massimo (640k)"
+values = { bitrate = "640k" }

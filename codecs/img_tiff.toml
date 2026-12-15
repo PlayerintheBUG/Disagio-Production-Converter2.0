@@ -1,0 +1,13 @@
+id = "tiff"
+kind = "image"
+label = "TIFF (senza perdita, stampa)"
+containers = ["tif", "tiff"]
+
+[[param]]
+id = "compression_algo"
+label = "Compressione"
+flag = "-compression_algo"
+type = "choice"
+choices = ["deflate", "lzw", "packbits", "raw"]
+default = "deflate"
+hint = "Sempre senza perdita; deflate e lzw producono i file più piccoli"

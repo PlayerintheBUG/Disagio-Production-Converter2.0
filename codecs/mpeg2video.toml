@@ -1,0 +1,54 @@
+id = "mpeg2video"
+kind = "video"
+label = "MPEG-2 (DVD, TV, vecchi lettori)"
+containers = ["mpg", "ts", "mkv", "vob", "mpeg"]
+
+[[param]]
+id = "qscale"
+label = "Qualità (q, 2 = migliore)"
+flag = "-q:v"
+type = "int"
+min = 1
+max = 31
+default = 3
+hint = "2-4 = alta qualità; oltre 8 si vedono blocchi"
+
+[[param]]
+id = "b_v"
+label = "Bitrate video (es. 6000k, vuoto = qualità fissa)"
+flag = "-b:v"
+type = "string"
+hint = "Per i DVD si usa in genere 4000-8000k"
+
+[[param]]
+id = "maxrate"
+label = "Bitrate massimo (es. 9000k per DVD)"
+flag = "-maxrate"
+type = "string"
+hint = "Il DVD video accetta al massimo 9800k"
+
+[[param]]
+id = "bufsize"
+label = "Buffer (es. 1835k per DVD)"
+flag = "-bufsize"
+type = "string"
+hint = "Standard DVD: 1835k"
+
+[[param]]
+id = "pix_fmt"
+label = "Formato colore"
+flag = "-pix_fmt"
+type = "choice"
+choices = ["yuv420p", "yuv422p"]
+default = "yuv420p"
+hint = "yuv420p per DVD e TV"
+
+[[preset]]
+id = "alta"
+label = "Alta qualità (q 2)"
+values = { qscale = 2 }
+
+[[preset]]
+id = "media"
+label = "Media (q 4)"
+values = { qscale = 4 }

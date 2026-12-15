@@ -343,6 +343,17 @@ pub fn render(ctx: &egui::Context, app: &mut FfGuiApp) {
                                         {
                                             *modified = true;
                                         }
+                                        if ui
+                                            .selectable_value(
+                                                &mut app.settings.gpu_mode,
+                                                "vulkan".to_string(),
+                                                "Vulkan (tutte)",
+                                            )
+                                            .on_hover_text("Vulkan Video: funziona con NVIDIA, AMD e Intel con driver recenti")
+                                            .clicked()
+                                        {
+                                            *modified = true;
+                                        }
                                     });
 
                                     // VAAPI custom device

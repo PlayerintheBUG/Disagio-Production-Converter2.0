@@ -1,0 +1,59 @@
+id = "av1_vulkan"
+kind = "video"
+label = "AV1 (Vulkan, qualsiasi GPU moderna)"
+hw = "vulkan"
+input_args = ["-init_hw_device", "vulkan=vk", "-filter_hw_device", "vk"]
+filter_suffix = "format=nv12,hwupload"
+containers = ["mkv", "mp4", "mov"]
+
+[[param]]
+id = "rc_mode"
+label = "Controllo bitrate"
+flag = "-rc_mode"
+type = "choice"
+choices = ["cqp", "vbr", "cbr"]
+default = "cqp"
+hint = "cqp = qualità costante (consigliato); vbr/cbr usano il bitrate"
+
+[[param]]
+id = "qp"
+label = "Quantizzazione (QP)"
+flag = "-qp"
+type = "int"
+min = 0
+max = 51
+default = 25
+only_if = { param = "rc_mode", in = ["cqp"] }
+hint = "Più basso = qualità maggiore"
+
+[[param]]
+id = "b_v"
+label = "Bitrate video (es. 4000k)"
+flag = "-b:v"
+type = "string"
+only_if = { param = "rc_mode", in = ["vbr", "cbr"] }
+hint = "Usato in modalità vbr/cbr"
+
+[[param]]
+id = "tune"
+label = "Ottimizzazione"
+flag = "-tune"
+type = "choice"
+choices = ["default", "hq", "ll"]
+default = "hq"
+hint = "hq = alta qualità; ll = bassa latenza"
+
+[[preset]]
+id = "max"
+label = "Massima qualità"
+values = { rc_mode = "cqp", qp = 20 }
+
+[[preset]]
+id = "media"
+label = "Qualità media"
+values = { rc_mode = "cqp", qp = 25 }
+
+[[preset]]
+id = "bassa"
+label = "Bassa qualità"
+values = { rc_mode = "cqp", qp = 30 }
