@@ -27,36 +27,46 @@ id = "pix_fmt"
 label = "Formato pixel"
 flag = "-pix_fmt"
 type = "choice"
-choices = ["yuv422p10le", "yuv444p10le", "yuva444p10le"]
-default = "yuv422p10le"
-hint = "4:2:2 per LB/SQ/HQ, 4:4:4 per HQX/444"
+choices = ["yuv422p", "yuv422p10le", "yuv444p10le"]
+default = "yuv422p"
+hint = "LB/SQ/HQ: 4:2:2 8 bit; HQX: 4:2:2 10 bit; 444: 4:4:4 10 bit"
 
 [[preset]]
 id = "lb"
 label = "DNxHR LB (80 Mbps)"
-values = { profile = "dnxhr_lb", bitrate = "80M", pix_fmt = "yuv422p10le" }
+values = { profile = "dnxhr_lb", bitrate = "80M", pix_fmt = "yuv422p" }
 
 [[preset]]
 id = "sq"
 label = "DNxHR SQ (100 Mbps)"
-values = { profile = "dnxhr_sq", bitrate = "100M", pix_fmt = "yuv422p10le" }
+values = { profile = "dnxhr_sq", bitrate = "100M", pix_fmt = "yuv422p" }
 
 [[preset]]
 id = "hq"
 label = "DNxHR HQ (145 Mbps)"
-values = { profile = "dnxhr_hq", bitrate = "145M", pix_fmt = "yuv422p10le" }
+values = { profile = "dnxhr_hq", bitrate = "145M", pix_fmt = "yuv422p" }
 
 [[preset]]
 id = "hqx"
 label = "DNxHR HQX (220 Mbps)"
-values = { profile = "dnxhr_hqx", bitrate = "220M", pix_fmt = "yuv444p10le" }
+values = { profile = "dnxhr_hqx", bitrate = "220M", pix_fmt = "yuv422p10le" }
 
 [[preset]]
 id = "444"
 label = "DNxHR 444 (440 Mbps)"
-values = { profile = "dnxhr_444", bitrate = "440M", pix_fmt = "yuva444p10le" }
+values = { profile = "dnxhr_444", bitrate = "440M", pix_fmt = "yuv444p10le" }
 
 [[rule]]
 when = { param = "profile", in = ["dnxhr_444"] }
-unless = { param = "pix_fmt", in = ["yuv444p10le", "yuva444p10le"] }
-then = { warn = "Il profilo 444 richiede formato pixel 4:4:4" }
+unless = { param = "pix_fmt", in = ["yuv444p10le"] }
+then = { warn = "Il profilo 444 richiede formato pixel 4:4:4 10 bit" }
+
+[[rule]]
+when = { param = "profile", in = ["dnxhr_lb", "dnxhr_sq", "dnxhr_hq"] }
+unless = { param = "pix_fmt", in = ["yuv422p"] }
+then = { warn = "I profili LB/SQ/HQ accettano solo 4:2:2 8 bit (yuv422p)" }
+
+[[rule]]
+when = { param = "profile", in = ["dnxhr_hqx"] }
+unless = { param = "pix_fmt", in = ["yuv422p10le"] }
+then = { warn = "Il profilo HQX richiede 4:2:2 10 bit (yuv422p10le)" }

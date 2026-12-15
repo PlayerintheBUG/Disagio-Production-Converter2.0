@@ -160,6 +160,125 @@ fn crf_max_for(codec_id: &str) -> i32 {
 /// Chiavi dei parametri di rate control da neutralizzare in modalità bitrate.
 const RATE_CONTROL_KEYS: &[&str] = &["crf", "cq", "qp", "global_quality", "qp_i", "qp_p", "qscale"];
 
+/// Formato pixel richiesto da un profilo intra (DNxHR LB/SQ/HQ accettano solo 8 bit).
+fn intra_pix_fmt(codec_id: &str, profile: &str) -> &'static str {
+    match (codec_id.starts_with("prores"), profile) {
+        (true, "4444" | "4444xq") => "yuva444p10le",
+        (true, _) => "yuv422p10le",
+        (false, "dnxhr_hqx") => "yuv422p10le",
+        (false, "dnxhr_444") => "yuv444p10le",
+        (false, _) => "yuv422p",
+    }
+}
+
+/// Qualità per i codec intra (ProRes/DNxHR): profilo automatico o da livello, con tetto di
+/// dimensione rispettato scendendo di profilo.
+fn resolve_intra_quality(
+    mode: &QualityMode,
+    probe: Option<&crate::probe::ProbeResult>,
+    dst_width: Option<u32>,
+    dst_height: Option<u32>,
+    codec_id: &str,
+    src_file_size: Option<u64>,
+    audio_bitrate_kbps: Option<u32>,
+) -> ResolvedQuality {
+    use crate::quality::{auto_intra_profile, intra_bitrate, intra_profiles, Tier, VideoSource};
+    let mut extra_params = HashMap::new();
+    let src_stream = probe.and_then(|p| p.video_streams().first().copied());
+    let src_codec = src_stream.and_then(|s| s.codec_name.clone()).unwrap_or_default();
+    let pix = src_stream.and_then(|s| s.pix_fmt.clone()).unwrap_or_default();
+    let deep = pix.contains("10") || pix.contains("12") || pix.contains("16")
+        || src_stream.map(crate::model::is_hdr_source).unwrap_or(false);
+    let alpha = crate::model::pix_fmt_has_alpha(&pix) && pix != "pal8";
+    let src = probe.and_then(VideoSource::from_probe);
+    let (sw, sh, fps) = src.as_ref().map(|v| (v.width, v.height, v.fps)).unwrap_or((1920, 1080, 25.0));
+    let (dw, dh) = output_dims(sw, sh, dst_width, dst_height);
+    let duration_s = probe.and_then(|p| p.duration_s).unwrap_or(0.0);
+
+    let tier = match mode {
+        QualityMode::Preset(QualityTier::High) => Some(Tier::High),
+        QualityMode::Preset(QualityTier::Medium) => Some(Tier::Medium),
+        QualityMode::Preset(QualityTier::Low) => Some(Tier::Low),
+        _ => None,
+    };
+    let mut profile = auto_intra_profile(codec_id, &src_codec, deep, alpha, tier);
+    let mut note = if tier.is_some() {
+        "livello scelto".to_string()
+    } else if alpha {
+        "sorgente con trasparenza".to_string()
+    } else if deep {
+        "sorgente 10 bit/HDR".to_string()
+    } else {
+        format!("sorgente {}: profilo già oltre la sua qualità", if src_codec.is_empty() { "?" } else { &src_codec })
+    };
+
+    // Tetto di dimensione: scendi di profilo finché si sta sotto.
+    if let QualityMode::Auto(opts) = mode {
+        if let Some(ref cap) = opts.size_cap {
+            let target_bytes = match cap {
+                SizeCap::Megabytes(mb) if *mb > 0.0 => Some(mb * 1024.0 * 1024.0),
+                SizeCap::PercentReduction(pct) => src_file_size
+                    .filter(|s| *s > 0)
+                    .map(|s| s as f64 * (1.0 - pct.clamp(0.0, 99.0) / 100.0)),
+                _ => None,
+            };
+            if let Some(target) = target_bytes.filter(|_| duration_s > 0.0) {
+                let audio_bps = audio_bitrate_kbps.unwrap_or(0) as f64 * 1000.0;
+                let cap_bps = (target * 8.0 * 0.97 / duration_s - audio_bps).max(0.0);
+                let profiles = intra_profiles(codec_id);
+                let start = profiles.iter().position(|(p, _)| *p == profile).unwrap_or(0);
+                let fit = profiles[..=start]
+                    .iter()
+                    .rev()
+                    .find(|(p, _)| intra_bitrate(codec_id, p, dw, dh, fps).map(|b| b <= cap_bps).unwrap_or(false));
+                match fit {
+                    Some((p, _)) if *p != profile => {
+                        note = format!("{}; profilo ridotto per stare nel tetto", note);
+                        profile = p;
+                    }
+                    Some(_) => note = format!("{}; tetto rispettato", note),
+                    None => {
+                        let lightest = profiles[0].0;
+                        let need = intra_bitrate(codec_id, lightest, dw, dh, fps).unwrap_or(0.0) * duration_s / 8.0
+                            / 1024.0
+                            / 1024.0;
+                        note = format!(
+                            "{}; ⚠ tetto non raggiungibile con {}: anche il profilo più leggero richiede ~{:.0} MB (usa un codec di distribuzione)",
+                            note, codec_id, need
+                        );
+                        profile = lightest;
+                    }
+                }
+            }
+        }
+    }
+
+    for key in RATE_CONTROL_KEYS {
+        extra_params.insert(key.to_string(), serde_json::Value::Null);
+    }
+    extra_params.insert("profile".to_string(), serde_json::json!(profile));
+    extra_params.insert("pix_fmt".to_string(), serde_json::json!(intra_pix_fmt(codec_id, profile)));
+    let bps = intra_bitrate(codec_id, profile, dw, dh, fps);
+    let kbps = bps.map(|b| (b / 1000.0).round() as u32);
+    let size_txt = bps
+        .filter(|_| duration_s > 0.0)
+        .map(|b| format!(", ~{:.0} MB", b * duration_s / 8.0 / 1024.0 / 1024.0))
+        .unwrap_or_default();
+    ResolvedQuality {
+        cq: None,
+        bitrate_kbps: kbps,
+        extra_params,
+        summary: format!(
+            "{} profilo {} (~{:.0} Mbps{}; {})",
+            if tier.is_some() { "Livello" } else { "AUTO" },
+            profile,
+            bps.unwrap_or(0.0) / 1_000_000.0,
+            size_txt,
+            note
+        ),
+    }
+}
+
 pub fn resolve_quality(
     mode: &QualityMode,
     probe: Option<&crate::probe::ProbeResult>,
@@ -170,6 +289,13 @@ pub fn resolve_quality(
     audio_bitrate_kbps: Option<u32>,
 ) -> ResolvedQuality {
     let mut extra_params = HashMap::new();
+
+    // ProRes / DNxHR: niente CRF, la qualità si sceglie col profilo.
+    if !crate::quality::intra_profiles(codec_id).is_empty()
+        && matches!(mode, QualityMode::Auto(_) | QualityMode::Preset(_))
+    {
+        return resolve_intra_quality(mode, probe, dst_width, dst_height, codec_id, src_file_size, audio_bitrate_kbps);
+    }
 
     match mode {
         QualityMode::Manual => ResolvedQuality {
@@ -1374,7 +1500,10 @@ pub fn estimate_plan_output(prof: &BatchProfile, kind: MediaKind, src_ext: &str,
             let src_codec = guess_video_codec_from_ext(src_ext);
             let scale = scale_size_factor(v.scale_preset.as_deref());
             let auto = matches!(prof.video_quality, QualityMode::Auto(_));
-            let mut est = if auto && v.scale_preset.is_none() && codec_family(src_codec) == codec_family(&v.codec_id) {
+            let mut est = if is_intra_codec(&v.codec_id) {
+                // ProRes/DNxHR: file molto più grandi del sorgente compresso (nessun limite a 1.6x)
+                size * (video_efficiency(src_codec) / video_efficiency(&v.codec_id)) * scale
+            } else if auto && v.scale_preset.is_none() && codec_family(src_codec) == codec_family(&v.codec_id) {
                 size
             } else {
                 let ratio = (video_efficiency(src_codec) / video_efficiency(&v.codec_id)).min(1.6);
@@ -2562,5 +2691,68 @@ mod auto_batch_tests {
         assert!(matches!(subtitle_plan("hdmv_pgs_subtitle", "mp4"), SubtitlePlan::Skip(_)));
         assert_eq!(subtitle_plan("hdmv_pgs_subtitle", "mkv"), SubtitlePlan::Copy);
         assert!(matches!(subtitle_plan("subrip", "avi"), SubtitlePlan::Skip(_)));
+    }
+
+    #[test]
+    fn real_hdr_keep_and_tonemap() {
+        let temp = tempfile::tempdir().unwrap();
+        let src = temp.path().join("hdr.mkv");
+        assert!(ffmpeg(&[
+            "-f", "lavfi", "-i", "testsrc=duration=1:size=320x240:rate=25",
+            "-vf", "setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc",
+            "-c:v", "libx265", "-pix_fmt", "yuv420p10le", "-x265-params", "log-level=none",
+            src.to_str().unwrap(),
+        ]));
+        let probe = crate::probe::probe_file(&src).unwrap();
+        assert!(crate::model::is_hdr_source(probe.video_streams()[0]));
+
+        let mut prof = video_profile("libx265", "mkv", "aac");
+        prof.audio_rule = AudioRule::CopyAll;
+        let keep = temp.path().join("keep.mkv");
+        run_profile(&prof, &src, &keep);
+        let v = crate::probe::probe_file(&keep).unwrap();
+        let v = v.video_streams()[0].clone();
+        assert_eq!(v.color_transfer.as_deref(), Some("smpte2084"));
+        assert_eq!(v.pix_fmt.as_deref(), Some("yuv420p10le"));
+
+        if crate::catalog::has_ffmpeg_filter("zscale") {
+            let mut prof = video_profile("libx264", "mp4", "aac");
+            prof.audio_rule = AudioRule::CopyAll;
+            let sdr = temp.path().join("sdr.mp4");
+            run_profile(&prof, &src, &sdr);
+            let v = crate::probe::probe_file(&sdr).unwrap();
+            let v = v.video_streams()[0].clone();
+            assert_eq!(v.color_transfer.as_deref(), Some("bt709"));
+            assert_eq!(v.pix_fmt.as_deref(), Some("yuv420p"));
+        }
+    }
+
+    #[test]
+    fn real_prores_auto_profile_and_cap() {
+        let temp = tempfile::tempdir().unwrap();
+        let src = temp.path().join("h264.mp4");
+        assert!(ffmpeg(&[
+            "-f", "lavfi", "-i", "testsrc=duration=2:size=640x360:rate=25",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", src.to_str().unwrap(),
+        ]));
+        let probe = crate::probe::probe_file(&src).unwrap();
+        let auto = resolve_quality(&QualityMode::auto_default(), Some(&probe), None, None, "prores_ks", None, None);
+        assert_eq!(auto.extra_params.get("profile"), Some(&serde_json::json!("standard")), "{}", auto.summary);
+        // 640x360@25: standard ≈ 17 Mbps → 2 s ≈ 4 MB. Con un tetto di 2 MB serve LT o Proxy.
+        let capped = QualityMode::Auto(AutoOptions { size_cap: Some(SizeCap::Megabytes(2.0)), use_bpp_probe: true });
+        let r = resolve_quality(&capped, Some(&probe), None, None, "prores_ks", None, None);
+        let prof = r.extra_params.get("profile").and_then(|v| v.as_str()).unwrap().to_string();
+        assert!(prof == "lt" || prof == "proxy", "{}", r.summary);
+        let dnx = resolve_quality(&QualityMode::Preset(QualityTier::High), Some(&probe), None, None, "dnxhr", None, None);
+        assert_eq!(dnx.extra_params.get("profile"), Some(&serde_json::json!("dnxhr_hq")));
+        assert_eq!(dnx.extra_params.get("pix_fmt"), Some(&serde_json::json!("yuv422p")));
+
+        // Codifica reale ProRes in Auto
+        let mut p = video_profile("prores_ks", "mov", "pcm_s16le");
+        p.audio_rule = AudioRule::CopyAll;
+        let out = temp.path().join("o.mov");
+        run_profile(&p, &src, &out);
+        let pr = crate::probe::probe_file(&out).unwrap();
+        assert_eq!(pr.video_streams()[0].codec_name.as_deref(), Some("prores"));
     }
 }

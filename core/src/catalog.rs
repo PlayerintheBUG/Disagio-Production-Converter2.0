@@ -374,6 +374,28 @@ impl Catalog {
     }
 }
 
+/// Il ffmpeg di sistema dispone del filtro indicato (es. `zscale`, `libvmaf`)? Risultato in cache.
+pub fn has_ffmpeg_filter(name: &str) -> bool {
+    static FILTERS: std::sync::OnceLock<HashSet<String>> = std::sync::OnceLock::new();
+    let set = FILTERS.get_or_init(|| {
+        let mut cmd = Command::new("ffmpeg");
+        cmd.args(["-hide_banner", "-filters"]);
+        crate::hide_console_window(&mut cmd);
+        let mut out = HashSet::new();
+        if let Ok(o) = cmd.output() {
+            for line in String::from_utf8_lossy(&o.stdout).lines() {
+                let mut parts = line.split_whitespace();
+                // formato: " TS. zscale   V->V   descrizione"
+                if let (Some(_flags), Some(n)) = (parts.next(), parts.next()) {
+                    out.insert(n.to_string());
+                }
+            }
+        }
+        out
+    });
+    set.contains(name)
+}
+
 pub fn query_available_ffmpeg_encoders_with(ffmpeg_bin: &Path) -> Result<HashSet<String>, Box<dyn std::error::Error>> {
     let mut cmd = Command::new(ffmpeg_bin);
     cmd.args(["-hide_banner", "-encoders"]);

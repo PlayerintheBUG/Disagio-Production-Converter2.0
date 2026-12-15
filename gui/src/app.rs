@@ -661,6 +661,9 @@ impl FfGuiApp {
                         .unwrap_or("")
                         .to_lowercase();
                     ffgui_core::model::apply_image_options(&mut out_stream, src, &out_ext, &self.settings.processing);
+                    if let Some(w) = ffgui_core::model::apply_hdr(&mut out_stream, src, &self.settings.processing) {
+                        job.warnings.push(w);
+                    }
                 }
             }
 

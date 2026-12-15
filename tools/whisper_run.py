@@ -10,26 +10,106 @@ import json
 import os
 import sys
 
-def load_pcm_wav_16k_mono(path: str):
+def _np():
     try:
-        import wave
         import numpy as np
+        return np
     except ImportError:
         return None
-    try:
-        with wave.open(path, "rb") as w:
-            if w.getcomptype() != "NONE":
-                return None
-            if w.getsampwidth() != 2 or w.getframerate() != 16000:
-                return None
-            channels = w.getnchannels()
-            frames = w.readframes(w.getnframes())
-    except (wave.Error, EOFError, OSError):
+
+
+def load_pcm_wav_16k_mono(path: str):
+    """Lettore WAV minimale (senza il modulo `wave` né PyAV): PCM 16 bit a 16 kHz,
+    anche in formato WAVE_FORMAT_EXTENSIBLE. Ritorna None se il file è diverso."""
+    np = _np()
+    if np is None:
         return None
-    audio = np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
-    if channels > 1:
-        audio = audio.reshape(-1, channels).mean(axis=1)
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError:
+        return None
+    if len(data) < 12 or data[0:4] != b"RIFF" or data[8:12] != b"WAVE":
+        return None
+    pos = 12
+    fmt = None
+    while pos + 8 <= len(data):
+        cid = data[pos:pos + 4]
+        size = int.from_bytes(data[pos + 4:pos + 8], "little")
+        body = data[pos + 8:pos + 8 + size]
+        if cid == b"fmt " and len(body) >= 16:
+            tag = int.from_bytes(body[0:2], "little")
+            if tag == 0xFFFE and len(body) >= 26:  # EXTENSIBLE: il sottoformato è nel GUID
+                tag = int.from_bytes(body[24:26], "little")
+            fmt = (tag, int.from_bytes(body[2:4], "little"),
+                   int.from_bytes(body[4:8], "little"), int.from_bytes(body[14:16], "little"))
+        elif cid == b"data" and fmt is not None:
+            tag, channels, rate, bits = fmt
+            if tag != 1 or bits != 16 or rate != 16000 or channels < 1:
+                return None
+            body = body[: len(body) - len(body) % (2 * channels)]
+            audio = np.frombuffer(body, dtype="<i2").astype(np.float32) / 32768.0
+            if channels > 1:
+                audio = audio.reshape(-1, channels).mean(axis=1)
+            return audio
+        pos += 8 + size + (size & 1)
+    return None
+
+
+def load_with_ffmpeg(path: str):
+    """Decodifica qualsiasi file con ffmpeg (16 kHz mono) senza passare da PyAV."""
+    np = _np()
+    if np is None:
+        return None
+    import shutil
+    import subprocess
+    ffmpeg = os.environ.get("FFGUI_FFMPEG") or shutil.which("ffmpeg")
+    if not ffmpeg:
+        return None
+    try:
+        out = subprocess.run(
+            [ffmpeg, "-v", "error", "-nostdin", "-i", path, "-ac", "1", "-ar", "16000", "-f", "s16le", "-"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True,
+        ).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    if not out:
+        return None
+    return np.frombuffer(out[: len(out) - len(out) % 2], dtype="<i2").astype(np.float32) / 32768.0
+
+
+def apply_pyav_compat_shim():
+    """PyAV 19 ha tolto l'argomento `metadata_errors` di av.open, che faster-whisper usa
+    ancora: lo si scarta, così anche il percorso di decodifica interno resta utilizzabile."""
+    try:
+        import av
+    except Exception:
+        return
+    try:
+        major = int(str(getattr(av, "__version__", "0")).split(".")[0])
+    except ValueError:
+        major = 0
+    if major < 19 or getattr(av.open, "_ffgui_shim", False):
+        return
+    original = av.open
+
+    def patched(*args, **kwargs):
+        kwargs.pop("metadata_errors", None)
+        return original(*args, **kwargs)
+
+    patched._ffgui_shim = True
+    av.open = patched
+
+
+def load_audio(path: str):
+    audio = load_pcm_wav_16k_mono(path)
+    if audio is None:
+        audio = load_with_ffmpeg(path)
+    if audio is None:
+        sys.stderr.write("Audio non leggibile direttamente: uso il decoder di faster-whisper (PyAV)\n")
+        return path
     return audio
+
 
 def ts(seconds: float, sep: str) -> str:
     ms = int(round(seconds * 1000))
@@ -86,21 +166,37 @@ def main():
     if compute_type == "default":
         compute_type = "float16" if args.device == "cuda" else "int8"
 
-    sys.stderr.write(f"Caricamento modello '{args.model}' su {args.device} ({compute_type})...\n")
-    model = WhisperModel(args.model, device=args.device, compute_type=compute_type)
+    apply_pyav_compat_shim()
+
+    def load_model(device, ctype):
+        sys.stderr.write(f"Caricamento modello '{args.model}' su {device} ({ctype})...\n")
+        return WhisperModel(args.model, device=device, compute_type=ctype)
+
+    device = args.device
+    try:
+        model = load_model(device, compute_type)
+    except Exception as e:  # CUDA/cuDNN mancanti o GPU non compatibile
+        if device != "cuda":
+            raise
+        sys.stderr.write(f"GPU non utilizzabile ({e}): passo alla CPU\n")
+        device, compute_type = "cpu", "int8"
+        model = load_model(device, compute_type)
 
     lang = args.language if args.language and args.language.lower() != "auto" else None
 
-    audio_input = load_pcm_wav_16k_mono(args.audio)
-    if audio_input is None:
-        audio_input = args.audio
+    audio_input = load_audio(args.audio)
 
     sys.stderr.write("Inizio trascrizione audio...\n")
-    segments_gen, info = model.transcribe(
-        audio_input,
-        language=lang,
-        vad_filter=args.vad,
-    )
+    try:
+        segments_gen, info = model.transcribe(audio_input, language=lang, vad_filter=args.vad)
+    except Exception as e:
+        if device != "cuda":
+            raise
+        # Alcuni errori CUDA (es. libcublas mancante) emergono solo alla prima inferenza.
+        sys.stderr.write(f"Errore GPU durante la trascrizione ({e}): riprovo sulla CPU\n")
+        device, compute_type = "cpu", "int8"
+        model = load_model(device, compute_type)
+        segments_gen, info = model.transcribe(audio_input, language=lang, vad_filter=args.vad)
 
     sys.stderr.write(f"Lingua rilevata: {info.language} (probabilità {info.language_probability:.2f}), durata: {info.duration:.2f}s\n")
 

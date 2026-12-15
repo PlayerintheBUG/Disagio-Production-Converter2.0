@@ -923,6 +923,72 @@ pub fn image_size_ratio(src_ext: &str, dst_family: &str) -> f64 {
     }
 }
 
+/// Codec "intra" da montaggio (ProRes, DNxHR/DNxHD): bitrate fissato dal profilo, niente CRF.
+pub fn is_intra_codec(id: &str) -> bool {
+    matches!(id, "prores_ks" | "prores_aw" | "dnxhr" | "dnxhd")
+}
+
+/// Profili dei codec intra con il bitrate nominale in Mbps a 1920x1080 29,97 fps
+/// (Apple ProRes White Paper; Avid DNxHR codec bandwidth), dal più leggero al più pesante.
+pub fn intra_profiles(codec: &str) -> &'static [(&'static str, f64)] {
+    if codec.starts_with("prores") {
+        &[("proxy", 45.0), ("lt", 102.0), ("standard", 147.0), ("hq", 220.0), ("4444", 330.0), ("4444xq", 500.0)]
+    } else if codec == "dnxhr" {
+        &[("dnxhr_lb", 45.0), ("dnxhr_sq", 145.0), ("dnxhr_hq", 220.0), ("dnxhr_hqx", 220.0), ("dnxhr_444", 440.0)]
+    } else {
+        &[]
+    }
+}
+
+/// Bitrate atteso (bit/s) di un profilo intra alla risoluzione/fps indicati.
+pub fn intra_bitrate(codec: &str, profile: &str, width: u32, height: u32, fps: f64) -> Option<f64> {
+    let mbps = intra_profiles(codec).iter().find(|(p, _)| *p == profile)?.1;
+    let scale = (width as f64 * height as f64 * fps.max(1.0)) / (1920.0 * 1080.0 * 29.97);
+    Some(mbps * 1_000_000.0 * scale)
+}
+
+/// Profilo intra "stessa qualità del sorgente":
+/// - sorgente con trasparenza → 4444 / 444
+/// - sorgente 10 bit, HDR o già da montaggio (ProRes/DNx/FFV1/RAW) → HQ / HQX
+/// - sorgente di distribuzione (H.264, HEVC, AV1...) → Standard / SQ: già oltre la sua qualità
+/// `tier` forza il livello (Alta/Media/Bassa) invece dell'automatico.
+pub fn auto_intra_profile(codec: &str, src_codec: &str, deep: bool, alpha: bool, tier: Option<Tier>) -> &'static str {
+    let prores = codec.starts_with("prores");
+    if alpha {
+        return if prores { "4444" } else { "dnxhr_444" };
+    }
+    if let Some(t) = tier {
+        return match (t, prores) {
+            (Tier::Transparent | Tier::High, true) => "hq",
+            (Tier::Medium, true) => "standard",
+            (Tier::Low, true) => "lt",
+            (Tier::Transparent | Tier::High, false) => {
+                if deep {
+                    "dnxhr_hqx"
+                } else {
+                    "dnxhr_hq"
+                }
+            }
+            (Tier::Medium, false) => "dnxhr_sq",
+            (Tier::Low, false) => "dnxhr_lb",
+        };
+    }
+    let fam = codec_family(src_codec);
+    let mezzanine = matches!(fam, "prores" | "dnx") || matches!(src_codec, "ffv1" | "rawvideo" | "huffyuv" | "utvideo" | "cfhd");
+    match (prores, deep || mezzanine) {
+        (true, true) => "hq",
+        (true, false) => "standard",
+        (false, true) => {
+            if deep {
+                "dnxhr_hqx"
+            } else {
+                "dnxhr_hq"
+            }
+        }
+        (false, false) => "dnxhr_sq",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

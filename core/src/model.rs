@@ -284,6 +284,82 @@ pub struct ProcessingOptions {
     pub audio_languages: String,
     /// Lingue dei sottotitoli da tenere; vuoto = tutte.
     pub subtitle_languages: String,
+    /// Gestione dei video HDR (HDR10/HLG).
+    pub hdr_mode: HdrMode,
+}
+
+/// Cosa fare con un sorgente HDR.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum HdrMode {
+    /// Conserva l'HDR se l'encoder di uscita lavora a 10 bit, altrimenti converti in SDR.
+    #[default]
+    Auto,
+    /// Conserva sempre l'HDR (10 bit + metadati colore), se possibile.
+    Keep,
+    /// Converti sempre in SDR (tone mapping), per schermi e lettori normali.
+    ToneMap,
+}
+
+/// Sorgente HDR (PQ/HDR10 o HLG)?
+pub fn is_hdr_source(stream: &crate::probe::MediaStream) -> bool {
+    matches!(stream.color_transfer.as_deref(), Some("smpte2084") | Some("arib-std-b67"))
+}
+
+/// Formato pixel a 10 bit con cui un encoder può conservare l'HDR (None = non può).
+pub fn hdr_pix_fmt(codec_id: &str) -> Option<&'static str> {
+    match codec_id {
+        "libx265" | "libsvtav1" | "libaom-av1" | "libvpx-vp9" => Some("yuv420p10le"),
+        "hevc_nvenc" | "av1_nvenc" => Some("p010le"),
+        "prores_ks" | "prores_aw" => Some("yuv422p10le"),
+        _ => None,
+    }
+}
+
+/// Filtro di tone mapping HDR → SDR (BT.709) con zscale (libzimg).
+pub const TONEMAP_FILTER: &str =
+    "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p";
+
+/// Applica la gestione HDR a un flusso video in uscita. Ritorna un avviso da mostrare, se serve.
+pub fn apply_hdr(
+    out_stream: &mut OutStream,
+    src: &crate::probe::MediaStream,
+    opts: &ProcessingOptions,
+) -> Option<String> {
+    if !is_hdr_source(src) {
+        return None;
+    }
+    let CodecConfig::Encode { ref id, ref mut params } = out_stream.codec else {
+        return None; // copia: l'HDR resta com'è
+    };
+    let trc = src.color_transfer.clone().unwrap_or_default();
+    let kind = if trc == "arib-std-b67" { "HLG" } else { "HDR10" };
+    let ten_bit = if out_stream.kind == StreamKind::Image { None } else { hdr_pix_fmt(id) };
+    let keep = match opts.hdr_mode {
+        HdrMode::ToneMap => false,
+        HdrMode::Keep | HdrMode::Auto => ten_bit.is_some(),
+    };
+    if keep {
+        params.insert("pix_fmt".to_string(), serde_json::json!(ten_bit.unwrap()));
+        out_stream.filters.push(format!(
+            "setparams=color_primaries=bt2020:color_trc={}:colorspace=bt2020nc",
+            trc
+        ));
+        return Some(format!("{} conservato ({} a 10 bit con metadati BT.2020)", kind, id));
+    }
+    let id = id.clone();
+    if !crate::catalog::has_ffmpeg_filter("zscale") {
+        return Some(format!(
+            "⚠ sorgente {}: {} non può conservarlo e questo ffmpeg non ha zscale per convertirlo in SDR: i colori appariranno slavati",
+            kind, id
+        ));
+    }
+    // Il tone mapping va prima di ridimensionamenti e upload hardware.
+    out_stream.filters.insert(0, TONEMAP_FILTER.to_string());
+    if opts.hdr_mode == HdrMode::Keep {
+        Some(format!("{} convertito in SDR: {} non supporta i 10 bit", kind, id))
+    } else {
+        Some(format!("{} convertito in SDR (tone mapping) per {}", kind, id))
+    }
 }
 
 /// La lingua della traccia è tra quelle indicate? (`ita,eng`; accetta anche `it`, `en`.)
@@ -326,6 +402,7 @@ impl Default for ProcessingOptions {
             keep_animation: true,
             audio_languages: String::new(),
             subtitle_languages: String::new(),
+            hdr_mode: HdrMode::Auto,
         }
     }
 }
@@ -475,6 +552,9 @@ impl JobTemplate {
                                 out_stream.kind = StreamKind::Image;
                             }
                             apply_image_options(&mut out_stream, stream, &out_ext, &self.options);
+                            if let Some(w) = apply_hdr(&mut out_stream, stream, &self.options) {
+                                job.warnings.push(w);
+                            }
                             job.output.streams.push(out_stream);
                         }
                     }
