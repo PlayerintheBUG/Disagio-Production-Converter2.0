@@ -1,4 +1,4 @@
-# DPC 2.0 — in sviluppo (branch testing) · codec, elaborazione e strumenti
+# DPC 2.0 — v1.4.3 (16/12/2026) · codec, elaborazione e strumenti
 
 > Dettagli tecnici: **DOCUMENTAZIONE.md** §4 (codec), §5.12–5.14 (elaborazione, affidabilità, strumenti).
 
