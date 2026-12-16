@@ -11,7 +11,38 @@
 use ffgui_core::runner::Event;
 use ffgui_core::upscaler::{start_video2x, Video2xParams};
 use std::os::unix::fs::PermissionsExt;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
+
+/// I test di questo file creano uno script e subito dopo lo eseguono. Se un altro test fa
+/// `fork` mentre lo script è ancora aperto in scrittura, il processo figlio eredita il
+/// descrittore e l'esecuzione fallisce con ETXTBSY («Text file busy»): era la causa del
+/// fallimento intermittente (video2x installato o meno non c'entra, il binario è finto).
+/// Serializzare i test elimina la gara.
+static SERIAL: Mutex<()> = Mutex::new(());
+
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Avvia il finto video2x riprovando se il kernel segnala ETXTBSY (prudenza in più).
+fn start_retry(
+    params: &Video2xParams,
+) -> (ffgui_core::runner::ProcessController, std::sync::mpsc::Receiver<Event>) {
+    let mut last = String::new();
+    for _ in 0..20 {
+        match start_video2x(params) {
+            Ok(r) => return r,
+            // Lo script esiste: qualunque errore qui è transitorio (anche il controllo
+            // di disponibilità, che esegue `video2x --version`, può incappare in ETXTBSY).
+            Err(e) => {
+                last = e;
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+    panic!("avvio fake video2x: {}", last);
+}
 
 /// Crea uno script eseguibile che simula video2x: alcune righe di log e una
 /// barra di progresso tqdm, poi exit code configurabile.
@@ -65,11 +96,12 @@ fn make_params(binary: &std::path::Path, dir: &std::path::Path) -> Video2xParams
 
 #[test]
 fn test_video2x_end_to_end_fake_binary() {
+    let _g = serial();
     let dir = tempfile::tempdir().expect("tempdir");
     let binary = fake_video2x_script(dir.path(), 0);
     let params = make_params(&binary, dir.path());
 
-    let (_ctrl, rx) = start_video2x(&params).expect("avvio fake video2x");
+    let (_ctrl, rx) = start_retry(&params);
     let events = collect_events(rx, Duration::from_secs(30));
 
     // Deve essere arrivato un Progress con il 50% letto dalla barra tqdm...
@@ -92,17 +124,19 @@ fn test_video2x_end_to_end_fake_binary() {
 
 #[test]
 fn test_video2x_fake_binary_failure_exit_code() {
+    let _g = serial();
     let dir = tempfile::tempdir().expect("tempdir");
     let binary = fake_video2x_script(dir.path(), 3);
     let params = make_params(&binary, dir.path());
 
-    let (_ctrl, rx) = start_video2x(&params).expect("avvio fake video2x");
+    let (_ctrl, rx) = start_retry(&params);
     let events = collect_events(rx, Duration::from_secs(30));
     assert!(matches!(events.last(), Some(Event::Finished { exit_code: 3 })), "{:?}", events);
 }
 
 #[test]
 fn test_video2x_start_fails_without_binary() {
+    let _g = serial();
     let dir = tempfile::tempdir().expect("tempdir");
     let mut params = make_params(std::path::Path::new("/percorso/inesistente/video2x"), dir.path());
     params.binary = "/percorso/inesistente/video2x".into();
@@ -115,6 +149,7 @@ fn test_video2x_start_fails_without_binary() {
 
 #[test]
 fn test_video2x_start_fails_without_input() {
+    let _g = serial();
     let dir = tempfile::tempdir().expect("tempdir");
     let binary = fake_video2x_script(dir.path(), 0);
     let params = Video2xParams {

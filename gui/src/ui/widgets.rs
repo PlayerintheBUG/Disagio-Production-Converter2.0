@@ -152,3 +152,18 @@ pub fn segmented<T: PartialEq + Copy>(
     });
     changed
 }
+
+/// `#RRGGBB` → [r, g, b] (bianco se non valido).
+pub fn hex_to_rgb(hex: &str) -> [u8; 3] {
+    let h = hex.trim().trim_start_matches('#');
+    if h.len() == 6 {
+        if let (Ok(r), Ok(g), Ok(b)) = (
+            u8::from_str_radix(&h[0..2], 16),
+            u8::from_str_radix(&h[2..4], 16),
+            u8::from_str_radix(&h[4..6], 16),
+        ) {
+            return [r, g, b];
+        }
+    }
+    [255, 255, 255]
+}

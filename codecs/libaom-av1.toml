@@ -1,0 +1,63 @@
+id = "libaom-av1"
+kind = "video"
+label = "AV1 (libaom, lento ma preciso)"
+containers = ["mkv", "mp4", "webm"]
+
+[[param]]
+id = "crf"
+label = "Qualità (CRF)"
+flag = "-crf"
+type = "int"
+min = 0
+max = 63
+default = 30
+hint = "Più basso = qualità maggiore (consigliato 24-35). Per velocità preferisci SVT-AV1"
+
+[[param]]
+id = "cpu_used"
+label = "Velocità (cpu-used)"
+flag = "-cpu-used"
+type = "int"
+min = 0
+max = 8
+default = 6
+hint = "0 = lentissimo; 6 = ragionevole; 8 = il più veloce"
+
+[[param]]
+id = "row_mt"
+label = "Multi-thread per righe"
+flag = "-row-mt"
+type = "bool"
+default = true
+hint = "Usa più core della CPU"
+
+[[param]]
+id = "pix_fmt"
+label = "Formato colore"
+flag = "-pix_fmt"
+type = "choice"
+choices = ["yuv420p", "yuv420p10le"]
+default = "yuv420p"
+hint = "10 bit riduce il banding a parità di bitrate"
+
+[[param]]
+id = "b_v"
+label = "Bitrate video (es. 1500k, vuoto = automatico)"
+flag = "-b:v"
+type = "string"
+hint = "Imposta un bitrate video fisso; lascia vuoto per il CRF"
+
+[[preset]]
+id = "max"
+label = "Massima qualità"
+values = { crf = 24, cpu_used = 4 }
+
+[[preset]]
+id = "media"
+label = "Qualità media"
+values = { crf = 30, cpu_used = 6 }
+
+[[preset]]
+id = "bassa"
+label = "Bassa (file piccolo)"
+values = { crf = 38, cpu_used = 8 }

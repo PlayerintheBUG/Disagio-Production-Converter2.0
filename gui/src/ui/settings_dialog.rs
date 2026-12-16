@@ -12,7 +12,7 @@ fn theme_label(id: &str) -> &'static str {
         .iter()
         .find(|(tid, _)| *tid == id)
         .map(|(_, label)| *label)
-        .unwrap_or("🎛 Studio")
+        .unwrap_or("🎨 Studio")
 }
 
 /// Sezioni della finestra impostazioni (navigazione a sinistra).
@@ -147,7 +147,7 @@ pub fn render(ctx: &egui::Context, app: &mut FfGuiApp) {
                                             RichText::new(dir.to_string_lossy().to_string())
                                                 .monospace(),
                                         );
-                                        if ui.small_button("✕").clicked() {
+                                        if ui.small_button("✖").clicked() {
                                             app.settings.default_output_dir = None;
                                             *modified = true;
                                         }
@@ -170,7 +170,7 @@ pub fn render(ctx: &egui::Context, app: &mut FfGuiApp) {
                                             RichText::new(f.to_string_lossy().to_string())
                                                 .monospace(),
                                         );
-                                        if ui.small_button("✕").clicked() {
+                                        if ui.small_button("✖").clicked() {
                                             app.settings.ffmpeg_path = None;
                                             *modified = true;
                                         }
@@ -193,7 +193,7 @@ pub fn render(ctx: &egui::Context, app: &mut FfGuiApp) {
                                             RichText::new(f.to_string_lossy().to_string())
                                                 .monospace(),
                                         );
-                                        if ui.small_button("✕").clicked() {
+                                        if ui.small_button("✖").clicked() {
                                             app.settings.ffprobe_path = None;
                                             *modified = true;
                                         }
@@ -339,6 +339,17 @@ pub fn render(ctx: &egui::Context, app: &mut FfGuiApp) {
                                                 "vaapi".to_string(),
                                                 "VAAPI (Linux)",
                                             )
+                                            .clicked()
+                                        {
+                                            *modified = true;
+                                        }
+                                        if ui
+                                            .selectable_value(
+                                                &mut app.settings.gpu_mode,
+                                                "vulkan".to_string(),
+                                                "Vulkan (tutte)",
+                                            )
+                                            .on_hover_text("Vulkan Video: funziona con NVIDIA, AMD e Intel con driver recenti")
                                             .clicked()
                                         {
                                             *modified = true;
@@ -534,7 +545,7 @@ pub fn render(ctx: &egui::Context, app: &mut FfGuiApp) {
                                         }
                                     }
                                     if app.settings.video2x_path.is_some()
-                                        && ui.small_button("✕").clicked()
+                                        && ui.small_button("✖").clicked()
                                     {
                                         app.settings.video2x_path = None;
                                         *modified = true;

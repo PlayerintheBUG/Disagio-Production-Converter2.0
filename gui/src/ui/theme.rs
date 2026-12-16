@@ -12,14 +12,14 @@ use eframe::egui::{
 
 /// Elenco dei temi disponibili: (id, nome visibile con emoji).
 pub const THEMES: &[(&str, &str)] = &[
-    ("studio", "🎛 Studio (predefinito)"),
+    ("studio", "🎨 Studio (predefinito)"),
     ("dark", "🌙 Dark"),
     ("light", "☀️ Light"),
     ("midnight", "🌌 Midnight Blue"),
     ("synthwave", "🌆 Synthwave"),
-    ("dracula", "🧛 Dracula"),
+    ("dracula", "🌙 Dracula"),
     ("nord", "❄️ Nord"),
-    ("matrix", "🟢 Matrix"),
+    ("matrix", "💻 Matrix"),
     ("sunset", "🌅 Sunset"),
     ("ocean", "🌊 Ocean"),
     ("cyberpunk", "⚡ Cyberpunk"),

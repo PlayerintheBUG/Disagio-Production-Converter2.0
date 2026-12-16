@@ -45,6 +45,7 @@ pub fn t(lang: Lang, key: &str) -> &'static str {
         "tab.single" => ("🎬 File Singolo", "🎬 Single File"),
         "tab.batch" => ("📁 Conversione Batch", "📁 Batch Conversion"),
         "tab.upscaling" => ("✨ Upscaling", "✨ Upscaling"),
+        "tab.tools" => ("🔧 Strumenti", "🔧 Tools"),
         "btn.settings" => ("⚙ Impostazioni", "⚙ Settings"),
         "btn.show_terminal" => ("🖥 Mostra Terminale", "🖥 Show Terminal"),
         "btn.hide_terminal" => ("🖥 Nascondi Terminale", "🖥 Hide Terminal"),

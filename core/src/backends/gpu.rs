@@ -8,6 +8,8 @@ pub enum GpuHwType {
     Vaapi,
     Qsv,
     Amf,
+    /// Vulkan Video: qualsiasi GPU con driver recenti (NVIDIA, AMD, Intel).
+    Vulkan,
 }
 
 impl GpuHwType {
@@ -17,6 +19,7 @@ impl GpuHwType {
             Self::Vaapi => "vaapi",
             Self::Qsv => "qsv",
             Self::Amf => "amf",
+            Self::Vulkan => "vulkan",
         }
     }
 }
@@ -132,6 +135,18 @@ impl GpuBackend {
                     "-",
                 ]);
             }
+            GpuHwType::Vulkan => {
+                cmd.args([
+                    "-init_hw_device", "vulkan=vk",
+                    "-filter_hw_device", "vk",
+                    "-f", "lavfi",
+                    "-i", "color=black:s=256x256:d=0.1",
+                    "-vf", "format=nv12,hwupload",
+                    "-c:v", codec_id,
+                    "-f", "null",
+                    "-",
+                ]);
+            }
             GpuHwType::Amf => {
                 cmd.args([
                     "-f", "lavfi",
@@ -195,6 +210,12 @@ impl GpuBackend {
             ("av1_vaapi", "AV1 (Intel/AMD VAAPI)", GpuHwType::Vaapi),
             ("hevc_vaapi", "H.265 (Intel/AMD VAAPI)", GpuHwType::Vaapi),
             ("h264_vaapi", "H.264 (Intel/AMD VAAPI)", GpuHwType::Vaapi),
+            ("vp9_vaapi", "VP9 (Intel/AMD VAAPI)", GpuHwType::Vaapi),
+            ("vp9_qsv", "VP9 (Intel QuickSync)", GpuHwType::Qsv),
+            // Vulkan Video (ultima scelta: più recente e meno collaudato)
+            ("av1_vulkan", "AV1 (Vulkan)", GpuHwType::Vulkan),
+            ("hevc_vulkan", "H.265 (Vulkan)", GpuHwType::Vulkan),
+            ("h264_vulkan", "H.264 (Vulkan)", GpuHwType::Vulkan),
         ];
 
         let render_devs = Self::list_render_devices();
@@ -204,7 +225,7 @@ impl GpuBackend {
 
         for (id, label, hw) in candidates {
             let (is_avail, dev) = match hw {
-                GpuHwType::Nvenc | GpuHwType::Qsv | GpuHwType::Amf => {
+                GpuHwType::Nvenc | GpuHwType::Qsv | GpuHwType::Amf | GpuHwType::Vulkan => {
                     let ok = Self::probe_encoder(ffmpeg_bin, id, hw, None);
                     (ok, None)
                 }
@@ -240,9 +261,10 @@ impl GpuBackend {
     /// Return the corresponding CPU codec for seamless "Retry with CPU" fallback
     pub fn get_cpu_counterpart(gpu_codec_id: &str) -> Option<&'static str> {
         match gpu_codec_id {
-            "av1_nvenc" | "av1_vaapi" | "av1_qsv" | "av1_amf" => Some("libsvtav1"),
-            "hevc_nvenc" | "hevc_vaapi" | "hevc_qsv" | "hevc_amf" => Some("libx265"),
-            "h264_nvenc" | "h264_vaapi" | "h264_qsv" | "h264_amf" => Some("libx264"),
+            "av1_nvenc" | "av1_vaapi" | "av1_qsv" | "av1_amf" | "av1_vulkan" => Some("libsvtav1"),
+            "hevc_nvenc" | "hevc_vaapi" | "hevc_qsv" | "hevc_amf" | "hevc_vulkan" => Some("libx265"),
+            "h264_nvenc" | "h264_vaapi" | "h264_qsv" | "h264_amf" | "h264_vulkan" => Some("libx264"),
+            "vp9_vaapi" | "vp9_qsv" => Some("libvpx-vp9"),
             _ => None,
         }
     }
@@ -295,7 +317,8 @@ impl GpuBackend {
         const GPU_SIGNATURES: &[&str] = &[
             "[avhwdevicecontext", "[hevc_nvenc", "[h264_nvenc", "[av1_nvenc",
             "[h264_vaapi", "[hevc_vaapi", "[av1_vaapi",
-            "[h264_qsv", "[hevc_qsv", "[av1_qsv",
+            "[h264_qsv", "[hevc_qsv", "[av1_qsv", "[vp9_qsv", "[vp9_vaapi",
+            "[h264_vulkan", "[hevc_vulkan", "[av1_vulkan", "vulkan error", "failed to initialise vulkan",
             "[h264_amf", "[hevc_amf", "[av1_amf",
             "cannot load libcuda", "cannot load nvcuda", "no capable devices",
             "openencodesession", "device creation failed", "failed to set value",
@@ -323,7 +346,7 @@ impl GpuBackend {
 
     /// Map GPU encoder parameters to equivalent CPU parameters (e.g. cq/qp -> crf, preset mapping).
     pub fn map_gpu_params_to_cpu(
-        _gpu_codec: &str,
+        gpu_codec: &str,
         cpu_codec: &str,
         gpu_params: &std::collections::HashMap<String, serde_json::Value>,
     ) -> std::collections::HashMap<String, serde_json::Value> {
@@ -346,8 +369,10 @@ impl GpuBackend {
             .and_then(|v| v.as_f64());
 
         if let Some(q) = quality_val {
+            // VP9 VAAPI usa l'indice q 0-255: riportalo alla scala CRF 0-63.
+            let q = if gpu_codec == "vp9_vaapi" { q * 63.0 / 255.0 } else { q };
             let crf = match cpu_codec {
-                "libsvtav1" => (q.round() as i64).clamp(0, 63),
+                "libsvtav1" | "libvpx-vp9" | "libaom-av1" => (q.round() as i64).clamp(0, 63),
                 "libx265" | "libx264" => (q.round() as i64).clamp(0, 51),
                 _ => (q.round() as i64).clamp(0, 51),
             };
@@ -391,6 +416,7 @@ impl GpuBackend {
             "libx265" => "hevc",
             "libx264" => "h264",
             "libsvtav1" | "libaom-av1" => "av1",
+            "libvpx-vp9" => "vp9",
             _ => return None,
         };
         let order: &[&str] = match mode.to_lowercase().as_str() {
@@ -398,7 +424,8 @@ impl GpuBackend {
             "vaapi" => &["vaapi"],
             "qsv" => &["qsv"],
             "amf" => &["amf"],
-            _ => &["nvenc", "qsv", "amf", "vaapi"],
+            "vulkan" => &["vulkan"],
+            _ => &["nvenc", "qsv", "amf", "vaapi", "vulkan"],
         };
         order
             .iter()

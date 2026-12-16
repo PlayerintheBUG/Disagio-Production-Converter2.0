@@ -1,0 +1,27 @@
+id = "mp2"
+kind = "audio"
+label = "MPEG Audio Layer II (MP2)"
+containers = ["mp2", "mpg", "ts", "mkv", "mka", "vob", "avi"]
+
+[[param]]
+id = "sample_rate"
+label = "Frequenza di campionamento"
+flag = "-ar"
+type = "choice"
+choices = ["32000", "44100", "48000"]
+default = "48000"
+hint = "48 kHz per DVD e trasmissioni TV"
+
+[[param]]
+id = "bitrate"
+label = "Bitrate"
+flag = "-b"
+type = "choice"
+choices = ["128k", "160k", "192k", "224k", "256k", "320k", "384k"]
+default = "224k"
+hint = "Stereo 192-256k per DVD e radio"
+
+[[preset]]
+id = "dvd"
+label = "DVD (224k)"
+values = { bitrate = "224k", sample_rate = "48000" }

@@ -1,0 +1,32 @@
+id = "alac"
+kind = "audio"
+label = "ALAC (Apple Lossless)"
+containers = ["m4a", "mov", "mp4", "mkv", "mka"]
+
+[[param]]
+id = "sample_rate"
+label = "Frequenza di campionamento"
+flag = "-ar"
+type = "choice"
+choices = ["44100", "48000", "88200", "96000", "176400", "192000"]
+default = "44100"
+hint = "Conserva quella del sorgente: è senza perdita"
+
+[[param]]
+id = "sample_fmt"
+label = "Profondità"
+flag = "-sample_fmt"
+type = "choice"
+choices = ["s16p", "s32p"]
+default = "s16p"
+hint = "s16p = 16 bit (CD); s32p per sorgenti a 24 bit"
+
+[[preset]]
+id = "cd"
+label = "Qualità CD (16 bit)"
+values = { sample_fmt = "s16p", sample_rate = "44100" }
+
+[[preset]]
+id = "hires"
+label = "Alta risoluzione (24 bit)"
+values = { sample_fmt = "s32p", sample_rate = "96000" }

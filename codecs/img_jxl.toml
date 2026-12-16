@@ -1,0 +1,36 @@
+id = "jxl"
+kind = "image"
+label = "JPEG XL"
+encoder = "libjxl"
+containers = ["jxl"]
+
+[[param]]
+id = "distance"
+label = "Distanza Butteraugli (0 = senza perdita)"
+flag = "-distance"
+type = "float"
+min = 0.0
+max = 15.0
+step = 0.1
+default = 1.0
+hint = "1.0 = visivamente identico; 0 = senza perdita; 2-3 = web"
+
+[[param]]
+id = "effort"
+label = "Impegno di compressione"
+flag = "-effort"
+type = "int"
+min = 1
+max = 9
+default = 7
+hint = "Più alto = file più piccolo, più lento"
+
+[[preset]]
+id = "lossless"
+label = "Senza perdita"
+values = { distance = 0.0 }
+
+[[preset]]
+id = "alta"
+label = "Visivamente identico (1.0)"
+values = { distance = 1.0 }

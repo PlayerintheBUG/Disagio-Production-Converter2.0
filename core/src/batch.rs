@@ -25,11 +25,25 @@ impl MediaKind {
     }
 }
 
+/// Estensioni riconosciute come video.
+pub const VIDEO_EXTS: &[&str] = &[
+    "mkv", "mp4", "mov", "avi", "webm", "m4v", "ts", "m2ts", "mts", "wmv", "flv", "vob", "ogv", "mpg", "mpeg",
+    "m2v", "3gp", "3g2", "mxf", "divx", "asf", "rm", "rmvb", "f4v",
+];
+/// Estensioni riconosciute come audio.
+pub const AUDIO_EXTS: &[&str] = &[
+    "mp3", "flac", "wav", "opus", "m4a", "ogg", "oga", "aac", "wma", "aif", "aiff", "alac", "ape", "wv", "dsf", "dff",
+    "ac3", "eac3", "dts", "mka", "caf", "tta", "mp2", "amr",
+];
+/// Estensioni riconosciute come immagini.
+pub const IMAGE_EXTS: &[&str] = &[
+    "jpg", "jpeg", "png", "webp", "bmp", "tiff", "tif", "gif", "tga", "dng", "raw", "cr2", "nef", "arw", "heic",
+    "heif", "avif", "jxl", "apng",
+];
+
 pub fn is_image_ext(ext: &str) -> bool {
-    matches!(
-        ext.to_lowercase().as_str(),
-        "jpg" | "jpeg" | "png" | "webp" | "bmp" | "tiff" | "tif" | "gif" | "tga" | "dng" | "raw" | "cr2" | "nef" | "arw"
-    )
+    let e = ext.to_lowercase();
+    IMAGE_EXTS.contains(&e.as_str())
 }
 
 pub fn detect_media_kind(path: &Path) -> MediaKind {
@@ -120,7 +134,13 @@ pub struct ResolvedQuality {
 
 /// Id del parametro di controllo qualità (rate control) per famiglia di encoder.
 pub fn rate_control_param(codec_id: &str) -> &'static str {
-    if codec_id.ends_with("_nvenc") {
+    if crate::quality::is_qscale_encoder(codec_id) {
+        "qscale"
+    } else if codec_id == "vp9_vaapi" {
+        "global_quality"
+    } else if codec_id.ends_with("_vulkan") {
+        "qp"
+    } else if codec_id.ends_with("_nvenc") {
         "cq"
     } else if codec_id.ends_with("_vaapi") {
         "qp"
@@ -134,15 +154,130 @@ pub fn rate_control_param(codec_id: &str) -> &'static str {
 }
 
 fn crf_max_for(codec_id: &str) -> i32 {
-    if codec_id.contains("svtav1") {
-        63
-    } else {
-        51
-    }
+    crate::quality::quality_max(codec_id)
 }
 
 /// Chiavi dei parametri di rate control da neutralizzare in modalità bitrate.
-const RATE_CONTROL_KEYS: &[&str] = &["crf", "cq", "qp", "global_quality", "qp_i", "qp_p"];
+const RATE_CONTROL_KEYS: &[&str] = &["crf", "cq", "qp", "global_quality", "qp_i", "qp_p", "qscale"];
+
+/// Formato pixel richiesto da un profilo intra (DNxHR LB/SQ/HQ accettano solo 8 bit).
+fn intra_pix_fmt(codec_id: &str, profile: &str) -> &'static str {
+    match (codec_id.starts_with("prores"), profile) {
+        (true, "4444" | "4444xq") => "yuva444p10le",
+        (true, _) => "yuv422p10le",
+        (false, "dnxhr_hqx") => "yuv422p10le",
+        (false, "dnxhr_444") => "yuv444p10le",
+        (false, _) => "yuv422p",
+    }
+}
+
+/// Qualità per i codec intra (ProRes/DNxHR): profilo automatico o da livello, con tetto di
+/// dimensione rispettato scendendo di profilo.
+fn resolve_intra_quality(
+    mode: &QualityMode,
+    probe: Option<&crate::probe::ProbeResult>,
+    dst_width: Option<u32>,
+    dst_height: Option<u32>,
+    codec_id: &str,
+    src_file_size: Option<u64>,
+    audio_bitrate_kbps: Option<u32>,
+) -> ResolvedQuality {
+    use crate::quality::{auto_intra_profile, intra_bitrate, intra_profiles, Tier, VideoSource};
+    let mut extra_params = HashMap::new();
+    let src_stream = probe.and_then(|p| p.video_streams().first().copied());
+    let src_codec = src_stream.and_then(|s| s.codec_name.clone()).unwrap_or_default();
+    let pix = src_stream.and_then(|s| s.pix_fmt.clone()).unwrap_or_default();
+    let deep = pix.contains("10") || pix.contains("12") || pix.contains("16")
+        || src_stream.map(crate::model::is_hdr_source).unwrap_or(false);
+    let alpha = crate::model::pix_fmt_has_alpha(&pix) && pix != "pal8";
+    let src = probe.and_then(VideoSource::from_probe);
+    let (sw, sh, fps) = src.as_ref().map(|v| (v.width, v.height, v.fps)).unwrap_or((1920, 1080, 25.0));
+    let (dw, dh) = output_dims(sw, sh, dst_width, dst_height);
+    let duration_s = probe.and_then(|p| p.duration_s).unwrap_or(0.0);
+
+    let tier = match mode {
+        QualityMode::Preset(QualityTier::High) => Some(Tier::High),
+        QualityMode::Preset(QualityTier::Medium) => Some(Tier::Medium),
+        QualityMode::Preset(QualityTier::Low) => Some(Tier::Low),
+        _ => None,
+    };
+    let mut profile = auto_intra_profile(codec_id, &src_codec, deep, alpha, tier);
+    let mut note = if tier.is_some() {
+        "livello scelto".to_string()
+    } else if alpha {
+        "sorgente con trasparenza".to_string()
+    } else if deep {
+        "sorgente 10 bit/HDR".to_string()
+    } else {
+        format!("sorgente {}: profilo già oltre la sua qualità", if src_codec.is_empty() { "?" } else { &src_codec })
+    };
+
+    // Tetto di dimensione: scendi di profilo finché si sta sotto.
+    if let QualityMode::Auto(opts) = mode {
+        if let Some(ref cap) = opts.size_cap {
+            let target_bytes = match cap {
+                SizeCap::Megabytes(mb) if *mb > 0.0 => Some(mb * 1024.0 * 1024.0),
+                SizeCap::PercentReduction(pct) => src_file_size
+                    .filter(|s| *s > 0)
+                    .map(|s| s as f64 * (1.0 - pct.clamp(0.0, 99.0) / 100.0)),
+                _ => None,
+            };
+            if let Some(target) = target_bytes.filter(|_| duration_s > 0.0) {
+                let audio_bps = audio_bitrate_kbps.unwrap_or(0) as f64 * 1000.0;
+                let cap_bps = (target * 8.0 * 0.97 / duration_s - audio_bps).max(0.0);
+                let profiles = intra_profiles(codec_id);
+                let start = profiles.iter().position(|(p, _)| *p == profile).unwrap_or(0);
+                let fit = profiles[..=start]
+                    .iter()
+                    .rev()
+                    .find(|(p, _)| intra_bitrate(codec_id, p, dw, dh, fps).map(|b| b <= cap_bps).unwrap_or(false));
+                match fit {
+                    Some((p, _)) if *p != profile => {
+                        note = format!("{}; profilo ridotto per stare nel tetto", note);
+                        profile = p;
+                    }
+                    Some(_) => note = format!("{}; tetto rispettato", note),
+                    None => {
+                        let lightest = profiles[0].0;
+                        let need = intra_bitrate(codec_id, lightest, dw, dh, fps).unwrap_or(0.0) * duration_s / 8.0
+                            / 1024.0
+                            / 1024.0;
+                        note = format!(
+                            "{}; ⚠ tetto non raggiungibile con {}: anche il profilo più leggero richiede ~{:.0} MB (usa un codec di distribuzione)",
+                            note, codec_id, need
+                        );
+                        profile = lightest;
+                    }
+                }
+            }
+        }
+    }
+
+    for key in RATE_CONTROL_KEYS {
+        extra_params.insert(key.to_string(), serde_json::Value::Null);
+    }
+    extra_params.insert("profile".to_string(), serde_json::json!(profile));
+    extra_params.insert("pix_fmt".to_string(), serde_json::json!(intra_pix_fmt(codec_id, profile)));
+    let bps = intra_bitrate(codec_id, profile, dw, dh, fps);
+    let kbps = bps.map(|b| (b / 1000.0).round() as u32);
+    let size_txt = bps
+        .filter(|_| duration_s > 0.0)
+        .map(|b| format!(", ~{:.0} MB", b * duration_s / 8.0 / 1024.0 / 1024.0))
+        .unwrap_or_default();
+    ResolvedQuality {
+        cq: None,
+        bitrate_kbps: kbps,
+        extra_params,
+        summary: format!(
+            "{} profilo {} (~{:.0} Mbps{}; {})",
+            if tier.is_some() { "Livello" } else { "AUTO" },
+            profile,
+            bps.unwrap_or(0.0) / 1_000_000.0,
+            size_txt,
+            note
+        ),
+    }
+}
 
 pub fn resolve_quality(
     mode: &QualityMode,
@@ -154,6 +289,13 @@ pub fn resolve_quality(
     audio_bitrate_kbps: Option<u32>,
 ) -> ResolvedQuality {
     let mut extra_params = HashMap::new();
+
+    // ProRes / DNxHR: niente CRF, la qualità si sceglie col profilo.
+    if !crate::quality::intra_profiles(codec_id).is_empty()
+        && matches!(mode, QualityMode::Auto(_) | QualityMode::Preset(_))
+    {
+        return resolve_intra_quality(mode, probe, dst_width, dst_height, codec_id, src_file_size, audio_bitrate_kbps);
+    }
 
     match mode {
         QualityMode::Manual => ResolvedQuality {
@@ -269,6 +411,9 @@ pub fn resolve_quality(
                             if codec_id.ends_with("_nvenc") || codec_id.ends_with("_amf") {
                                 extra_params.insert("rc".to_string(), serde_json::json!("cbr"));
                             }
+                            if codec_id.ends_with("_vulkan") {
+                                extra_params.insert("rc_mode".to_string(), serde_json::json!("vbr"));
+                            }
                             let warn = if reachable {
                                 "qualità ridotta per stare nel tetto".to_string()
                             } else {
@@ -321,13 +466,20 @@ fn insert_quality_param(extra: &mut HashMap<String, serde_json::Value>, codec_id
     if key == "cq" {
         extra.insert("rc".to_string(), serde_json::json!("vbr"));
     }
+    if codec_id.ends_with("_vulkan") {
+        extra.insert("rc_mode".to_string(), serde_json::json!("cqp"));
+    }
+    if codec_id == "libvpx-vp9" {
+        // Con libvpx il CRF vale solo con -b:v 0 (qualità costante pura)
+        extra.insert("b_v".to_string(), serde_json::json!("0"));
+    }
     extra.insert(key.to_string(), serde_json::json!(val));
     key
 }
 
 /// Encoder che accettano `-maxrate/-bufsize` insieme al CRF (CRF "con tetto").
 fn supports_vbv_cap(codec_id: &str) -> bool {
-    matches!(codec_id, "libx264" | "libx265")
+    matches!(codec_id, "libx264" | "libx265" | "libvpx-vp9" | "mpeg2video")
 }
 
 /// Dimensioni di uscita a partire da quelle del sorgente e dai lati imposti dal filtro scala.
@@ -423,16 +575,27 @@ pub fn apply_quality_to_job(
         }
         let src_audio = src_stream(stream.source_index, StreamKind::Audio);
         let mut make_copy = false;
+        let has_filters = !stream.filters.is_empty();
+        let downmixed = stream.filters.iter().any(|f| f == crate::model::DOWNMIX_FILTER);
         match &mut stream.codec {
             CodecConfig::Encode { id, params } => match audio_mode {
                 AudioQualityMode::Auto => {
-                    let src = src_audio.map(AudioSource::from_stream).unwrap_or(AudioSource {
+                    let mut src = src_audio.map(AudioSource::from_stream).unwrap_or(AudioSource {
+                        bits_per_sample: None,
                         codec: String::new(),
                         channels: 2,
                         sample_rate: None,
                         bitrate_bps: None,
                     });
-                    match auto_audio(&src, id, true) {
+                    if downmixed {
+                        // Il bitrate va scelto per lo stereo risultante, non per il 5.1 di partenza.
+                        if let Some(b) = src.bitrate_bps {
+                            src.bitrate_bps = Some(b * 2.0 / src.channels.max(2) as f64);
+                        }
+                        src.channels = 2;
+                    }
+                    // Con filtri (volume/downmix) la copia non è possibile: si ricodifica.
+                    match auto_audio(&src, id, !has_filters) {
                         AudioAutoDecision::Copy { summary } => {
                             make_copy = true;
                             summaries.push(format!("Audio → AUTO {}", summary));
@@ -516,12 +679,15 @@ pub fn apply_quality_to_job(
                 Some(SizeCap::Megabytes(mb)) => src_file_size.map(|s| (s as f64) <= mb * 1024.0 * 1024.0).unwrap_or(false),
                 Some(SizeCap::PercentReduction(_)) => false,
             };
-            if same_family && stream.filters.is_empty() && fits_cap {
+            // setparams (metadati HDR) non altera l'immagine: non impedisce la copia.
+            let only_metadata_filters = stream.filters.iter().all(|f| f.starts_with("setparams="));
+            if same_family && only_metadata_filters && fits_cap {
                 summaries.push(format!(
                     "Video → AUTO sorgente già in {} alla stessa risoluzione: copia senza perdita (nessuna ricodifica)",
                     src_codec
                 ));
                 stream.codec = CodecConfig::Copy;
+                stream.filters.clear();
                 continue;
             }
         }
@@ -579,6 +745,8 @@ pub struct BatchProfile {
     pub video_quality: QualityMode,
     #[serde(default)]
     pub audio_quality: AudioQualityMode,
+    #[serde(default)]
+    pub options: crate::model::ProcessingOptions,
 }
 
 impl BatchProfile {
@@ -639,6 +807,7 @@ impl BatchProfile {
             copy_cover_art: true,
             video_quality: QualityMode::auto_default(),
             audio_quality: AudioQualityMode::Auto,
+            options: Default::default(),
         }
     }
 
@@ -652,14 +821,20 @@ impl BatchProfile {
         ("m4a", "aac", "AAC / M4A (compatibile)"),
         ("mp3", "libmp3lame", "MP3 (universale)"),
         ("flac", "flac", "FLAC (senza perdita)"),
+        ("ogg", "libvorbis", "Vorbis / OGG"),
+        ("ac3", "ac3", "AC-3 (Dolby Digital)"),
+        ("m4a", "alac", "ALAC (Apple Lossless)"),
+        ("wav", "pcm_s16le", "WAV (non compresso)"),
     ];
 
     /// Profilo "solo audio" per il formato scelto, con qualità automatica.
+    /// `format` può essere l'id del codec (es. `alac`) o l'estensione (es. `m4a` = AAC).
     pub fn audio_profile(format: &str) -> Self {
         let (ext, codec, label) = Self::AUDIO_FORMATS
             .iter()
             .copied()
-            .find(|(e, _, _)| *e == format)
+            .find(|(_, c, _)| *c == format)
+            .or_else(|| Self::AUDIO_FORMATS.iter().copied().find(|(e, _, _)| *e == format))
             .unwrap_or(Self::AUDIO_FORMATS[0]);
         let mut p = std::collections::HashMap::new();
         match codec {
@@ -676,6 +851,12 @@ impl BatchProfile {
             "flac" => {
                 p.insert("compression_level".to_string(), serde_json::json!(8));
             }
+            "libvorbis" => {
+                p.insert("bitrate".to_string(), serde_json::json!("160k"));
+            }
+            "ac3" => {
+                p.insert("bitrate".to_string(), serde_json::json!("448k"));
+            }
             _ => {}
         }
         Self {
@@ -690,6 +871,7 @@ impl BatchProfile {
             copy_cover_art: false, // Opus muxer rejects cover art streams
             video_quality: QualityMode::Manual,
             audio_quality: AudioQualityMode::Auto,
+            options: Default::default(),
         }
     }
 
@@ -706,6 +888,12 @@ impl BatchProfile {
         ("webp", "libwebp", "WebP (consigliato)"),
         ("jpg", "mjpeg", "JPEG (universale)"),
         ("png", "png", "PNG (senza perdita)"),
+        ("avif", "avif", "AVIF (molto piccolo)"),
+        ("jxl", "jxl", "JPEG XL"),
+        ("tif", "tiff", "TIFF (stampa)"),
+        ("gif", "gif", "GIF (animazioni)"),
+        ("apng", "apng", "APNG (PNG animato)"),
+        ("bmp", "bmp", "BMP"),
     ];
 
     /// Profilo immagini per il formato scelto, con qualità automatica.
@@ -713,7 +901,7 @@ impl BatchProfile {
         let (ext, codec, label) = Self::IMAGE_FORMATS
             .iter()
             .copied()
-            .find(|(e, _, _)| *e == format)
+            .find(|(e, c, _)| *e == format || *c == format)
             .unwrap_or(Self::IMAGE_FORMATS[0]);
         Self {
             name: format!("Immagini {}", label),
@@ -730,6 +918,7 @@ impl BatchProfile {
             copy_cover_art: false,
             video_quality: QualityMode::auto_default(),
             audio_quality: AudioQualityMode::Auto,
+            options: Default::default(),
         }
     }
 
@@ -766,6 +955,7 @@ impl BatchProfile {
             copy_cover_art: true,
             video_quality: QualityMode::auto_default(),
             audio_quality: AudioQualityMode::Auto,
+            options: Default::default(),
         }
     }
 
@@ -802,6 +992,7 @@ impl BatchProfile {
             copy_cover_art: true,
             video_quality: QualityMode::auto_default(),
             audio_quality: AudioQualityMode::Auto,
+            options: Default::default(),
         }
     }
 
@@ -890,6 +1081,7 @@ impl BatchProfile {
             copy_cover_art: self.copy_cover_art,
             video_quality: self.video_quality.clone(),
             audio_quality: self.audio_quality,
+            options: self.options.clone(),
         }
     }
 }
@@ -924,7 +1116,7 @@ pub enum OnErrorPolicy {
     RetryOnce,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SourceSettings {
     pub folder: PathBuf,
     pub recursive: bool,
@@ -959,7 +1151,18 @@ pub struct RunOptions {
     pub parallel_jobs: usize,
     pub max_gpu_sessions: usize,
     pub on_error: OnErrorPolicy,
+    /// Crea il file di log e quello di informazioni del batch.
     pub generate_report: bool,
+    /// Controlla ogni file prodotto (durata, tracce, coda decodificabile).
+    #[serde(default = "default_true")]
+    pub verify_outputs: bool,
+    /// Misura la qualità rispetto al sorgente (SSIM/VMAF) per i video.
+    #[serde(default)]
+    pub quality_check: crate::verify::QualityCheck,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for RunOptions {
@@ -969,6 +1172,8 @@ impl Default for RunOptions {
             max_gpu_sessions: 2,
             on_error: OnErrorPolicy::Continue,
             generate_report: true,
+            verify_outputs: true,
+            quality_check: crate::verify::QualityCheck::Off,
         }
     }
 }
@@ -1013,7 +1218,7 @@ impl BatchScope {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct BatchSettings {
     #[serde(default)]
     pub scope: BatchScope,
@@ -1022,6 +1227,53 @@ pub struct BatchSettings {
     pub profiles: BTreeMap<MediaKind, BatchProfile>,
     pub overrides: HashMap<PathBuf, BatchProfileOverride>,
     pub run: RunOptions,
+}
+
+/// Preset del batch salvato dall'utente: regole per tipo, ambito e opzioni di esecuzione.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BatchPreset {
+    pub name: String,
+    pub scope: BatchScope,
+    pub profiles: BTreeMap<MediaKind, BatchProfile>,
+    #[serde(default)]
+    pub run: Option<RunOptions>,
+    #[serde(default)]
+    pub naming_template: Option<String>,
+    #[serde(default)]
+    pub subfolder_name: Option<String>,
+}
+
+impl BatchPreset {
+    pub fn from_settings(name: &str, s: &BatchSettings) -> Self {
+        Self {
+            name: name.trim().to_string(),
+            scope: s.scope,
+            profiles: s.profiles.clone(),
+            run: Some(s.run.clone()),
+            naming_template: Some(s.dest.naming_template.clone()),
+            subfolder_name: Some(s.dest.subfolder_name.clone()),
+        }
+    }
+
+    /// Applica il preset alle impostazioni correnti (cartelle di origine/destinazione restano).
+    pub fn apply_to(&self, s: &mut BatchSettings) {
+        s.scope = self.scope;
+        for (k, v) in &self.profiles {
+            s.profiles.insert(*k, v.clone());
+        }
+        if let Some(run) = &self.run {
+            let (pj, gpu) = (s.run.parallel_jobs, s.run.max_gpu_sessions);
+            s.run = run.clone();
+            s.run.parallel_jobs = pj;
+            s.run.max_gpu_sessions = gpu;
+        }
+        if let Some(t) = &self.naming_template {
+            s.dest.naming_template = t.clone();
+        }
+        if let Some(t) = &self.subfolder_name {
+            s.dest.subfolder_name = t.clone();
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1321,12 +1573,16 @@ pub fn estimate_plan_output(prof: &BatchProfile, kind: MediaKind, src_ext: &str,
             let src_codec = guess_video_codec_from_ext(src_ext);
             let scale = scale_size_factor(v.scale_preset.as_deref());
             let auto = matches!(prof.video_quality, QualityMode::Auto(_));
-            let mut est = if auto && v.scale_preset.is_none() && codec_family(src_codec) == codec_family(&v.codec_id) {
+            let mut est = if is_intra_codec(&v.codec_id) {
+                // ProRes/DNxHR: file molto più grandi del sorgente compresso (nessun limite a 1.6x)
+                size * (video_efficiency(src_codec) / video_efficiency(&v.codec_id)) * scale
+            } else if auto && v.scale_preset.is_none() && codec_family(src_codec) == codec_family(&v.codec_id) {
                 size
             } else {
                 let ratio = (video_efficiency(src_codec) / video_efficiency(&v.codec_id)).min(1.6);
                 size * ratio * scale * if auto { 0.95 } else { 0.9 }
             };
+            est *= crate::calibration::factor(&v.codec_id);
             if let QualityMode::Auto(ref opts) = prof.video_quality {
                 match opts.size_cap {
                     Some(SizeCap::Megabytes(mb)) => est = est.min(mb * 1024.0 * 1024.0),
@@ -1351,6 +1607,7 @@ pub fn estimate_plan_output(prof: &BatchProfile, kind: MediaKind, src_ext: &str,
                 }
             } else if prof.audio_quality == AudioQualityMode::Auto {
                 let src = AudioSource {
+                    bits_per_sample: None,
                     codec: src_codec.to_string(),
                     channels: 2,
                     sample_rate: None,
@@ -1476,17 +1733,13 @@ impl BatchReport {
 }
 
 pub fn is_audio_ext(ext: &str) -> bool {
-    matches!(
-        ext.to_lowercase().as_str(),
-        "mp3" | "flac" | "wav" | "opus" | "m4a" | "ogg" | "aac" | "wma" | "aiff" | "alac"
-    )
+    let e = ext.to_lowercase();
+    AUDIO_EXTS.contains(&e.as_str())
 }
 
 pub fn is_video_ext(ext: &str) -> bool {
-    matches!(
-        ext.to_lowercase().as_str(),
-        "mkv" | "mp4" | "mov" | "avi" | "webm" | "m4v" | "ts" | "m2ts" | "wmv" | "flv" | "vob" | "ogv"
-    )
+    let e = ext.to_lowercase();
+    VIDEO_EXTS.contains(&e.as_str())
 }
 
 /// Plan folder conversion from source directory to target destination.
@@ -2347,5 +2600,345 @@ mod auto_batch_tests {
         let lines = run_profile(&BatchProfile::compatible_video(None), &src, &out);
         assert!(lines.iter().any(|l| l.contains("copia senza perdita (nessuna ricodifica)")), "{:?}", lines);
         assert!(lines.iter().any(|l| l.contains("Audio → AUTO stesso formato")), "{:?}", lines);
+    }
+
+    fn video_profile(codec: &str, container: &str, audio: &str) -> BatchProfile {
+        let mut p = BatchProfile::archive_video(None);
+        p.target_container = container.to_string();
+        if let Some(ref mut v) = p.video_rule {
+            v.codec_id = codec.to_string();
+            v.params.clear();
+        }
+        p.audio_rule = AudioRule::EncodeAll { codec_id: audio.to_string(), params: HashMap::new() };
+        p.subtitle_rule = crate::model::SubtitleRule::Ignore;
+        p
+    }
+
+    #[test]
+    fn real_conversions_new_codecs() {
+        let temp = tempfile::tempdir().unwrap();
+        let src = temp.path().join("clip.mp4");
+        assert!(ffmpeg(&[
+            "-f", "lavfi", "-i", "testsrc=duration=1:size=320x240:rate=25",
+            "-f", "lavfi", "-i", "sine=duration=1:sample_rate=48000",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ac", "2",
+            src.to_str().unwrap(),
+        ]));
+        for (codec, container, audio, v_name, a_name) in [
+            ("libvpx-vp9", "webm", "libvorbis", "vp9", "vorbis"),
+            ("libaom-av1", "mkv", "eac3", "av1", "eac3"),
+            ("mpeg2video", "mpg", "mp2", "mpeg2video", "mp2"),
+            ("mpeg4", "avi", "ac3", "mpeg4", "ac3"),
+            ("libxvid", "mkv", "alac", "mpeg4", "alac"),
+        ] {
+            let out = temp.path().join(format!("out_{}.{}", codec, container));
+            let lines = run_profile(&video_profile(codec, container, audio), &src, &out);
+            let p = crate::probe::probe_file(&out).unwrap();
+            assert_eq!(p.video_streams()[0].codec_name.as_deref(), Some(v_name), "{}: {:?}", codec, lines);
+            assert_eq!(p.audio_streams()[0].codec_name.as_deref(), Some(a_name), "{}: {:?}", codec, lines);
+        }
+
+        // Immagini: AVIF, JPEG XL, TIFF, BMP, GIF, APNG
+        let png = temp.path().join("pic.png");
+        assert!(ffmpeg(&["-f", "lavfi", "-i", "testsrc=size=160x120", "-frames:v", "1", png.to_str().unwrap()]));
+        for (ext, name) in [("avif", "av1"), ("jxl", "jpegxl"), ("tif", "tiff"), ("bmp", "bmp"), ("gif", "gif"), ("apng", "apng")] {
+            let mut prof = BatchProfile::image_profile("webp");
+            prof.target_container = ext.to_string();
+            let codec = match ext {
+                "tif" => "tiff",
+                other => other,
+            };
+            prof.video_rule.as_mut().unwrap().codec_id = codec.to_string();
+            let out = temp.path().join(format!("pic.{}", ext));
+            run_profile(&prof, &png, &out);
+            let p = crate::probe::probe_file(&out).unwrap();
+            let got = p.streams[0].codec_name.as_deref();
+            // Un APNG di un solo fotogramma è a tutti gli effetti un PNG.
+            assert!(got == Some(name) || (ext == "apng" && got == Some("png")), "{}: {:?}", ext, got);
+        }
+    }
+
+    #[test]
+    fn real_alpha_flatten_and_animation() {
+        let temp = tempfile::tempdir().unwrap();
+        // PNG trasparente con un quadrato blu al centro
+        let png = temp.path().join("alpha.png");
+        assert!(ffmpeg(&[
+            "-f", "lavfi", "-i", "color=red@0.0:s=64x64,format=rgba",
+            "-f", "lavfi", "-i", "color=blue:s=32x32,format=rgba",
+            "-filter_complex", "[0][1]overlay=16:16", "-frames:v", "1", png.to_str().unwrap(),
+        ]));
+        let mut prof = BatchProfile::image_profile("jpg");
+        prof.options.background_color = "#00FF00".to_string();
+        let jpg = temp.path().join("alpha.jpg");
+        run_profile(&prof, &png, &jpg);
+        let pixel = |path: &std::path::Path, x: u32, y: u32| -> Vec<u8> {
+            let out = std::process::Command::new("ffmpeg")
+                .args(["-v", "error", "-i", path.to_str().unwrap(), "-vf", &format!("crop=1:1:{}:{}", x, y)])
+                .args(["-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+                .output()
+                .unwrap();
+            out.stdout
+        };
+        let corner = pixel(&jpg, 0, 0);
+        assert!(corner[1] > 200 && corner[0] < 60 && corner[2] < 60, "sfondo non verde: {:?}", corner);
+        let center = pixel(&jpg, 32, 32);
+        assert!(center[2] > 200 && center[1] < 60, "centro non blu: {:?}", center);
+
+        // GIF animata → WebP / APNG / GIF: l'animazione resta; → PNG: un fotogramma
+        let gif = temp.path().join("anim.gif");
+        assert!(ffmpeg(&["-f", "lavfi", "-i", "testsrc=d=1:s=64x64:r=5", gif.to_str().unwrap()]));
+        let frames = |path: &std::path::Path| -> u32 {
+            let out = std::process::Command::new("ffprobe")
+                .args(["-v", "error", "-count_frames", "-select_streams", "v:0"])
+                .args(["-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", path.to_str().unwrap()])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().parse().unwrap_or(0)
+        };
+        for (fmt, expect) in [("webp", 5), ("apng", 5), ("png", 1)] {
+            let prof = BatchProfile::image_profile(fmt);
+            let out = temp.path().join(format!("anim_out.{}", fmt));
+            run_profile(&prof, &gif, &out);
+            assert_eq!(frames(&out), expect, "{}", fmt);
+        }
+        let mut still = BatchProfile::image_profile("webp");
+        still.options.keep_animation = false;
+        let out = temp.path().join("still.webp");
+        run_profile(&still, &gif, &out);
+        assert_eq!(frames(&out), 1);
+    }
+
+    #[test]
+    fn real_subtitles_converted_per_container() {
+        let temp = tempfile::tempdir().unwrap();
+        let srt = temp.path().join("s.srt");
+        std::fs::write(&srt, "1\n00:00:00,000 --> 00:00:00,800\nCiao\n\n").unwrap();
+        let mkv = temp.path().join("src.mkv");
+        assert!(ffmpeg(&[
+            "-f", "lavfi", "-i", "testsrc=duration=1:size=160x120:rate=25",
+            "-f", "lavfi", "-i", "sine=duration=1",
+            "-f", "lavfi", "-i", "sine=duration=1:frequency=880",
+            "-i", srt.to_str().unwrap(),
+            "-map", "0", "-map", "1", "-map", "2", "-map", "3",
+            "-metadata:s:a:0", "language=ita", "-metadata:s:a:1", "language=eng",
+            "-c:v", "libx264", "-c:a", "aac", "-c:s", "srt", mkv.to_str().unwrap(),
+        ]));
+        let sub_codec = |p: &Path| {
+            crate::probe::probe_file(p)
+                .unwrap()
+                .streams
+                .iter()
+                .find(|s| s.kind == crate::model::StreamKind::Subtitle)
+                .and_then(|s| s.codec_name.clone())
+        };
+        for (codec, ext, expect) in [("libx264", "mp4", "mov_text"), ("libvpx-vp9", "webm", "webvtt")] {
+            let mut prof = video_profile(codec, ext, if ext == "webm" { "libopus" } else { "aac" });
+            prof.subtitle_rule = crate::model::SubtitleRule::CopyCompatible;
+            let out = temp.path().join(format!("o.{}", ext));
+            run_profile(&prof, &mkv, &out);
+            assert_eq!(sub_codec(&out).as_deref(), Some(expect), "{}", ext);
+        }
+        // mov_text (mp4) → mkv: diventa SRT
+        let mut prof = video_profile("libx264", "mkv", "aac");
+        prof.subtitle_rule = crate::model::SubtitleRule::CopyCompatible;
+        let back = temp.path().join("back.mkv");
+        run_profile(&prof, &temp.path().join("o.mp4"), &back);
+        assert_eq!(sub_codec(&back).as_deref(), Some("subrip"));
+
+        // Lingue: solo l'audio inglese
+        prof.options.audio_languages = "en".to_string();
+        let eng = temp.path().join("eng.mkv");
+        run_profile(&prof, &mkv, &eng);
+        let p = crate::probe::probe_file(&eng).unwrap();
+        assert_eq!(p.audio_streams().len(), 1);
+        assert_eq!(p.audio_streams()[0].language.as_deref(), Some("eng"));
+    }
+
+    #[test]
+    fn subtitle_plan_rules() {
+        use crate::model::{subtitle_plan, SubtitlePlan};
+        assert_eq!(subtitle_plan("subrip", "mp4"), SubtitlePlan::Encode("mov_text"));
+        assert_eq!(subtitle_plan("ass", "webm"), SubtitlePlan::Encode("webvtt"));
+        assert_eq!(subtitle_plan("subrip", "mkv"), SubtitlePlan::Copy);
+        assert_eq!(subtitle_plan("subrip", "ass"), SubtitlePlan::Encode("ass"));
+        assert!(matches!(subtitle_plan("hdmv_pgs_subtitle", "mp4"), SubtitlePlan::Skip(_)));
+        assert_eq!(subtitle_plan("hdmv_pgs_subtitle", "mkv"), SubtitlePlan::Copy);
+        assert!(matches!(subtitle_plan("subrip", "avi"), SubtitlePlan::Skip(_)));
+    }
+
+    #[test]
+    fn real_hdr_keep_and_tonemap() {
+        let temp = tempfile::tempdir().unwrap();
+        let src = temp.path().join("hdr.mkv");
+        assert!(ffmpeg(&[
+            "-f", "lavfi", "-i", "testsrc=duration=1:size=320x240:rate=25",
+            "-vf", "setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc",
+            "-c:v", "libx265", "-pix_fmt", "yuv420p10le", "-x265-params", "log-level=none",
+            src.to_str().unwrap(),
+        ]));
+        let probe = crate::probe::probe_file(&src).unwrap();
+        assert!(crate::model::is_hdr_source(probe.video_streams()[0]));
+
+        let mut prof = video_profile("libx265", "mkv", "aac");
+        prof.audio_rule = AudioRule::CopyAll;
+        let keep = temp.path().join("keep.mkv");
+        run_profile(&prof, &src, &keep);
+        let v = crate::probe::probe_file(&keep).unwrap();
+        let v = v.video_streams()[0].clone();
+        assert_eq!(v.color_transfer.as_deref(), Some("smpte2084"));
+        assert_eq!(v.pix_fmt.as_deref(), Some("yuv420p10le"));
+
+        if crate::catalog::has_ffmpeg_filter("zscale") {
+            let mut prof = video_profile("libx264", "mp4", "aac");
+            prof.audio_rule = AudioRule::CopyAll;
+            let sdr = temp.path().join("sdr.mp4");
+            run_profile(&prof, &src, &sdr);
+            let v = crate::probe::probe_file(&sdr).unwrap();
+            let v = v.video_streams()[0].clone();
+            assert_eq!(v.color_transfer.as_deref(), Some("bt709"));
+            assert_eq!(v.pix_fmt.as_deref(), Some("yuv420p"));
+        }
+    }
+
+    #[test]
+    fn real_prores_auto_profile_and_cap() {
+        let temp = tempfile::tempdir().unwrap();
+        let src = temp.path().join("h264.mp4");
+        assert!(ffmpeg(&[
+            "-f", "lavfi", "-i", "testsrc=duration=2:size=640x360:rate=25",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", src.to_str().unwrap(),
+        ]));
+        let probe = crate::probe::probe_file(&src).unwrap();
+        let auto = resolve_quality(&QualityMode::auto_default(), Some(&probe), None, None, "prores_ks", None, None);
+        assert_eq!(auto.extra_params.get("profile"), Some(&serde_json::json!("standard")), "{}", auto.summary);
+        // 640x360@25: standard ≈ 17 Mbps → 2 s ≈ 4 MB. Con un tetto di 2 MB serve LT o Proxy.
+        let capped = QualityMode::Auto(AutoOptions { size_cap: Some(SizeCap::Megabytes(2.0)), use_bpp_probe: true });
+        let r = resolve_quality(&capped, Some(&probe), None, None, "prores_ks", None, None);
+        let prof = r.extra_params.get("profile").and_then(|v| v.as_str()).unwrap().to_string();
+        assert!(prof == "lt" || prof == "proxy", "{}", r.summary);
+        let dnx = resolve_quality(&QualityMode::Preset(QualityTier::High), Some(&probe), None, None, "dnxhr", None, None);
+        assert_eq!(dnx.extra_params.get("profile"), Some(&serde_json::json!("dnxhr_hq")));
+        assert_eq!(dnx.extra_params.get("pix_fmt"), Some(&serde_json::json!("yuv422p")));
+
+        // Codifica reale ProRes in Auto
+        let mut p = video_profile("prores_ks", "mov", "pcm_s16le");
+        p.audio_rule = AudioRule::CopyAll;
+        let out = temp.path().join("o.mov");
+        run_profile(&p, &src, &out);
+        let pr = crate::probe::probe_file(&out).unwrap();
+        assert_eq!(pr.video_streams()[0].codec_name.as_deref(), Some("prores"));
+    }
+
+    #[test]
+    fn real_loudnorm_downmix_metadata_cover() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("album");
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("Brano uno.flac");
+        assert!(ffmpeg(&[
+            "-f", "lavfi", "-i", "sine=duration=2:sample_rate=44100,volume=0.05",
+            "-af", "pan=5.1|FL=c0|FR=c0|FC=c0|LFE=c0|BL=c0|BR=c0",
+            "-metadata", "comment=da togliere", src.to_str().unwrap(),
+        ]));
+        let cover = dir.join("cover.jpg");
+        assert!(ffmpeg(&["-f", "lavfi", "-i", "color=red:s=64x64", "-frames:v", "1", cover.to_str().unwrap()]));
+
+        for fmt in ["libopus", "libmp3lame", "aac"] {
+            let mut prof = BatchProfile::audio_profile(fmt);
+            prof.options.downmix_stereo = true;
+            prof.options.loudness = crate::model::LoudnessTarget::Podcast;
+            prof.options.strip_metadata = true;
+            prof.options.title_from_filename = true;
+            prof.options.tag_artist = "Artista".to_string();
+            prof.options.cover_from_folder = true;
+            prof.copy_cover_art = true;
+            let out = temp.path().join(format!("out.{}", prof.target_container));
+            let lines = run_profile(&prof, &src, &out);
+            let p = crate::probe::probe_file(&out).unwrap();
+            let a = p.audio_streams()[0].clone();
+            assert_eq!(a.channels, Some(2), "{}: {:?}", fmt, lines);
+            let tags = std::process::Command::new("ffprobe")
+                .args(["-v", "error", "-show_entries", "format_tags:stream_tags", "-of", "default=nw=1", out.to_str().unwrap()])
+                .output()
+                .unwrap();
+            let tags = String::from_utf8_lossy(&tags.stdout).to_lowercase();
+            assert!(tags.contains("title=brano uno"), "{}: {}", fmt, tags);
+            assert!(tags.contains("artist=artista"), "{}: {}", fmt, tags);
+            assert!(!tags.contains("da togliere"), "{}: {}", fmt, tags);
+            if fmt != "libopus" {
+                assert!(
+                    p.streams.iter().any(|s| s.kind == crate::model::StreamKind::CoverArt),
+                    "{}: copertina mancante",
+                    fmt
+                );
+            }
+            // Volume portato verso -16 LUFS (il sorgente è a ~-33)
+            let meas = std::process::Command::new("ffmpeg")
+                .args(["-hide_banner", "-nostats", "-i", out.to_str().unwrap(), "-map", "0:a", "-af", "ebur128", "-f", "null", "-"])
+                .output()
+                .unwrap();
+            let err = String::from_utf8_lossy(&meas.stderr).to_string();
+            let i = err
+                .lines()
+                .rev()
+                .find_map(|l| l.trim().strip_prefix("I:").map(|r| r.trim().trim_end_matches("LUFS").trim().parse::<f64>()))
+                .and_then(|r| r.ok())
+                .unwrap();
+            assert!((i - -16.0).abs() < 3.0, "{}: loudness {}", fmt, i);
+        }
+    }
+
+    #[test]
+    fn real_verify_and_quality() {
+        let temp = tempfile::tempdir().unwrap();
+        let src = temp.path().join("src.mp4");
+        assert!(ffmpeg(&[
+            "-f", "lavfi", "-i", "testsrc=duration=4:size=320x240:rate=25",
+            "-f", "lavfi", "-i", "sine=duration=4",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", src.to_str().unwrap(),
+        ]));
+        let prof = video_profile("libx264", "mkv", "aac");
+        let out = temp.path().join("out.mkv");
+        run_profile(&prof, &src, &out);
+        let probe = crate::probe::probe_file(&src).unwrap();
+        let job = prof.to_job_template().instantiate(&src, &out, &probe.streams);
+        let ff = Path::new("ffmpeg");
+        let fp = Path::new("ffprobe");
+        let ok = crate::verify::verify_output(ff, fp, &out, &job, &probe);
+        assert!(ok.is_ok(), "{:?}", ok);
+
+        // File troncato: la verifica deve fallire
+        let bytes = std::fs::read(&out).unwrap();
+        let cut = temp.path().join("cut.mkv");
+        std::fs::write(&cut, &bytes[..bytes.len() / 2]).unwrap();
+        assert!(crate::verify::verify_output(ff, fp, &cut, &job, &probe).is_err());
+
+        let q = crate::verify::measure_quality(ff, &out, &job, &probe, crate::verify::QualityCheck::Ssim).unwrap();
+        assert!(q.starts_with("SSIM"), "{}", q);
+        if crate::catalog::has_ffmpeg_filter("libvmaf") {
+            let q = crate::verify::measure_quality(ff, &out, &job, &probe, crate::verify::QualityCheck::Vmaf).unwrap();
+            assert!(q.starts_with("VMAF"), "{}", q);
+        }
+    }
+
+    #[test]
+    fn batch_preset_roundtrip() {
+        let mut settings = BatchSettings::default();
+        settings.scope = BatchScope::Audio;
+        let mut a = BatchProfile::audio_profile("flac");
+        a.options.loudness = crate::model::LoudnessTarget::Podcast;
+        settings.profiles.insert(MediaKind::Audio, a.clone());
+        settings.run.quality_check = crate::verify::QualityCheck::Ssim;
+        let preset = BatchPreset::from_settings("Musica FLAC", &settings);
+        let json = serde_json::to_string(&preset).unwrap();
+        let back: BatchPreset = serde_json::from_str(&json).unwrap();
+        let mut other = BatchSettings::default();
+        other.run.parallel_jobs = 7;
+        back.apply_to(&mut other);
+        assert_eq!(other.scope, BatchScope::Audio);
+        assert_eq!(other.profiles.get(&MediaKind::Audio), Some(&a));
+        assert_eq!(other.run.quality_check, crate::verify::QualityCheck::Ssim);
+        assert_eq!(other.run.parallel_jobs, 7, "il parallelismo resta quello della macchina");
     }
 }

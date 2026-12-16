@@ -33,6 +33,19 @@ pub struct MediaStream {
     /// Bitrate del singolo flusso in bit/s (`bit_rate` o tag `BPS` di ffprobe).
     #[serde(default)]
     pub bit_rate: Option<u64>,
+    /// Bit per campione (audio) o per componente (video), se noti.
+    #[serde(default)]
+    pub bits_per_sample: Option<u32>,
+    /// Numero di fotogrammi dichiarato (utile per riconoscere le immagini animate).
+    #[serde(default)]
+    pub nb_frames: Option<u64>,
+    /// Trasferimento colore (es. `smpte2084` = HDR10/PQ, `arib-std-b67` = HLG).
+    #[serde(default)]
+    pub color_transfer: Option<String>,
+    #[serde(default)]
+    pub color_primaries: Option<String>,
+    #[serde(default)]
+    pub color_space: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -88,6 +101,12 @@ struct FfprobeStream {
     sample_rate: Option<String>,
     duration: Option<String>,
     bit_rate: Option<String>,
+    bits_per_raw_sample: Option<String>,
+    bits_per_sample: Option<u32>,
+    nb_frames: Option<String>,
+    color_transfer: Option<String>,
+    color_primaries: Option<String>,
+    color_space: Option<String>,
     #[serde(default)]
     disposition: Option<HashMap<String, i32>>,
     #[serde(default)]
@@ -239,6 +258,16 @@ pub fn probe_file_with_program(ffprobe_bin: &Path, path: &Path) -> Result<ProbeR
                     .and_then(|b| b.parse::<u64>().ok())
                     .filter(|&b| b > 0)
                     .or(tag_bps),
+                bits_per_sample: s
+                    .bits_per_raw_sample
+                    .as_deref()
+                    .and_then(|b| b.parse::<u32>().ok())
+                    .or(s.bits_per_sample)
+                    .filter(|b| *b > 0),
+                nb_frames: s.nb_frames.as_deref().and_then(|n| n.parse::<u64>().ok()),
+                color_transfer: s.color_transfer,
+                color_primaries: s.color_primaries,
+                color_space: s.color_space,
             }
         })
         .collect();

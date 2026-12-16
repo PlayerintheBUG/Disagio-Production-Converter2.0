@@ -33,9 +33,16 @@ pub fn container_caps(ext: &str) -> ContainerCaps {
             subtitles: true,
             attachments: false,
         },
-        // Sottotitoli: WebM accetta solo WebVTT e ffgui non converte i testi, quindi per prudenza
-        // non si copiano (con un SRT ffmpeg fallisce: «Only VP8 or VP9 or AV1 video...»)
+        // Sottotitoli: WebM accetta solo WebVTT; i testi vengono convertiti (vedi model::subtitle_plan)
         "webm" => ContainerCaps {
+            video: true,
+            cover_art: false,
+            multi_audio: true,
+            subtitles: true,
+            attachments: false,
+        },
+        // Flussi MPEG (DVD, TV): niente copertine; i sottotitoli testo non sono ammessi
+        "mpg" | "mpeg" | "vob" | "ts" | "m2ts" | "mts" => ContainerCaps {
             video: true,
             cover_art: false,
             multi_audio: true,
@@ -79,7 +86,7 @@ pub fn container_caps(ext: &str) -> ContainerCaps {
             subtitles: false,
             attachments: false,
         },
-        "ac3" | "aac" => ContainerCaps {
+        "ac3" | "aac" | "eac3" | "mp2" | "dts" => ContainerCaps {
             video: false,
             cover_art: false,
             multi_audio: false,
@@ -87,11 +94,19 @@ pub fn container_caps(ext: &str) -> ContainerCaps {
             attachments: false,
         },
         // Formati immagine: un solo flusso video, niente audio multiplo né sottotitoli
-        "webp" | "png" | "jpg" | "jpeg" | "avif" | "gif" | "tif" | "tiff" | "bmp" => ContainerCaps {
+        "webp" | "png" | "jpg" | "jpeg" | "avif" | "gif" | "tif" | "tiff" | "bmp" | "apng" | "jxl" | "heic" => ContainerCaps {
             video: true,
             cover_art: false,
             multi_audio: false,
             subtitles: false,
+            attachments: false,
+        },
+        // File di soli sottotitoli
+        "srt" | "ass" | "ssa" | "vtt" => ContainerCaps {
+            video: false,
+            cover_art: false,
+            multi_audio: false,
+            subtitles: true,
             attachments: false,
         },
         _ => ContainerCaps {
@@ -149,7 +164,7 @@ mod tests {
         let webm = container_caps("webm");
         assert!(webm.video);
         assert!(!webm.cover_art);
-        assert!(!webm.subtitles, "webm accetta solo WebVTT: non si copiano sottotitoli generici");
+        assert!(webm.subtitles, "webm accetta WebVTT: i testi vengono convertiti");
 
         let avi = container_caps("avi");
         assert!(avi.video);

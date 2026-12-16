@@ -1,0 +1,39 @@
+id = "vp9_vaapi"
+kind = "video"
+label = "VP9 (Intel/AMD VAAPI)"
+hw = "vaapi"
+input_args = ["-init_hw_device", "vaapi=va:{vaapi_device}", "-filter_hw_device", "va"]
+filter_suffix = "format=nv12,hwupload"
+containers = ["webm", "mkv", "mp4"]
+
+[[param]]
+id = "global_quality"
+label = "Qualità (indice q, 0-255)"
+flag = "-global_quality"
+type = "int"
+min = 0
+max = 255
+default = 100
+hint = "Più basso = qualità maggiore (80 alta, 100 media, 140 bassa)"
+
+[[param]]
+id = "b_v"
+label = "Bitrate video (es. 2500k, vuoto = qualità costante)"
+flag = "-b:v"
+type = "string"
+hint = "Imposta un bitrate fisso; lascia vuoto per la qualità costante"
+
+[[preset]]
+id = "max"
+label = "Massima qualità"
+values = { global_quality = 80 }
+
+[[preset]]
+id = "media"
+label = "Qualità media"
+values = { global_quality = 100 }
+
+[[preset]]
+id = "bassa"
+label = "Bassa qualità"
+values = { global_quality = 140 }

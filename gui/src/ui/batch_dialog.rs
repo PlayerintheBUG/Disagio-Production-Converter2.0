@@ -216,6 +216,10 @@ fn render_profiles_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
         crate::ui::widgets::hint(ui, AUTO_EXPLAINED);
         ui.add_space(4.0);
 
+        // Preset salvati dall'utente
+        trigger_rescan |= render_batch_presets(ui, app);
+        ui.add_space(4.0);
+
         if scope.includes(MediaKind::Video) {
             trigger_rescan |= render_video_rules(ui, app);
             ui.add_space(4.0);
@@ -291,7 +295,11 @@ fn render_video_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
             }
         });
 
-        if let Some(prof) = set_profile {
+        if let Some(mut prof) = set_profile {
+            // Le opzioni avanzate scelte restano anche cambiando profilo
+            if let Some(old) = app.batch_settings.profiles.get(&MediaKind::Video) {
+                prof.options = old.options.clone();
+            }
             app.batch_settings.profiles.insert(MediaKind::Video, prof);
             trigger_rescan = true;
         }
@@ -374,6 +382,11 @@ fn render_video_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
             });
         }
     });
+    if let Some(prof) = app.batch_settings.profiles.get_mut(&MediaKind::Video) {
+        if crate::ui::options_panel::render(ui, &mut prof.options, crate::ui::options_panel::OptKind::Video, "batch_v") {
+            trigger_rescan = true;
+        }
+    }
     trigger_rescan
 }
 
@@ -387,14 +400,19 @@ fn render_audio_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
             return;
         };
 
-        let cur_ext = prof.target_container.clone();
+        let cur_codec = prof.audio_codec().unwrap_or("").to_string();
         ui.horizontal_wrapped(|ui| {
             ui.label("Formato:");
-            for (ext, _, label) in BatchProfile::AUDIO_FORMATS {
-                if ui.selectable_label(cur_ext == *ext, *label).clicked() && cur_ext != *ext {
+            for (_, codec, label) in BatchProfile::AUDIO_FORMATS {
+                if !catalog.codecs.iter().any(|c| c.id == *codec) {
+                    continue; // encoder non presente in questo ffmpeg
+                }
+                if ui.selectable_label(cur_codec == *codec, *label).clicked() && cur_codec != *codec {
                     let q = prof.audio_quality;
-                    *prof = BatchProfile::audio_profile(ext);
+                    let opts = prof.options.clone();
+                    *prof = BatchProfile::audio_profile(codec);
                     prof.audio_quality = q;
+                    prof.options = opts;
                     trigger_rescan = true;
                 }
             }
@@ -418,6 +436,8 @@ fn render_audio_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
                 "libopus" => "Da FLAC/WAV: 160k stereo (trasparente). Da MP3/AAC: bitrate equivalente (es. MP3 128k = Opus 96k). Da Opus: copia.",
                 "aac" => "Da FLAC/WAV: 256k stereo. Da MP3/Opus: bitrate equivalente. Da AAC: copia. Frequenza di campionamento conservata.",
                 "libmp3lame" => "Da FLAC/WAV: VBR V0 (~245k). Da AAC/Opus: livello VBR equivalente. Da MP3: copia.",
+                "libvorbis" => "Da FLAC/WAV: 192k stereo (trasparente). Da formati con perdita: bitrate equivalente. Da Vorbis: copia.",
+                "ac3" => "Stereo 224k, 5.1 640k (massimo AC-3). Da AC-3: copia.",
                 _ => "Senza perdita: frequenza conservata, compressione massima. Da FLAC: copia. Da formati con perdita non si recupera qualità.",
             };
             crate::ui::widgets::hint(ui, text);
@@ -463,11 +483,17 @@ fn render_audio_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
             }
         }
     });
+    if let Some(prof) = app.batch_settings.profiles.get_mut(&MediaKind::Audio) {
+        if crate::ui::options_panel::render(ui, &mut prof.options, crate::ui::options_panel::OptKind::Audio, "batch_a") {
+            trigger_rescan = true;
+        }
+    }
     trigger_rescan
 }
 
 fn render_image_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
     let mut trigger_rescan = false;
+    let catalog = app.catalog.clone();
     crate::ui::widgets::card(ui, |ui| {
         ui.label(RichText::new("🖼 Immagini").strong());
         let Some(prof) = app.batch_settings.profiles.get_mut(&MediaKind::Image) else {
@@ -477,15 +503,40 @@ fn render_image_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
         let cur_ext = prof.target_container.clone();
         ui.horizontal_wrapped(|ui| {
             ui.label("Formato:");
-            for (ext, _, label) in BatchProfile::IMAGE_FORMATS {
+            for (ext, codec, label) in BatchProfile::IMAGE_FORMATS {
+                if !catalog.codecs.iter().any(|c| c.id == *codec) {
+                    continue; // encoder non presente in questo ffmpeg
+                }
                 if ui.selectable_label(cur_ext == *ext, *label).clicked() && cur_ext != *ext {
                     let q = prof.video_quality.clone();
+                    let opts = prof.options.clone();
                     *prof = BatchProfile::image_profile(ext);
                     prof.video_quality = q;
+                    prof.options = opts;
                     trigger_rescan = true;
                 }
             }
         });
+
+        // Trasparenza e animazioni
+        ui.horizontal(|ui| {
+            ui.label("Sfondo al posto della trasparenza:");
+            let mut rgb = crate::ui::widgets::hex_to_rgb(&prof.options.background_color);
+            if ui.color_edit_button_srgb(&mut rgb).changed() {
+                prof.options.background_color = format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]);
+            }
+            for (name, hex) in [("Bianco", "#FFFFFF"), ("Nero", "#000000")] {
+                if ui.small_button(name).clicked() {
+                    prof.options.background_color = hex.to_string();
+                }
+            }
+        });
+        crate::ui::widgets::hint(
+            ui,
+            "Usato solo quando il formato scelto non supporta la trasparenza (JPEG, AVIF, BMP). PNG, WebP, TIFF, JPEG XL e GIF la conservano.",
+        );
+        ui.checkbox(&mut prof.options.keep_animation, "Mantieni le animazioni (GIF, APNG, WebP animati)")
+            .on_hover_text("Con GIF, WebP o APNG come destinazione l'animazione resta intatta; con gli altri formati si salva il primo fotogramma");
 
         let is_auto = matches!(prof.video_quality, QualityMode::Auto(_));
         ui.horizontal(|ui| {
@@ -505,6 +556,9 @@ fn render_image_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
         };
         if is_auto {
             let text = match v.codec_id.as_str() {
+                "avif" => "Da PNG/BMP/TIFF: AVIF CRF 18 4:4:4. Da JPEG: CRF 24. Circa la metà di un JPEG a pari qualità.",
+                "jxl" => "Da PNG/BMP/TIFF: JPEG XL senza perdita. Da JPEG: distanza 1.0 (visivamente identico).",
+                "tiff" | "bmp" | "gif" | "apng" => "Formato senza parametri di qualità: conversione diretta.",
                 "libwebp" => "Da PNG/BMP/TIFF: WebP senza perdita. Da JPEG: WebP qualità 90. File già WebP: copiati.",
                 "mjpeg" => "Qualità JPEG massima pratica (q 2). File già JPEG: copiati (ricomprimerli peggiora). La trasparenza si perde.",
                 _ => "PNG è sempre senza perdita: compressione massima. File già PNG: copiati.",
@@ -539,6 +593,41 @@ fn render_image_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
                         }
                     });
                 }
+                "avif" => {
+                    let mut q = v.params.get("crf").and_then(|x| x.as_i64()).unwrap_or(24) as i32;
+                    ui.horizontal(|ui| {
+                        ui.label("CRF (più basso = migliore):");
+                        if ui.add(egui::Slider::new(&mut q, 0..=63)).changed() {
+                            v.params.insert("crf".to_string(), serde_json::json!(q));
+                            trigger_rescan = true;
+                        }
+                    });
+                }
+                "jxl" => {
+                    let mut d = v.params.get("distance").and_then(|x| x.as_f64()).unwrap_or(1.0) as f32;
+                    ui.horizontal(|ui| {
+                        ui.label("Distanza (0 = senza perdita, 1 = identico a vista):");
+                        if ui.add(egui::Slider::new(&mut d, 0.0..=6.0).step_by(0.1)).changed() {
+                            v.params.insert("distance".to_string(), serde_json::json!(d));
+                            trigger_rescan = true;
+                        }
+                    });
+                }
+                "tiff" => {
+                    let cur = v.params.get("compression_algo").and_then(|x| x.as_str()).unwrap_or("deflate").to_string();
+                    ui.horizontal(|ui| {
+                        ui.label("Compressione (senza perdita):");
+                        for c in ["deflate", "lzw", "packbits", "raw"] {
+                            if ui.selectable_label(cur == c, c).clicked() {
+                                v.params.insert("compression_algo".to_string(), serde_json::json!(c));
+                                trigger_rescan = true;
+                            }
+                        }
+                    });
+                }
+                "gif" | "apng" | "bmp" => {
+                    crate::ui::widgets::hint(ui, "Questo formato non ha parametri di qualità.");
+                }
                 _ => {
                     let mut lvl = v.params.get("compression_level").and_then(|x| x.as_i64()).unwrap_or(9) as i32;
                     ui.horizontal(|ui| {
@@ -551,6 +640,11 @@ fn render_image_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
             }
         }
     });
+    if let Some(prof) = app.batch_settings.profiles.get_mut(&MediaKind::Image) {
+        if crate::ui::options_panel::render(ui, &mut prof.options, crate::ui::options_panel::OptKind::Image, "batch_i") {
+            trigger_rescan = true;
+        }
+    }
     trigger_rescan
 }
 
@@ -589,7 +683,7 @@ fn render_destination_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                         app.trigger_batch_scan();
                     }
                 }
-                if ui.small_button("✕").clicked() {
+                if ui.small_button("✖").clicked() {
                     app.batch_settings.dest.folder = None;
                     app.trigger_batch_scan();
                 }
@@ -886,6 +980,31 @@ fn render_execution_controls(ui: &mut egui::Ui, app: &mut FfGuiApp) {
         ui.add_space(2.0);
         ui.checkbox(&mut app.settings.auto_cpu_fallback, RichText::new("Fallback automatico su CPU se la codifica GPU fallisce").strong());
 
+        ui.add_space(2.0);
+        ui.checkbox(&mut app.batch_settings.run.verify_outputs, "Verifica ogni file prodotto (durata, tracce, integrità)")
+            .on_hover_text("Un file che non supera la verifica resta come .part e viene segnalato come errore");
+        ui.checkbox(&mut app.batch_settings.run.generate_report, "Crea file di log e di informazioni del batch")
+            .on_hover_text("Nella cartella di destinazione: ffgui_batch_<data>.log e ..._info.txt con, per ogni file, cosa è stato fatto e con quali parametri");
+        ui.horizontal(|ui| {
+            use ffgui_core::verify::QualityCheck;
+            ui.label("Misura qualità video:");
+            let has_vmaf = ffgui_core::catalog::has_ffmpeg_filter("libvmaf");
+            ui.selectable_value(&mut app.batch_settings.run.quality_check, QualityCheck::Off, "No");
+            ui.selectable_value(&mut app.batch_settings.run.quality_check, QualityCheck::Ssim, "SSIM (veloce)");
+            let vmaf_label = if has_vmaf { "VMAF (preciso)" } else { "VMAF (non disponibile: userà SSIM)" };
+            ui.selectable_value(&mut app.batch_settings.run.quality_check, QualityCheck::Vmaf, vmaf_label);
+        });
+        if app.batch_settings.run.quality_check != ffgui_core::verify::QualityCheck::Off {
+            crate::ui::widgets::hint(ui, "Confronta ogni video con il sorgente dopo la conversione: allunga i tempi (circa +30-60%).");
+        }
+        ui.horizontal(|ui| {
+            crate::ui::widgets::hint(ui, "Le stime di dimensione si tarano da sole confrontandole con i file reali.");
+            if ui.small_button("Azzera taratura").clicked() {
+                ffgui_core::calibration::reset();
+                app.set_toast("Taratura delle stime azzerata");
+            }
+        });
+
         ui.add_space(6.0);
         ui.separator();
         ui.add_space(4.0);
@@ -906,4 +1025,59 @@ fn render_execution_controls(ui: &mut egui::Ui, app: &mut FfGuiApp) {
             }
         });
     });
+}
+
+/// Riga dei preset batch: carica, salva con nome, elimina.
+fn render_batch_presets(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
+    use ffgui_core::storage::Storage;
+    let mut changed = false;
+    if app.batch_presets.is_none() {
+        app.batch_presets = Some(Storage::list_batch_presets());
+    }
+    let list = app.batch_presets.clone().unwrap_or_default();
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new("I miei preset:").strong());
+        if list.is_empty() {
+            ui.label(RichText::new("nessuno salvato").small().weak());
+        }
+        for name in &list {
+            let resp = ui
+                .button(name)
+                .on_hover_text("Carica queste regole (le cartelle restano quelle scelte). Clic destro per eliminare");
+            if resp.clicked() {
+                if let Some(p) = Storage::load_batch_preset(name) {
+                    p.apply_to(&mut app.batch_settings);
+                    app.batch_preset_name = name.clone();
+                    app.set_toast(format!("Preset «{}» caricato", name));
+                    changed = true;
+                }
+            }
+            resp.context_menu(|ui| {
+                if ui.button("🗑 Elimina").clicked() {
+                    let _ = Storage::delete_batch_preset(name);
+                    app.batch_presets = None;
+                    ui.close_menu();
+                }
+            });
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.add(egui::TextEdit::singleline(&mut app.batch_preset_name).hint_text("nome del preset").desired_width(180.0));
+        let can_save = !app.batch_preset_name.trim().is_empty();
+        if ui
+            .add_enabled(can_save, egui::Button::new("💾 Salva regole come preset"))
+            .on_hover_text("Salva regole per tipo, opzioni avanzate, ambito, nomi dei file e opzioni di esecuzione")
+            .clicked()
+        {
+            let preset = ffgui_core::batch::BatchPreset::from_settings(&app.batch_preset_name, &app.batch_settings);
+            match Storage::save_batch_preset(&preset) {
+                Ok(()) => {
+                    app.set_toast(format!("Preset «{}» salvato", preset.name));
+                    app.batch_presets = None;
+                }
+                Err(e) => app.set_toast(format!("Salvataggio non riuscito: {}", e)),
+            }
+        }
+    });
+    changed
 }

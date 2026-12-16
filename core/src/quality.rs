@@ -29,6 +29,10 @@ pub fn codec_family(name: &str) -> &'static str {
         "hevc"
     } else if n.contains("av1") {
         "av1"
+    } else if n == "avif" {
+        "avif"
+    } else if n == "jxl" || n.contains("jpegxl") || n == "libjxl" {
+        "jxl"
     } else if n.contains("vp9") {
         "vp9"
     } else if n.contains("vp8") {
@@ -45,8 +49,18 @@ pub fn codec_family(name: &str) -> &'static str {
         "jpeg"
     } else if n.contains("webp") {
         "webp"
-    } else if n == "png" || n == "apng" {
+    } else if n == "apng" {
+        "apng"
+    } else if n == "png" {
         "png"
+    } else if n == "gif" {
+        "gif"
+    } else if n == "tiff" || n == "tif" {
+        "tiff"
+    } else if n == "bmp" {
+        "bmp"
+    } else if n == "mp2" || n == "mp2float" {
+        "mp2"
     } else if n.contains("opus") {
         "opus"
     } else if n == "aac" || n.contains("aac") {
@@ -72,8 +86,13 @@ pub fn codec_family(name: &str) -> &'static str {
     }
 }
 
-fn is_hw_encoder(id: &str) -> bool {
-    id.ends_with("_nvenc") || id.ends_with("_qsv") || id.ends_with("_vaapi") || id.ends_with("_amf")
+pub fn is_hw_encoder(id: &str) -> bool {
+    id.ends_with("_nvenc") || id.ends_with("_qsv") || id.ends_with("_vaapi") || id.ends_with("_amf") || id.ends_with("_vulkan")
+}
+
+/// Encoder a "qscale" (MPEG-2, MPEG-4, Xvid): scala 1-31, nessun CRF.
+pub fn is_qscale_encoder(id: &str) -> bool {
+    matches!(id, "mpeg2video" | "mpeg4" | "libxvid" | "mpeg1video")
 }
 
 /// Efficienza video relativa ad H.264 software (= 1.0): bit necessari a parità di qualità
@@ -212,6 +231,23 @@ pub enum Tier {
 
 /// Tabella **unica** dei CRF/CQ di partenza per encoder (Media = valore consigliato).
 pub fn base_quality(encoder: &str, tier: Tier) -> i32 {
+    if is_qscale_encoder(encoder) {
+        return match tier {
+            Tier::Transparent => 3,
+            Tier::High => 2,
+            Tier::Medium => 4,
+            Tier::Low => 6,
+        };
+    }
+    if encoder == "vp9_vaapi" {
+        // indice q 0-255
+        return match tier {
+            Tier::Transparent => 90,
+            Tier::High => 80,
+            Tier::Medium => 100,
+            Tier::Low => 140,
+        };
+    }
     let medium = match (codec_family(encoder), is_hw_encoder(encoder)) {
         ("h264", false) => 21,
         ("hevc", false) => 24,
@@ -219,6 +255,8 @@ pub fn base_quality(encoder: &str, tier: Tier) -> i32 {
         ("h264", true) => 23,
         ("hevc", true) => 25,
         ("av1", true) => 30,
+        ("vp9", false) => 31,
+        ("vp9", true) => 25,
         _ => 23,
     };
     match tier {
@@ -231,7 +269,11 @@ pub fn base_quality(encoder: &str, tier: Tier) -> i32 {
 
 /// CRF/CQ massimo ammesso dall'encoder.
 pub fn quality_max(encoder: &str) -> i32 {
-    if encoder.contains("svtav1") {
+    if is_qscale_encoder(encoder) {
+        31
+    } else if encoder == "vp9_vaapi" {
+        255
+    } else if encoder.contains("svtav1") || encoder == "libaom-av1" || encoder == "libvpx-vp9" {
         63
     } else {
         51
@@ -246,6 +288,8 @@ fn rate_reference(encoder: &str) -> Option<(f64, f64)> {
         "h264" => Some((23.0, if hw { 0.11 } else { 0.09 })),
         "hevc" => Some((28.0, if hw { 0.065 } else { 0.05 })),
         "av1" => Some((35.0, if hw { 0.05 } else { 0.04 })),
+        // vp9 hardware usa scale proprie (q index): nessun modello
+        "vp9" if !hw => Some((31.0, 0.055)),
         _ => None,
     }
 }
@@ -397,7 +441,14 @@ pub fn auto_video_crf(src: &VideoSource, encoder: &str, dst_w: u32, dst_h: u32, 
         }
     }
 
-    crf = crf.clamp(base - 4, quality_max(encoder));
+    if is_qscale_encoder(encoder) {
+        // Scala q 1-31: i correttivi pesano la metà, mai sotto q 2.
+        crf = (base + delta / 2).clamp(2, 8);
+    } else if encoder == "vp9_vaapi" {
+        crf = (base + delta * 5).clamp(60, 200);
+    } else {
+        crf = crf.clamp(base - 4, quality_max(encoder));
+    }
     let expected_bps = estimate_video_bitrate(encoder, crf as f64, dst_w, dst_h, src.fps);
 
     VideoAutoDecision {
@@ -418,6 +469,10 @@ fn audio_ladder(dst: &str) -> &'static [u32] {
         "opus" => &[64, 96, 128, 160, 192, 256, 320],
         "aac" => &[96, 128, 192, 256, 320],
         "mp3" => &[96, 128, 160, 192, 256, 320],
+        "vorbis" => &[64, 96, 128, 160, 192, 256, 320],
+        "ac3" => &[128, 192, 224, 256, 320, 384, 448, 640],
+        "eac3" => &[96, 128, 192, 224, 256, 320, 384, 448, 640, 768],
+        "mp2" => &[128, 160, 192, 224, 256, 320, 384],
         _ => &[],
     }
 }
@@ -441,6 +496,28 @@ fn audio_transparent_kbps(dst: &str, channels: u32) -> u32 {
                 160
             } else {
                 320
+            }
+        }
+        "vorbis" => match ch {
+            1 => 112,
+            2 => 192,
+            _ => (ch * 80).min(320),
+        },
+        "ac3" => match ch {
+            1 => 128,
+            2 => 224,
+            _ => 640,
+        },
+        "eac3" => match ch {
+            1 => 96,
+            2 => 192,
+            _ => 640,
+        },
+        "mp2" => {
+            if ch == 1 {
+                192
+            } else {
+                384
             }
         }
         _ => 0,
@@ -470,6 +547,38 @@ fn audio_floor_kbps(dst: &str, channels: u32) -> u32 {
                 160
             } else {
                 96
+            }
+        }
+        "vorbis" => {
+            if stereo {
+                128
+            } else {
+                64
+            }
+        }
+        "ac3" => {
+            if channels > 2 {
+                384
+            } else if stereo {
+                192
+            } else {
+                128
+            }
+        }
+        "eac3" => {
+            if channels > 2 {
+                256
+            } else if stereo {
+                128
+            } else {
+                96
+            }
+        }
+        "mp2" => {
+            if stereo {
+                192
+            } else {
+                128
             }
         }
         _ => 0,
@@ -509,7 +618,9 @@ pub fn mp3_vbr_kbps(q: u32) -> u32 {
 fn sample_rate_choices(dst: &str) -> &'static [u32] {
     match codec_family(dst) {
         "opus" => &[48_000],
-        "mp3" => &[8_000, 16_000, 22_050, 32_000, 44_100, 48_000],
+        "mp3" | "vorbis" => &[8_000, 16_000, 22_050, 32_000, 44_100, 48_000],
+        "ac3" | "eac3" | "mp2" => &[32_000, 44_100, 48_000],
+        "alac" => &[44_100, 48_000, 88_200, 96_000, 176_400, 192_000],
         "aac" | "flac" => &[8_000, 16_000, 22_050, 32_000, 44_100, 48_000, 88_200, 96_000, 192_000],
         _ => &[],
     }
@@ -547,6 +658,8 @@ pub enum AudioAutoDecision {
 #[derive(Debug, Clone, Default)]
 pub struct AudioSource {
     pub codec: String,
+    /// Bit per campione del sorgente (16, 24…), se noti.
+    pub bits_per_sample: Option<u32>,
     pub channels: u32,
     pub sample_rate: Option<u32>,
     pub bitrate_bps: Option<f64>,
@@ -556,6 +669,7 @@ impl AudioSource {
     pub fn from_stream(s: &MediaStream) -> Self {
         Self {
             codec: s.codec_name.clone().unwrap_or_default(),
+            bits_per_sample: s.bits_per_sample,
             channels: s.channels.unwrap_or(2),
             sample_rate: s.sample_rate,
             bitrate_bps: Some(audio_stream_bitrate(s)),
@@ -582,9 +696,13 @@ pub fn auto_audio(src: &AudioSource, dst: &str, allow_copy: bool) -> AudioAutoDe
 
     let src_lossless = is_lossless_audio(&src.codec);
 
-    if dst_family == "flac" || dst_family == "pcm" {
+    if dst_family == "flac" || dst_family == "pcm" || dst_family == "alac" {
         if dst_family == "flac" {
             params.push(("compression_level".to_string(), serde_json::json!(8)));
+        }
+        if dst_family == "alac" {
+            let deep = src.bits_per_sample.map(|b| b > 16).unwrap_or(false);
+            params.push(("sample_fmt".to_string(), serde_json::json!(if deep { "s32p" } else { "s16p" })));
         }
         let note = if src_lossless || src.codec.is_empty() {
             "senza perdita".to_string()
@@ -685,6 +803,34 @@ pub fn auto_image(src_codec: &str, dst: &str) -> (Vec<(String, serde_json::Value
             vec![("compression_level".to_string(), serde_json::json!(9))],
             "PNG senza perdita, compressione massima".to_string(),
         ),
+        "avif" => {
+            if lossless {
+                (
+                    vec![("crf".to_string(), serde_json::json!(18)), ("pix_fmt".to_string(), serde_json::json!("yuv444p"))],
+                    format!("AVIF CRF 18 4:4:4 (sorgente {} senza perdita: qualità molto alta)", src_codec),
+                )
+            } else {
+                (
+                    vec![("crf".to_string(), serde_json::json!(24)), ("pix_fmt".to_string(), serde_json::json!("yuv444p"))],
+                    format!("AVIF CRF 24 (sorgente {} con perdita)", src_codec),
+                )
+            }
+        }
+        "jxl" => {
+            if lossless {
+                (vec![("distance".to_string(), serde_json::json!(0.0))], "JPEG XL senza perdita".to_string())
+            } else {
+                (
+                    vec![("distance".to_string(), serde_json::json!(1.0))],
+                    "JPEG XL distanza 1.0 (visivamente identico)".to_string(),
+                )
+            }
+        }
+        "tiff" => (
+            vec![("compression_algo".to_string(), serde_json::json!("deflate"))],
+            "TIFF senza perdita (deflate)".to_string(),
+        ),
+        "gif" | "apng" | "bmp" => (Vec::new(), format!("{} senza parametri di qualità", dst)),
         _ => (Vec::new(), format!("{}: parametri del codec", dst)),
     }
 }
@@ -699,6 +845,10 @@ pub fn image_family_from_ext(ext: &str) -> &'static str {
         "tif" | "tiff" => "tiff",
         "gif" => "gif",
         "tga" => "tga",
+        "apng" => "apng",
+        "avif" => "avif",
+        "jxl" => "jxl",
+        "heic" | "heif" => "heic",
         _ => "other",
     }
 }
@@ -715,6 +865,8 @@ pub fn guess_video_codec_from_ext(ext: &str) -> &'static str {
         "mpg" | "mpeg" | "vob" | "m2v" | "ts" | "m2ts" | "mts" => "mpeg2video",
         "wmv" | "asf" => "vc1",
         "mxf" => "prores",
+        "rm" | "rmvb" => "rv40",
+        "mpeg2" => "mpeg2video",
         "flv" | "3gp" | "mp4" | "m4v" | "mkv" | "mov" => "h264",
         _ => "h264",
     }
@@ -735,6 +887,12 @@ pub fn guess_audio_from_ext(ext: &str) -> (&'static str, f64) {
         "opus" => ("opus", 128.0),
         "wma" => ("wmav2", 128.0),
         "ac3" => ("ac3", 384.0),
+        "eac3" => ("eac3", 384.0),
+        "dts" => ("dts", 1509.0),
+        "mka" => ("aac", 192.0),
+        "caf" => ("alac", 900.0),
+        "tta" => ("tta", 850.0),
+        "mp2" => ("mp2", 224.0),
         _ => ("mp3", 192.0),
     }
 }
@@ -756,7 +914,79 @@ pub fn image_size_ratio(src_ext: &str, dst_family: &str) -> f64 {
         ("bmp" | "tiff" | "tga", "jpeg") => 0.1,
         ("bmp" | "tiff" | "tga", "png") => 0.5,
         ("gif", "webp") => 0.8,
+        (_, "avif") => 0.45,
+        (_, "jxl") => 0.6,
+        ("jpeg" | "webp" | "heic" | "avif" | "jxl", "tiff" | "bmp") => 8.0,
+        (_, "tiff") => 1.0,
+        (_, "bmp") => 2.0,
         _ => 0.8,
+    }
+}
+
+/// Codec "intra" da montaggio (ProRes, DNxHR/DNxHD): bitrate fissato dal profilo, niente CRF.
+pub fn is_intra_codec(id: &str) -> bool {
+    matches!(id, "prores_ks" | "prores_aw" | "dnxhr" | "dnxhd")
+}
+
+/// Profili dei codec intra con il bitrate nominale in Mbps a 1920x1080 29,97 fps
+/// (Apple ProRes White Paper; Avid DNxHR codec bandwidth), dal più leggero al più pesante.
+pub fn intra_profiles(codec: &str) -> &'static [(&'static str, f64)] {
+    if codec.starts_with("prores") {
+        &[("proxy", 45.0), ("lt", 102.0), ("standard", 147.0), ("hq", 220.0), ("4444", 330.0), ("4444xq", 500.0)]
+    } else if codec == "dnxhr" {
+        &[("dnxhr_lb", 45.0), ("dnxhr_sq", 145.0), ("dnxhr_hq", 220.0), ("dnxhr_hqx", 220.0), ("dnxhr_444", 440.0)]
+    } else {
+        &[]
+    }
+}
+
+/// Bitrate atteso (bit/s) di un profilo intra alla risoluzione/fps indicati.
+pub fn intra_bitrate(codec: &str, profile: &str, width: u32, height: u32, fps: f64) -> Option<f64> {
+    let mbps = intra_profiles(codec).iter().find(|(p, _)| *p == profile)?.1;
+    let scale = (width as f64 * height as f64 * fps.max(1.0)) / (1920.0 * 1080.0 * 29.97);
+    Some(mbps * 1_000_000.0 * scale)
+}
+
+/// Profilo intra "stessa qualità del sorgente":
+/// - sorgente con trasparenza → 4444 / 444
+/// - sorgente 10 bit, HDR o già da montaggio (ProRes/DNx/FFV1/RAW) → HQ / HQX
+/// - sorgente di distribuzione (H.264, HEVC, AV1...) → Standard / SQ: già oltre la sua qualità
+///
+/// `tier` forza il livello (Alta/Media/Bassa) invece dell'automatico.
+pub fn auto_intra_profile(codec: &str, src_codec: &str, deep: bool, alpha: bool, tier: Option<Tier>) -> &'static str {
+    let prores = codec.starts_with("prores");
+    if alpha {
+        return if prores { "4444" } else { "dnxhr_444" };
+    }
+    if let Some(t) = tier {
+        return match (t, prores) {
+            (Tier::Transparent | Tier::High, true) => "hq",
+            (Tier::Medium, true) => "standard",
+            (Tier::Low, true) => "lt",
+            (Tier::Transparent | Tier::High, false) => {
+                if deep {
+                    "dnxhr_hqx"
+                } else {
+                    "dnxhr_hq"
+                }
+            }
+            (Tier::Medium, false) => "dnxhr_sq",
+            (Tier::Low, false) => "dnxhr_lb",
+        };
+    }
+    let fam = codec_family(src_codec);
+    let mezzanine = matches!(fam, "prores" | "dnx") || matches!(src_codec, "ffv1" | "rawvideo" | "huffyuv" | "utvideo" | "cfhd");
+    match (prores, deep || mezzanine) {
+        (true, true) => "hq",
+        (true, false) => "standard",
+        (false, true) => {
+            if deep {
+                "dnxhr_hqx"
+            } else {
+                "dnxhr_hq"
+            }
+        }
+        (false, false) => "dnxhr_sq",
     }
 }
 
@@ -814,13 +1044,13 @@ mod tests {
 
     #[test]
     fn audio_same_format_is_copied() {
-        let src = AudioSource { codec: "aac".into(), channels: 2, sample_rate: Some(48_000), bitrate_bps: Some(128_000.0) };
+        let src = AudioSource { codec: "aac".into(), channels: 2, sample_rate: Some(48_000), bitrate_bps: Some(128_000.0), ..Default::default() };
         assert!(matches!(auto_audio(&src, "aac", true), AudioAutoDecision::Copy { .. }));
     }
 
     #[test]
     fn audio_lossless_to_opus_is_transparent_and_keeps_valid_choices() {
-        let src = AudioSource { codec: "flac".into(), channels: 2, sample_rate: Some(44_100), bitrate_bps: Some(900_000.0) };
+        let src = AudioSource { codec: "flac".into(), channels: 2, sample_rate: Some(44_100), bitrate_bps: Some(900_000.0), ..Default::default() };
         match auto_audio(&src, "libopus", true) {
             AudioAutoDecision::Encode { params, expected_kbps, .. } => {
                 assert_eq!(expected_kbps, Some(160));
@@ -832,7 +1062,7 @@ mod tests {
 
     #[test]
     fn audio_mp3_to_opus_uses_equivalent_bitrate() {
-        let src = AudioSource { codec: "mp3".into(), channels: 2, sample_rate: Some(44_100), bitrate_bps: Some(128_000.0) };
+        let src = AudioSource { codec: "mp3".into(), channels: 2, sample_rate: Some(44_100), bitrate_bps: Some(128_000.0), ..Default::default() };
         match auto_audio(&src, "libopus", true) {
             // 128 × 1.0/1.6 × 1.1 = 88 → floor stereo 96
             AudioAutoDecision::Encode { expected_kbps, .. } => assert_eq!(expected_kbps, Some(96)),
@@ -842,7 +1072,7 @@ mod tests {
 
     #[test]
     fn audio_keeps_48k_for_aac_and_flac() {
-        let src = AudioSource { codec: "pcm_s24le".into(), channels: 2, sample_rate: Some(48_000), bitrate_bps: None };
+        let src = AudioSource { codec: "pcm_s24le".into(), channels: 2, sample_rate: Some(48_000), bitrate_bps: None, ..Default::default() };
         for dst in ["aac", "flac"] {
             match auto_audio(&src, dst, true) {
                 AudioAutoDecision::Encode { params, .. } => {

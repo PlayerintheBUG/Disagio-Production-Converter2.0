@@ -1,0 +1,41 @@
+id = "vp9_qsv"
+kind = "video"
+label = "VP9 (Intel QuickSync)"
+hw = "qsv"
+containers = ["webm", "mkv", "mp4"]
+
+[[param]]
+id = "global_quality"
+label = "Qualità globale (ICQ)"
+flag = "-global_quality"
+type = "int"
+min = 1
+max = 51
+default = 25
+hint = "Più basso = qualità maggiore"
+
+[[param]]
+id = "preset"
+label = "Velocità"
+flag = "-preset"
+type = "choice"
+choices = ["veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow"]
+default = "medium"
+hint = "Più lento = migliore compressione"
+
+[[param]]
+id = "b_v"
+label = "Bitrate video (es. 2500k, vuoto = qualità costante)"
+flag = "-b:v"
+type = "string"
+hint = "Imposta un bitrate fisso; lascia vuoto per la qualità costante"
+
+[[preset]]
+id = "max"
+label = "Massima qualità"
+values = { global_quality = 20 }
+
+[[preset]]
+id = "media"
+label = "Qualità media"
+values = { global_quality = 25 }

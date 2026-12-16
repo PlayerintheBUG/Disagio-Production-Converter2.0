@@ -1,0 +1,40 @@
+id = "mpeg4"
+kind = "video"
+label = "MPEG-4 Part 2 (DivX compatibile)"
+containers = ["avi", "mp4", "mkv", "mov"]
+
+[[param]]
+id = "qscale"
+label = "Qualità (q, 2 = migliore)"
+flag = "-q:v"
+type = "int"
+min = 1
+max = 31
+default = 3
+hint = "2-4 = alta qualità; per i vecchi lettori DivX"
+
+[[param]]
+id = "b_v"
+label = "Bitrate video (es. 2000k, vuoto = qualità fissa)"
+flag = "-b:v"
+type = "string"
+hint = "Imposta un bitrate fisso invece della qualità"
+
+[[param]]
+id = "vtag"
+label = "Identificativo FourCC"
+flag = "-tag:v"
+type = "choice"
+choices = ["FMP4", "xvid", "DIVX", "DX50"]
+default = "xvid"
+hint = "Molti lettori da salotto riconoscono solo xvid o DIVX"
+
+[[preset]]
+id = "alta"
+label = "Alta qualità (q 2)"
+values = { qscale = 2 }
+
+[[preset]]
+id = "media"
+label = "Media (q 4)"
+values = { qscale = 4 }

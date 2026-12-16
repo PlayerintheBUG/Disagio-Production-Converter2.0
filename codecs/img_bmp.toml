@@ -1,0 +1,4 @@
+id = "bmp"
+kind = "image"
+label = "BMP (non compresso)"
+containers = ["bmp"]

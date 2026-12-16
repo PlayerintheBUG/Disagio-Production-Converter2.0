@@ -1,3 +1,51 @@
+# DPC 2.0 — in sviluppo (branch testing) · codec, elaborazione e strumenti
+
+> Dettagli tecnici: **DOCUMENTAZIONE.md** §4 (codec), §5.12–5.14 (elaborazione, affidabilità, strumenti).
+
+## 🎞 Nuovi codec e formati
+- **Video**: VP9 (libvpx), AV1 con libaom, MPEG-2 (DVD/TV), MPEG-4 e Xvid.
+- **GPU**: VP9 su Intel/AMD (VAAPI, QuickSync) e **Vulkan** per H.264/HEVC/AV1 (qualsiasi GPU con driver recenti), con rilevamento reale e preferenza nelle impostazioni.
+- **Audio**: Vorbis, AC-3, E-AC-3, ALAC, MP2 (anche nel batch, con Auto dedicato).
+- **Immagini**: AVIF, JPEG XL, GIF, APNG, TIFF, BMP nel batch e nel pannello.
+- **Sottotitoli**: SRT, ASS, WebVTT, mov_text; conversione automatica verso MP4 (mov_text) e WebM (WebVTT), file di soli sottotitoli convertibili.
+- Il batch riconosce molte più estensioni: mpg, mts, 3gp, mxf, divx, asf, rmvb, ape, wv, dsf, dts, mka, caf, tta, heic, avif, jxl…
+
+## 🖼 Immagini
+- **Colore di sfondo a scelta** al posto della trasparenza quando il formato non la supporta (JPEG, AVIF, BMP, video).
+- GIF/APNG/WebP animati **restano animati** verso GIF, WebP e APNG.
+
+## 🎚 Opzioni avanzate (batch e pannello)
+- **HDR**: conservato con x265/AV1/VP9/NVENC/ProRes, altrimenti convertito in SDR con tone mapping.
+- **Volume normalizzato** (Streaming -14, Podcast -16, TV EBU R128 -23 LUFS) e **downmix 5.1 → stereo**.
+- **Lingue** delle tracce audio e dei sottotitoli da tenere nel batch.
+- **Metadati**: eliminazione per privacy, titolo dal nome del file, artista/album/genere/anno/commento, **copertina** dalla cartella o da file.
+
+## ✅ Batch più affidabile
+- **File di log e di informazioni** del batch: per ogni file cosa è stato fatto, con quali parametri, dimensioni, tempo e comando completo.
+- **Verifica** di ogni file prodotto (tracce, durata, file troncati): se non passa resta `.part`.
+- **Misura della qualità** VMAF o SSIM rispetto al sorgente (facoltativa).
+- **Stime che si tarano da sole** confrontandosi con i file reali.
+- **Preset del batch**: salva e ricarica regole e opzioni con un nome.
+- **ProRes/DNxHR in Auto**: profilo scelto dal sorgente, tetto di dimensione rispettato scendendo di profilo, stime realistiche.
+
+## 🔍 Anteprima
+- **Stima precisa**: codifica 3 campioni da 8 s e prevede dimensione e tempo di conversione.
+- **Confronto prima/dopo** con **mappa delle differenze** colorata e PSNR. Solo ffmpeg, nessuna dipendenza in più.
+
+## 🔧 Nuova scheda Strumenti
+- Taglio senza ricodifica, unione di file, estrazione audio, video → GIF/WebP, miniature e foglio provini, copertina (aggiungi/estrai).
+
+## 🐞 Correzioni
+- **DNxHR**: con i valori predefiniti ffmpeg rifiutava la codifica (HQ con pixel a 10 bit); formati pixel corretti per ogni profilo.
+- **Whisper con PyAV 19**: la lettura audio di faster-whisper falliva sempre; ora l'audio si legge senza PyAV (o con ffmpeg), c'è una correzione per PyAV 19 e, se CUDA non funziona, si passa da soli alla CPU.
+- **Test Video2X** instabile: era un problema di temporizzazione del test (ETXTBSY), non dell'installazione di video2x.
+- Simboli dell'interfaccia che apparivano come quadratini sostituiti.
+
+## 🧪 Test
+- 123 test del core, quasi tutti nuovi con conversioni reali; compilazione Windows verificata.
+
+---
+
 # DPC 2.0 — v1.4.2 (15/12/2026) · batch per tipo e Auto "stessa qualità"
 
 > Dettagli tecnici: **DOCUMENTAZIONE.md** §5.7 (batch e qualità) e §5.9 (stima).

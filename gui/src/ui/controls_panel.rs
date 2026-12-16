@@ -34,6 +34,19 @@ pub fn render(ui: &mut egui::Ui, app: &mut FfGuiApp) {
             AppMode::Image => render_image_controls(ui, app),
             AppMode::Subtitles => render_subtitles_controls(ui, app),
         }
+
+        let kind = match app.mode {
+            AppMode::Video => Some(crate::ui::options_panel::OptKind::Video),
+            AppMode::Audio => Some(crate::ui::options_panel::OptKind::Audio),
+            AppMode::Image => Some(crate::ui::options_panel::OptKind::Image),
+            AppMode::Subtitles => None,
+        };
+        if let Some(kind) = kind {
+            ui.add_space(6.0);
+            if crate::ui::options_panel::render(ui, &mut app.settings.processing, kind, "main") {
+                let _ = ffgui_core::storage::Storage::save_settings(&app.settings);
+            }
+        }
     });
 }
 
@@ -291,7 +304,7 @@ fn render_video_controls(ui: &mut egui::Ui, app: &mut FfGuiApp) {
         // Quick HW decode badge
         let hw_dec = app.settings.hwaccel_decode.as_str();
         if hw_dec != "disabled" && hw_dec != "none" && !hw_dec.is_empty() {
-            ui.small(RichText::new(format!("🟢 Decodifica HW: {}", hw_dec)).color(Color32::from_rgb(120, 220, 160)));
+            ui.small(RichText::new(format!("⚫ Decodifica HW: {}", hw_dec)).color(Color32::from_rgb(120, 220, 160)));
         }
     });
 
@@ -546,6 +559,7 @@ fn render_image_controls(ui: &mut egui::Ui, app: &mut FfGuiApp) {
 
     let catalog = app.catalog.clone();
     let ctrl = &mut app.stream_controls[idx];
+    let mut new_image_ext: Option<String> = None;
 
     ui.horizontal(|ui| {
         ui.label(RichText::new("Formato Immagine:").strong());
@@ -559,10 +573,40 @@ fn render_image_controls(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                 for codec in catalog.by_kind(StreamKind::Image) {
                     if ui.selectable_label(ctrl.codec_id == codec.id, &codec.label).clicked() {
                         ctrl.change_codec(&codec.id, &catalog);
+                        new_image_ext = codec.containers.first().cloned();
                     }
                 }
             });
     });
+    // L'estensione del file di uscita segue il formato immagine scelto
+    if let Some(ext) = new_image_ext {
+        if let Some(ref mut out) = app.output_path {
+            out.set_extension(ext);
+        }
+    }
+    let ctrl = &mut app.stream_controls[idx];
+
+    let codec_now = ctrl.codec_id.clone();
+    let opts = &mut app.settings.processing;
+    let mut opts_changed = false;
+    ui.horizontal(|ui| {
+        ui.label("Sfondo al posto della trasparenza:");
+        let mut rgb = crate::ui::widgets::hex_to_rgb(&opts.background_color);
+        if ui.color_edit_button_srgb(&mut rgb).changed() {
+            opts.background_color = format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]);
+            opts_changed = true;
+        }
+        if !ffgui_core::model::codec_keeps_alpha(&codec_now) {
+            ui.label(RichText::new("(questo formato non ha trasparenza)").small().color(Color32::GRAY));
+        }
+    });
+    if ui.checkbox(&mut opts.keep_animation, "Mantieni le animazioni (GIF, APNG, WebP)").changed() {
+        opts_changed = true;
+    }
+    if opts_changed {
+        let _ = ffgui_core::storage::Storage::save_settings(&app.settings);
+    }
+    let ctrl = &mut app.stream_controls[idx];
 
     if let Some(codec_def) = catalog.get_codec(&ctrl.codec_id) {
         if !codec_def.presets.is_empty() {
@@ -594,7 +638,7 @@ fn render_subtitles_controls(ui: &mut egui::Ui, app: &mut FfGuiApp) {
     let is_ready = app.whisper_env_ready.load(Ordering::SeqCst);
     ui.horizontal(|ui| {
         if is_ready {
-            ui.label(RichText::new("● faster-whisper pronto").color(Color32::GREEN));
+            ui.label(RichText::new("⚫ faster-whisper pronto").color(Color32::GREEN));
         } else {
             ui.label(RichText::new("○ faster-whisper non installato").color(Color32::YELLOW));
             if ui.button("Installa ambiente Whisper").clicked() {
@@ -710,7 +754,7 @@ fn render_subtitles_controls(ui: &mut egui::Ui, app: &mut FfGuiApp) {
             if let Some(ref sub) = app.subtitle_options.custom_sub_file {
                 let name = sub.file_name().and_then(|n| n.to_str()).unwrap_or("sub.srt");
                 ui.label(RichText::new(name).monospace());
-                if ui.small_button("✕").clicked() {
+                if ui.small_button("✖").clicked() {
                     app.subtitle_options.custom_sub_file = None;
                 }
             } else {

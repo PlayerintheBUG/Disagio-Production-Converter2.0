@@ -65,11 +65,23 @@ impl CommandBuilder {
         // 4. -i with input file
         args.push("-i".to_string());
         args.push(job.input.path.to_string_lossy().to_string());
+        for extra in &job.output.extra_inputs {
+            args.push("-i".to_string());
+            args.push(extra.to_string_lossy().to_string());
+        }
 
         // 5. -map for each output stream
         for stream in &job.output.streams {
             args.push("-map".to_string());
-            args.push(format!("0:{}", stream.source_index));
+            args.push(format!("{}:{}", stream.input_index, stream.source_index));
+        }
+        if job.output.strip_metadata {
+            args.push("-map_metadata".to_string());
+            args.push("-1".to_string());
+        }
+        for (k, v) in &job.output.metadata {
+            args.push("-metadata".to_string());
+            args.push(format!("{}={}", k, v));
         }
 
         // 6. Per-stream codec settings and filters
@@ -127,7 +139,12 @@ impl CommandBuilder {
                 }
                 CodecConfig::Encode { id, params } => {
                     args.push(format!("-c:{}", spec));
-                    args.push(id.clone());
+                    args.push(
+                        catalog
+                            .get_codec(id)
+                            .map(|c| c.ffmpeg_encoder().to_string())
+                            .unwrap_or_else(|| id.clone()),
+                    );
 
                     if let Some(codec_def) = catalog.get_codec(id) {
                         for param_def in &codec_def.params {
@@ -144,7 +161,9 @@ impl CommandBuilder {
                             let val_opt = params.get(&param_def.id).or(param_def.default.as_ref());
                             if let Some(val) = val_opt {
                                 let raw_flag = param_def.flag.as_str();
-                                let flag_with_spec = if (raw_flag.ends_with(":v") && spec.starts_with("v:"))
+                                let flag_with_spec = if param_def.no_spec {
+                                    raw_flag.to_string()
+                                } else if (raw_flag.ends_with(":v") && spec.starts_with("v:"))
                                     || (raw_flag.ends_with(":a") && spec.starts_with("a:"))
                                     || (raw_flag.ends_with(":s") && spec.starts_with("s:"))
                                 {
@@ -244,8 +263,25 @@ impl CommandBuilder {
             }
         }
 
-        // Single image support: -frames:v 1
-        if has_image {
+        // Copertine da file esterno: vanno marcate come immagine allegata
+        let mut v_index = 0;
+        for st in &job.output.streams {
+            if st.kind.ffmpeg_specifier() == "v" {
+                if st.kind == StreamKind::CoverArt && st.input_index > 0 {
+                    args.push(format!("-disposition:v:{}", v_index));
+                    args.push("attached_pic".to_string());
+                }
+                v_index += 1;
+            }
+        }
+
+        // Single image support: -frames:v 1 (non per le immagini animate)
+        let has_still_image = job
+            .output
+            .streams
+            .iter()
+            .any(|st| st.kind == StreamKind::Image && !st.animated);
+        if has_image && has_still_image {
             args.push("-frames:v".to_string());
             args.push("1".to_string());
         }

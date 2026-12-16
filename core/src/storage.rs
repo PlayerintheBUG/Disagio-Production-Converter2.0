@@ -44,6 +44,9 @@ pub struct AppSettings {
     /// Audio bitrate mode for the single-file panel
     #[serde(default)]
     pub audio_quality: AudioQualityMode,
+    /// Trasparenza, animazioni e altre opzioni di elaborazione del pannello principale.
+    #[serde(default)]
+    pub processing: crate::model::ProcessingOptions,
     /// Tema della GUI (id tra quelli in gui::ui::theme::THEMES)
     #[serde(default = "default_theme")]
     pub theme: String,
@@ -120,6 +123,7 @@ impl Default for AppSettings {
             max_gpu_sessions: default_max_gpu_sessions(),
             video_quality: QualityMode::default(),
             audio_quality: AudioQualityMode::default(),
+            processing: Default::default(),
             theme: default_theme(),
             ui_language: default_ui_language(),
             video2x_path: None,
@@ -158,6 +162,57 @@ impl Storage {
 
     pub fn presets_dir() -> PathBuf {
         Self::config_dir().join("presets")
+    }
+
+    pub fn batch_presets_dir() -> PathBuf {
+        Self::config_dir().join("batch_presets")
+    }
+
+    fn batch_preset_file(name: &str) -> PathBuf {
+        let safe: String = name
+            .trim()
+            .chars()
+            .map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' || c == '_' { c } else { '_' })
+            .collect();
+        Self::batch_presets_dir().join(format!("{}.json", safe.trim()))
+    }
+
+    /// Nomi dei preset batch salvati, in ordine alfabetico.
+    pub fn list_batch_presets() -> Vec<String> {
+        let mut out: Vec<String> = fs::read_dir(Self::batch_presets_dir())
+            .map(|rd| {
+                rd.filter_map(|e| e.ok())
+                    .filter_map(|e| {
+                        let p = e.path();
+                        if p.extension().map(|x| x == "json").unwrap_or(false) {
+                            fs::read_to_string(&p)
+                                .ok()
+                                .and_then(|t| serde_json::from_str::<crate::batch::BatchPreset>(&t).ok())
+                                .map(|bp| bp.name)
+                        } else {
+                            None
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        out.sort_by_key(|a| a.to_lowercase());
+        out
+    }
+
+    pub fn save_batch_preset(preset: &crate::batch::BatchPreset) -> Result<(), std::io::Error> {
+        fs::create_dir_all(Self::batch_presets_dir())?;
+        let json = serde_json::to_string_pretty(preset).map_err(std::io::Error::other)?;
+        atomic_write(&Self::batch_preset_file(&preset.name), &json)
+    }
+
+    pub fn load_batch_preset(name: &str) -> Option<crate::batch::BatchPreset> {
+        let t = fs::read_to_string(Self::batch_preset_file(name)).ok()?;
+        serde_json::from_str(&t).ok()
+    }
+
+    pub fn delete_batch_preset(name: &str) -> Result<(), std::io::Error> {
+        fs::remove_file(Self::batch_preset_file(name))
     }
 
     pub fn codecs_dir() -> PathBuf {

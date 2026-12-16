@@ -32,6 +32,7 @@ impl eframe::App for FfGuiApp {
         // Eventi di upscaling anche FUORI dalla sua tab: senza drain i canali
         // mpsc crescono illimitati e lo stato resta congelato.
         ui::upscale_panel::poll_events(ctx, self);
+        ui::compare_view::poll(ctx, self);
 
         // Repaint periodico mentre ci sono lavori o attività in background
         if self.is_running
@@ -66,6 +67,7 @@ impl eframe::App for FfGuiApp {
         }
 
         self.render_header(ctx);
+        ui::compare_view::render_window(ctx, self);
 
         // Terminale/log di FFmpeg in basso, ridimensionabile. Nascosto nella
         // scheda Upscaling, che ha un proprio log di Video2X.
@@ -91,6 +93,7 @@ impl eframe::App for FfGuiApp {
             .show(ctx, |ui| match self.active_tab {
                 MainTab::SingleFile => self.render_single_file(ui),
                 MainTab::Batch => ui::batch_dialog::render_batch_page(ui, self),
+                MainTab::Tools => ui::tools_panel::render(ui, self),
                 MainTab::Upscaling => ui::upscale_panel::render(ui, self),
             });
     }
@@ -103,6 +106,7 @@ impl FfGuiApp {
         let tabs = [
             (MainTab::SingleFile, self.t("tab.single").to_string()),
             (MainTab::Batch, self.t("tab.batch").to_string()),
+            (MainTab::Tools, self.t("tab.tools").to_string()),
             (MainTab::Upscaling, {
                 let base = self.t("tab.upscaling");
                 match (self.upscale.running, self.upscale.percent) {

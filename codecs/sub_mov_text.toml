@@ -1,0 +1,4 @@
+id = "mov_text"
+kind = "subtitle"
+label = "Testo MP4 (mov_text)"
+containers = ["mp4", "m4v", "mov"]

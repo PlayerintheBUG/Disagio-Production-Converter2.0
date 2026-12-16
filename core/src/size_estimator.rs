@@ -268,7 +268,30 @@ fn estimate_stream_bitrate(stream: &OutStream, catalog: &Catalog, probe: Option<
             let family = crate::quality::codec_family(id);
             match stream.kind {
                 StreamKind::Video => {
-                    // 2. CRF/CQ → modello di bitrate
+                    // 2. ProRes/DNxHR: bitrate fissato dal profilo e dalla risoluzione
+                    if crate::quality::is_intra_codec(id) {
+                        let profile = params
+                            .get("profile")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string())
+                            .or_else(|| {
+                                catalog
+                                    .get_codec(id)
+                                    .and_then(|c| c.get_param("profile"))
+                                    .and_then(|p| p.default.as_ref())
+                                    .and_then(|v| v.as_str())
+                                    .map(|s| s.to_string())
+                            })
+                            .unwrap_or_default();
+                        let src_v = probe.and_then(crate::quality::VideoSource::from_probe);
+                        let (sw, sh, fps) = src_v.as_ref().map(|v| (v.width, v.height, v.fps)).unwrap_or((1920, 1080, 25.0));
+                        let (fw, fh) = crate::batch::dst_dims_from_filters(&stream.filters);
+                        let (dw, dh) = crate::batch::output_dims(sw, sh, fw, fh);
+                        if let Some(b) = crate::quality::intra_bitrate(id, &profile, dw, dh, fps) {
+                            return (b, UNC_MODEL);
+                        }
+                    }
+                    // 3. CRF/CQ → modello di bitrate
                     let key = crate::batch::rate_control_param(id);
                     if let Some(crf) = param_number(id, params, catalog, key) {
                         let src_v = probe.and_then(crate::quality::VideoSource::from_probe);
@@ -335,6 +358,20 @@ pub fn estimate_job_size(
     catalog: &Catalog,
     probe_result: Option<&ProbeResult>,
 ) -> EstimatedSize {
+    estimate_inner(job, catalog, probe_result, true)
+}
+
+/// Stima senza la taratura automatica: serve per aggiornare la taratura stessa.
+pub fn estimate_job_size_raw(job: &Job, catalog: &Catalog, probe_result: Option<&ProbeResult>) -> u64 {
+    estimate_inner(job, catalog, probe_result, false).total.bytes
+}
+
+fn estimate_inner(
+    job: &Job,
+    catalog: &Catalog,
+    probe_result: Option<&ProbeResult>,
+    calibrate: bool,
+) -> EstimatedSize {
     let duration_s = job.input.duration
         .or_else(|| probe_result.and_then(|p| p.duration_s))
         .unwrap_or(0.0);
@@ -348,7 +385,12 @@ pub fn estimate_job_size(
         if stream.kind == StreamKind::Image {
             continue;
         }
-        let (bps, unc) = estimate_stream_bitrate(stream, catalog, probe_result);
+        let (mut bps, unc) = estimate_stream_bitrate(stream, catalog, probe_result);
+        if calibrate {
+            if let CodecConfig::Encode { id, .. } = &stream.codec {
+                bps *= crate::calibration::factor(id);
+            }
+        }
         let size = (bps * duration_s / 8.0) as u64;
         weighted_unc += size as f64 * unc;
 

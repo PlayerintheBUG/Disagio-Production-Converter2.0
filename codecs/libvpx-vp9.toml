@@ -1,0 +1,87 @@
+id = "libvpx-vp9"
+kind = "video"
+label = "VP9 (libvpx)"
+containers = ["webm", "mkv", "mp4"]
+
+[[param]]
+id = "crf"
+label = "Qualità (CRF)"
+flag = "-crf"
+type = "int"
+min = 0
+max = 63
+default = 31
+hint = "Più basso = qualità maggiore. Google consiglia 31 per il 1080p, 24 per il 4K"
+
+[[param]]
+id = "b_v"
+label = "Bitrate video (0 = qualità costante)"
+flag = "-b:v"
+type = "string"
+default = "0"
+hint = "Con il CRF lascia 0: attiva la modalità a qualità costante"
+
+[[param]]
+id = "deadline"
+label = "Velocità"
+flag = "-deadline"
+type = "choice"
+choices = ["good", "best", "realtime"]
+default = "good"
+hint = "good = buon compromesso; best = molto lento"
+
+[[param]]
+id = "cpu_used"
+label = "Velocità (cpu-used)"
+flag = "-cpu-used"
+type = "int"
+min = 0
+max = 8
+default = 2
+hint = "0 = più lento e migliore, 4-5 = veloce"
+
+[[param]]
+id = "row_mt"
+label = "Multi-thread per righe"
+flag = "-row-mt"
+type = "bool"
+default = true
+hint = "Usa più core della CPU"
+
+[[param]]
+id = "pix_fmt"
+label = "Formato colore"
+flag = "-pix_fmt"
+type = "choice"
+choices = ["yuv420p", "yuv420p10le", "yuv444p"]
+default = "yuv420p"
+hint = "yuv420p garantisce la massima compatibilità"
+
+[[param]]
+id = "maxrate"
+label = "Bitrate massimo (es. 4000k)"
+flag = "-maxrate"
+type = "string"
+hint = "Tetto di bitrate insieme al CRF"
+
+[[param]]
+id = "bufsize"
+label = "Buffer (es. 8000k)"
+flag = "-bufsize"
+type = "string"
+hint = "Di solito il doppio del bitrate massimo"
+
+[[preset]]
+id = "max"
+label = "Massima qualità"
+values = { crf = 24, cpu_used = 1 }
+
+[[preset]]
+id = "media"
+label = "Qualità media"
+values = { crf = 31, cpu_used = 2 }
+
+[[preset]]
+id = "bassa"
+label = "Bassa (file piccolo)"
+values = { crf = 38, cpu_used = 4 }

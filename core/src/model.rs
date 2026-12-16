@@ -103,6 +103,16 @@ pub struct OutStream {
     pub codec: CodecConfig,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub filters: Vec<String>,
+    /// Immagine animata (GIF/APNG/WebP): niente `-frames:v 1`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub animated: bool,
+    /// Ingresso da cui proviene il flusso: 0 = file principale, ≥1 = `Output::extra_inputs`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub input_index: usize,
+}
+
+fn is_zero(v: &usize) -> bool {
+    *v == 0
 }
 
 impl OutStream {
@@ -112,6 +122,8 @@ impl OutStream {
             source_index,
             codec: CodecConfig::Copy,
             filters: Vec::new(),
+            animated: false,
+            input_index: 0,
         }
     }
 
@@ -129,6 +141,8 @@ impl OutStream {
                 params,
             },
             filters: Vec::new(),
+            animated: false,
+            input_index: 0,
         }
     }
 }
@@ -140,6 +154,15 @@ pub struct Output {
     pub format: Option<String>,
     #[serde(default)]
     pub streams: Vec<OutStream>,
+    /// Tag globali da scrivere (`title`, `artist`, `album`...).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub metadata: Vec<(String, String)>,
+    /// Non copiare i metadati del sorgente (`-map_metadata -1`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub strip_metadata: bool,
+    /// Ingressi aggiuntivi (es. immagine di copertina); gli OutStream li indicano con `input_index` ≥ 1.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_inputs: Vec<PathBuf>,
 }
 
 impl Output {
@@ -148,6 +171,9 @@ impl Output {
             path: path.into(),
             format: None,
             streams: Vec::new(),
+            metadata: Vec::new(),
+            strip_metadata: false,
+            extra_inputs: Vec::new(),
         }
     }
 }
@@ -156,6 +182,9 @@ impl Output {
 pub struct Job {
     pub input: Input,
     pub output: Output,
+    /// Avvisi nati preparando il lavoro (tracce saltate, conversioni automatiche...).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 impl Job {
@@ -163,7 +192,55 @@ impl Job {
         Self {
             input: Input::new(input_path),
             output: Output::new(output_path),
+            warnings: Vec::new(),
         }
+    }
+}
+
+/// Cosa fare di una traccia di sottotitoli verso un certo contenitore.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SubtitlePlan {
+    Copy,
+    /// Converti con questo encoder (id del catalogo).
+    Encode(&'static str),
+    /// Salta la traccia, con il motivo.
+    Skip(String),
+}
+
+/// Sottotitoli a immagini (non convertibili in testo senza OCR).
+pub fn is_bitmap_subtitle(codec: &str) -> bool {
+    matches!(codec, "hdmv_pgs_subtitle" | "dvd_subtitle" | "dvb_subtitle" | "xsub" | "dvb_teletext")
+}
+
+/// Decide copia/conversione/salto di una traccia di sottotitoli per il contenitore `out_ext`.
+pub fn subtitle_plan(src_codec: &str, out_ext: &str) -> SubtitlePlan {
+    let bitmap = is_bitmap_subtitle(src_codec);
+    let target = |copy_if: &[&str], enc: &'static str| {
+        if copy_if.contains(&src_codec) {
+            SubtitlePlan::Copy
+        } else if bitmap {
+            SubtitlePlan::Skip(format!(
+                "sottotitoli a immagini ({}) non convertibili per .{}: usa MKV per conservarli",
+                src_codec, out_ext
+            ))
+        } else {
+            SubtitlePlan::Encode(enc)
+        }
+    };
+    match out_ext {
+        "mkv" | "mka" => {
+            if src_codec == "mov_text" {
+                SubtitlePlan::Encode("srt")
+            } else {
+                SubtitlePlan::Copy
+            }
+        }
+        "mp4" | "m4v" | "mov" => target(&["mov_text"], "mov_text"),
+        "webm" => target(&["webvtt"], "webvtt"),
+        "srt" => target(&["subrip"], "srt"),
+        "ass" | "ssa" => target(&["ass", "ssa"], "ass"),
+        "vtt" => target(&["webvtt"], "webvtt"),
+        other => SubtitlePlan::Skip(format!("il formato .{} non supporta i sottotitoli", other)),
     }
 }
 
@@ -211,6 +288,370 @@ pub struct JobTemplate {
     pub video_quality: crate::batch::QualityMode,
     #[serde(default)]
     pub audio_quality: crate::batch::AudioQualityMode,
+    #[serde(default)]
+    pub options: ProcessingOptions,
+}
+
+/// Opzioni di elaborazione aggiuntive (trasparenza, animazioni...), comuni a batch e file singolo.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProcessingOptions {
+    /// Colore che sostituisce la trasparenza quando il formato di uscita non la supporta
+    /// (JPEG, AVIF, BMP, video...). Formato `#RRGGBB`.
+    pub background_color: String,
+    /// Conserva le animazioni di GIF/APNG/WebP se il formato di uscita le supporta.
+    pub keep_animation: bool,
+    /// Lingue audio da tenere (codici ISO separati da virgola, es. `ita,eng`); vuoto = tutte.
+    pub audio_languages: String,
+    /// Lingue dei sottotitoli da tenere; vuoto = tutte.
+    pub subtitle_languages: String,
+    /// Gestione dei video HDR (HDR10/HLG).
+    pub hdr_mode: HdrMode,
+    /// Normalizzazione del volume (EBU R128 / loudnorm).
+    pub loudness: LoudnessTarget,
+    /// Riduci le tracce multicanale (5.1, 7.1) a stereo.
+    pub downmix_stereo: bool,
+    /// Metadati del sorgente: conserva o elimina.
+    pub strip_metadata: bool,
+    /// Imposta il titolo uguale al nome del file.
+    pub title_from_filename: bool,
+    /// Tag da scrivere su ogni file (vuoti = non toccati).
+    pub tag_artist: String,
+    pub tag_album: String,
+    pub tag_genre: String,
+    pub tag_year: String,
+    pub tag_comment: String,
+    /// Incorpora come copertina cover.jpg/folder.jpg/front.jpg (o un'immagine con lo stesso
+    /// nome del file) trovata nella cartella del sorgente, se il file non ne ha già una.
+    pub cover_from_folder: bool,
+    /// Copertina scelta a mano (ha la precedenza sulla ricerca nella cartella).
+    pub cover_image: String,
+}
+
+/// Obiettivo di volume per la normalizzazione.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum LoudnessTarget {
+    #[default]
+    Off,
+    /// -14 LUFS (Spotify, YouTube)
+    Streaming,
+    /// -16 LUFS (podcast, Apple)
+    Podcast,
+    /// -23 LUFS (EBU R128, TV)
+    Broadcast,
+}
+
+impl LoudnessTarget {
+    /// (LUFS integrati, true peak dBTP)
+    pub fn values(self) -> Option<(f64, f64)> {
+        match self {
+            LoudnessTarget::Off => None,
+            LoudnessTarget::Streaming => Some((-14.0, -1.0)),
+            LoudnessTarget::Podcast => Some((-16.0, -1.5)),
+            LoudnessTarget::Broadcast => Some((-23.0, -1.0)),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            LoudnessTarget::Off => "Nessuna",
+            LoudnessTarget::Streaming => "Streaming (-14 LUFS)",
+            LoudnessTarget::Podcast => "Podcast (-16 LUFS)",
+            LoudnessTarget::Broadcast => "TV / EBU R128 (-23 LUFS)",
+        }
+    }
+}
+
+/// Filtro di downmix a stereo (matrice standard di ffmpeg: centro e surround a -3 dB).
+pub const DOWNMIX_FILTER: &str = "aformat=channel_layouts=stereo";
+
+/// Filtri audio (volume, downmix) per una traccia ricodificata.
+pub fn audio_filters(src: &crate::probe::MediaStream, opts: &ProcessingOptions) -> Vec<String> {
+    let mut f = Vec::new();
+    if opts.downmix_stereo && src.channels.unwrap_or(2) > 2 {
+        f.push(DOWNMIX_FILTER.to_string());
+    }
+    if let Some((i, tp)) = opts.loudness.values() {
+        // loudnorm lavora a 192 kHz: si torna alla frequenza del sorgente.
+        let rate = src.sample_rate.filter(|r| *r > 0).unwrap_or(48_000);
+        f.push(format!("loudnorm=I={}:TP={}:LRA=11,aresample={}", i, tp, rate));
+    }
+    f
+}
+
+/// Cerca una copertina accanto al file: stesso nome (.jpg/.png) o cover/folder/front.
+pub fn find_folder_cover(input: &std::path::Path) -> Option<PathBuf> {
+    let dir = input.parent()?;
+    let stem = input.file_stem()?.to_string_lossy().to_string();
+    let mut names: Vec<String> = Vec::new();
+    for ext in ["jpg", "jpeg", "png"] {
+        names.push(format!("{}.{}", stem, ext));
+    }
+    for base in ["cover", "folder", "front", "Cover", "Folder", "Front", "album", "Album"] {
+        for ext in ["jpg", "jpeg", "png"] {
+            names.push(format!("{}.{}", base, ext));
+        }
+    }
+    names.into_iter().map(|n| dir.join(n)).find(|p| p.is_file() && p != input)
+}
+
+/// Applica tag, rimozione metadati e copertina all'uscita.
+pub fn apply_metadata_options(
+    job: &mut Job,
+    streams: &[crate::probe::MediaStream],
+    out_ext: &str,
+    opts: &ProcessingOptions,
+) {
+    job.output.strip_metadata = opts.strip_metadata;
+    if opts.title_from_filename {
+        if let Some(stem) = job.input.path.file_stem() {
+            job.output.metadata.push(("title".to_string(), stem.to_string_lossy().to_string()));
+        }
+    }
+    for (k, v) in [
+        ("artist", &opts.tag_artist),
+        ("album", &opts.tag_album),
+        ("genre", &opts.tag_genre),
+        ("date", &opts.tag_year),
+        ("comment", &opts.tag_comment),
+    ] {
+        if !v.trim().is_empty() {
+            job.output.metadata.push((k.to_string(), v.trim().to_string()));
+        }
+    }
+
+    // Copertina esterna: solo se il contenitore la supporta e il file non ne ha già una in uscita.
+    let caps = crate::containers::container_caps(out_ext);
+    let has_cover = job.output.streams.iter().any(|s| s.kind == StreamKind::CoverArt);
+    let has_video = job.output.streams.iter().any(|s| matches!(s.kind, StreamKind::Video | StreamKind::Image));
+    // MKV usa gli allegati per le copertine: lì non si incorpora come attached_pic.
+    let cover_ok = caps.cover_art && !matches!(out_ext, "mkv" | "mka" | "webm");
+    if !cover_ok || has_cover || has_video {
+        return;
+    }
+    let explicit = Some(PathBuf::from(opts.cover_image.trim())).filter(|p| !opts.cover_image.trim().is_empty() && p.is_file());
+    let found = explicit.or_else(|| if opts.cover_from_folder { find_folder_cover(&job.input.path) } else { None });
+    let _ = streams;
+    if let Some(cover) = found {
+        let is_png = cover.extension().map(|e| e.eq_ignore_ascii_case("png")).unwrap_or(false);
+        job.output.extra_inputs.push(cover.clone());
+        let mut st = if is_png && out_ext == "mp3" {
+            // L'ID3 accetta PNG, ma alcuni lettori no: JPEG è la scelta più compatibile.
+            OutStream::new_encode(StreamKind::CoverArt, 0, "mjpeg", HashMap::new())
+        } else {
+            OutStream::new_copy(StreamKind::CoverArt, 0)
+        };
+        st.input_index = job.output.extra_inputs.len();
+        job.output.streams.push(st);
+        job.warnings.push(format!("Copertina incorporata: {}", cover.display()));
+    }
+}
+
+/// Cosa fare con un sorgente HDR.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum HdrMode {
+    /// Conserva l'HDR se l'encoder di uscita lavora a 10 bit, altrimenti converti in SDR.
+    #[default]
+    Auto,
+    /// Conserva sempre l'HDR (10 bit + metadati colore), se possibile.
+    Keep,
+    /// Converti sempre in SDR (tone mapping), per schermi e lettori normali.
+    ToneMap,
+}
+
+/// Sorgente HDR (PQ/HDR10 o HLG)?
+pub fn is_hdr_source(stream: &crate::probe::MediaStream) -> bool {
+    matches!(stream.color_transfer.as_deref(), Some("smpte2084") | Some("arib-std-b67"))
+}
+
+/// Formato pixel a 10 bit con cui un encoder può conservare l'HDR (None = non può).
+pub fn hdr_pix_fmt(codec_id: &str) -> Option<&'static str> {
+    match codec_id {
+        "libx265" | "libsvtav1" | "libaom-av1" | "libvpx-vp9" => Some("yuv420p10le"),
+        "hevc_nvenc" | "av1_nvenc" => Some("p010le"),
+        "prores_ks" | "prores_aw" => Some("yuv422p10le"),
+        _ => None,
+    }
+}
+
+/// Filtro di tone mapping HDR → SDR (BT.709) con zscale (libzimg).
+pub const TONEMAP_FILTER: &str =
+    "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p";
+
+/// Applica la gestione HDR a un flusso video in uscita. Ritorna un avviso da mostrare, se serve.
+pub fn apply_hdr(
+    out_stream: &mut OutStream,
+    src: &crate::probe::MediaStream,
+    opts: &ProcessingOptions,
+) -> Option<String> {
+    if !is_hdr_source(src) {
+        return None;
+    }
+    let CodecConfig::Encode { ref id, ref mut params } = out_stream.codec else {
+        return None; // copia: l'HDR resta com'è
+    };
+    let trc = src.color_transfer.clone().unwrap_or_default();
+    let kind = if trc == "arib-std-b67" { "HLG" } else { "HDR10" };
+    let ten_bit = if out_stream.kind == StreamKind::Image { None } else { hdr_pix_fmt(id) };
+    let keep = match opts.hdr_mode {
+        HdrMode::ToneMap => false,
+        HdrMode::Keep | HdrMode::Auto => ten_bit.is_some(),
+    };
+    if keep {
+        params.insert("pix_fmt".to_string(), serde_json::json!(ten_bit.unwrap()));
+        out_stream.filters.push(format!(
+            "setparams=color_primaries=bt2020:color_trc={}:colorspace=bt2020nc",
+            trc
+        ));
+        return Some(format!("{} conservato ({} a 10 bit con metadati BT.2020)", kind, id));
+    }
+    let id = id.clone();
+    if !crate::catalog::has_ffmpeg_filter("zscale") {
+        return Some(format!(
+            "⚠ sorgente {}: {} non può conservarlo e questo ffmpeg non ha zscale per convertirlo in SDR: i colori appariranno slavati",
+            kind, id
+        ));
+    }
+    // Il tone mapping va prima di ridimensionamenti e upload hardware.
+    out_stream.filters.insert(0, TONEMAP_FILTER.to_string());
+    if opts.hdr_mode == HdrMode::Keep {
+        Some(format!("{} convertito in SDR: {} non supporta i 10 bit", kind, id))
+    } else {
+        Some(format!("{} convertito in SDR (tone mapping) per {}", kind, id))
+    }
+}
+
+/// La lingua della traccia è tra quelle indicate? (`ita,eng`; accetta anche `it`, `en`.)
+/// Le tracce senza lingua (`und`) passano sempre, per non perdere l'unica traccia presente.
+pub fn language_matches(lang: Option<&str>, wanted: &str) -> bool {
+    let lang = lang.unwrap_or("und").to_ascii_lowercase();
+    if lang == "und" || lang.is_empty() {
+        return true;
+    }
+    wanted
+        .split([',', ' ', ';'])
+        .map(|w| w.trim().to_ascii_lowercase())
+        .filter(|w| !w.is_empty())
+        .any(|w| lang == w || lang.starts_with(&w) || iso639_2to1(&lang) == Some(w.as_str()))
+}
+
+fn iso639_2to1(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "ita" => "it",
+        "eng" => "en",
+        "fra" | "fre" => "fr",
+        "deu" | "ger" => "de",
+        "spa" => "es",
+        "por" => "pt",
+        "jpn" => "ja",
+        "zho" | "chi" => "zh",
+        "rus" => "ru",
+        "kor" => "ko",
+        "nld" | "dut" => "nl",
+        "pol" => "pl",
+        "ara" => "ar",
+        _ => return None,
+    })
+}
+
+impl Default for ProcessingOptions {
+    fn default() -> Self {
+        Self {
+            background_color: "#FFFFFF".to_string(),
+            keep_animation: true,
+            audio_languages: String::new(),
+            subtitle_languages: String::new(),
+            hdr_mode: HdrMode::Auto,
+            loudness: LoudnessTarget::Off,
+            downmix_stereo: false,
+            strip_metadata: false,
+            title_from_filename: false,
+            tag_artist: String::new(),
+            tag_album: String::new(),
+            tag_genre: String::new(),
+            tag_year: String::new(),
+            tag_comment: String::new(),
+            cover_from_folder: false,
+            cover_image: String::new(),
+        }
+    }
+}
+
+/// Il formato pixel ha un canale alfa (trasparenza)?
+pub fn pix_fmt_has_alpha(pix_fmt: &str) -> bool {
+    let p = pix_fmt.to_ascii_lowercase();
+    p.starts_with("yuva")
+        || p.starts_with("rgba")
+        || p.starts_with("bgra")
+        || p.starts_with("argb")
+        || p.starts_with("abgr")
+        || p.starts_with("gbrap")
+        || p.starts_with("ya8")
+        || p.starts_with("ya16")
+        || p == "pal8"
+}
+
+/// Codec di uscita in grado di conservare la trasparenza.
+pub fn codec_keeps_alpha(codec_id: &str) -> bool {
+    matches!(codec_id, "png" | "apng" | "libwebp" | "tiff" | "jxl" | "gif" | "ffv1" | "qtrle")
+}
+
+/// Codec/formati di uscita che supportano l'animazione.
+pub fn codec_supports_animation(codec_id: &str) -> bool {
+    matches!(codec_id, "gif" | "apng" | "libwebp")
+}
+
+/// `#RRGGBB` → `0xRRGGBB` per i filtri ffmpeg (bianco se non valido).
+pub fn ffmpeg_color(hex: &str) -> String {
+    let h = hex.trim().trim_start_matches('#');
+    if h.len() == 6 && h.chars().all(|c| c.is_ascii_hexdigit()) {
+        format!("0x{}", h.to_ascii_uppercase())
+    } else {
+        "0xFFFFFF".to_string()
+    }
+}
+
+/// Filtro che appiattisce la trasparenza sopra un fondo pieno del colore indicato.
+pub fn flatten_alpha_filter(hex: &str) -> String {
+    format!(
+        "split[ffgui_fg][ffgui_b];[ffgui_b]drawbox=c={}@1:t=fill[ffgui_bg];[ffgui_bg][ffgui_fg]overlay=format=auto",
+        ffmpeg_color(hex)
+    )
+}
+
+/// Estensioni di uscita trattate come immagine.
+pub fn is_image_ext(ext: &str) -> bool {
+    matches!(ext, "jpg" | "jpeg" | "png" | "webp" | "bmp" | "tif" | "tiff" | "avif" | "gif" | "apng" | "jxl")
+}
+
+/// Applica trasparenza (colore di sfondo) e animazione a un flusso video/immagine in uscita.
+pub fn apply_image_options(
+    out_stream: &mut OutStream,
+    src: &crate::probe::MediaStream,
+    out_ext: &str,
+    opts: &ProcessingOptions,
+) {
+    let CodecConfig::Encode { ref id, .. } = out_stream.codec else {
+        return;
+    };
+    let id = id.clone();
+    let has_alpha = src.pix_fmt.as_deref().map(pix_fmt_has_alpha).unwrap_or(false);
+    let flatten = flatten_alpha_filter(&opts.background_color);
+    if has_alpha && !codec_keeps_alpha(&id) && !out_stream.filters.iter().any(|f| f.contains("ffgui_bg")) {
+        out_stream.filters.insert(0, flatten);
+    }
+    if out_stream.kind == StreamKind::Image {
+        // PNG statico non anima: per conservare l'animazione serve .apng
+        let target_animates = codec_supports_animation(&id) && out_ext != "png";
+        out_stream.animated = opts.keep_animation && target_animates && is_animated_source(src);
+    }
+}
+
+/// Il flusso sorgente è un'immagine animata (più di un fotogramma)?
+pub fn is_animated_source(stream: &crate::probe::MediaStream) -> bool {
+    let codec = stream.codec_name.as_deref().unwrap_or("");
+    let anim_codec = matches!(codec, "gif" | "apng" | "webp" | "webp_anim");
+    anim_codec && stream.nb_frames.map(|n| n > 1).unwrap_or(codec == "webp_anim" || codec == "apng")
 }
 
 impl JobTemplate {
@@ -229,6 +670,19 @@ impl JobTemplate {
 
         let mut video_count = 0;
         let mut audio_count = 0;
+
+        // Lingue audio: se nessuna traccia corrisponde si tengono tutte (mai un file muto per errore).
+        let audio_ok = |st: &crate::probe::MediaStream| {
+            self.options.audio_languages.trim().is_empty()
+                || language_matches(st.language.as_deref(), &self.options.audio_languages)
+        };
+        let any_audio_match = streams.iter().any(|st| st.kind == StreamKind::Audio && audio_ok(st));
+        if !any_audio_match && streams.iter().any(|st| st.kind == StreamKind::Audio) {
+            job.warnings.push(format!(
+                "Nessuna traccia audio nelle lingue «{}»: tenute tutte",
+                self.options.audio_languages
+            ));
+        }
 
         for stream in streams {
             match stream.kind {
@@ -263,18 +717,22 @@ impl JobTemplate {
                                 }
                             }
 
-                            // Uscita immagine (jpg/png/webp...): un solo fotogramma.
-                            if matches!(
-                                out_ext.as_str(),
-                                "jpg" | "jpeg" | "png" | "webp" | "bmp" | "tif" | "tiff" | "avif"
-                            ) {
+                            // Uscita immagine (jpg/png/webp...): un solo fotogramma, salvo animazioni.
+                            if is_image_ext(&out_ext) {
                                 out_stream.kind = StreamKind::Image;
+                            }
+                            apply_image_options(&mut out_stream, stream, &out_ext, &self.options);
+                            if let Some(w) = apply_hdr(&mut out_stream, stream, &self.options) {
+                                job.warnings.push(w);
                             }
                             job.output.streams.push(out_stream);
                         }
                     }
                 }
                 StreamKind::Audio => {
+                    if any_audio_match && !audio_ok(stream) {
+                        continue;
+                    }
                     audio_count += 1;
                     match &self.audio_rule {
                         AudioRule::CopyAll => {
@@ -304,14 +762,30 @@ impl JobTemplate {
                 }
                 StreamKind::Subtitle => {
                     if self.subtitle_rule == SubtitleRule::CopyCompatible {
-                        let caps = crate::containers::container_caps(&out_ext);
-                        if caps.subtitles {
-                            let is_bitmap = stream.codec_name.as_deref().is_some_and(|c| {
-                                c == "hdmv_pgs_subtitle" || c == "dvd_subtitle" || c == "dvb_subtitle"
-                            });
-                            let is_mp4 = matches!(out_ext.as_str(), "mp4" | "m4v" | "mov");
-                            if !(is_mp4 && is_bitmap) {
+                        let src_codec = stream.codec_name.as_deref().unwrap_or("");
+                        if !self.options.subtitle_languages.is_empty()
+                            && !language_matches(stream.language.as_deref(), &self.options.subtitle_languages)
+                        {
+                            continue;
+                        }
+                        match subtitle_plan(src_codec, &out_ext) {
+                            SubtitlePlan::Copy => {
                                 job.output.streams.push(OutStream::new_copy(StreamKind::Subtitle, stream.index));
+                            }
+                            SubtitlePlan::Encode(id) => {
+                                job.output.streams.push(OutStream::new_encode(
+                                    StreamKind::Subtitle,
+                                    stream.index,
+                                    id,
+                                    HashMap::new(),
+                                ));
+                                job.warnings.push(format!(
+                                    "Sottotitoli #{} convertiti da {} a {} (richiesto da .{})",
+                                    stream.index, src_codec, id, out_ext
+                                ));
+                            }
+                            SubtitlePlan::Skip(reason) => {
+                                job.warnings.push(format!("Sottotitoli #{} saltati: {}", stream.index, reason));
                             }
                         }
                     }
@@ -333,6 +807,29 @@ impl JobTemplate {
                 _ => {}
             }
         }
+
+        // Volume e downmix sulle tracce audio ricodificate; avviso per quelle copiate.
+        let afilters_wanted = self.options.loudness != LoudnessTarget::Off || self.options.downmix_stereo;
+        if afilters_wanted {
+            let mut copied = false;
+            for st in job.output.streams.iter_mut().filter(|st| st.kind == StreamKind::Audio) {
+                let Some(src) = streams.iter().find(|s| s.index == st.source_index) else {
+                    continue;
+                };
+                if matches!(st.codec, CodecConfig::Copy) {
+                    copied = true;
+                    continue;
+                }
+                st.filters.extend(audio_filters(src, &self.options));
+            }
+            if copied {
+                job.warnings.push(
+                    "Volume/downmix non applicati alle tracce audio copiate: scegli un codec audio per ricodificarle"
+                        .to_string(),
+                );
+            }
+        }
+        apply_metadata_options(&mut job, streams, &out_ext, &self.options);
 
         job
     }
