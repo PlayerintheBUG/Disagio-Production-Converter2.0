@@ -1,3 +1,11 @@
+# DPC 2.0 — v1.5.1 (18/12/2026) · avvio senza OpenGL
+
+## 🛠 Correzioni
+- **Il programma parte anche senza OpenGL 2**: su macchine virtuali senza scheda video, desktop remoto o driver vecchi l'avvio falliva con «egui_glow requires opengl 2.0+». Ora ripiega da solo su Direct3D 12 (Windows) o Vulkan, anche via software. Con `FFGUI_RENDERER=wgpu` lo si può forzare.
+- Tolta dal pacchetto una cache Python inutile.
+
+---
+
 # DPC 2.0 — v1.5.0 (18/12/2026) · interfaccia nuova
 
 ## ✨ Interfaccia rifatta

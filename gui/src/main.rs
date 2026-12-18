@@ -6,11 +6,27 @@ use eframe::egui;
 use std::time::Duration;
 
 fn main() -> eframe::Result<()> {
+    // Renderer: OpenGL (glow) di base; con FFGUI_RENDERER=wgpu si forza wgpu.
+    // Se OpenGL 2+ non c'è (VM senza GPU, desktop remoto, driver vecchi) si
+    // riprova con wgpu, che su Windows usa Direct3D 12 anche via software.
+    let forced_wgpu = std::env::var("FFGUI_RENDERER").is_ok_and(|v| v.eq_ignore_ascii_case("wgpu"));
+    let first = if forced_wgpu { eframe::Renderer::Wgpu } else { eframe::Renderer::Glow };
+    match run(first) {
+        Err(e) if first == eframe::Renderer::Glow => {
+            eprintln!("OpenGL non disponibile ({e}); riprovo con wgpu (Direct3D/Vulkan)…");
+            run(eframe::Renderer::Wgpu)
+        }
+        other => other,
+    }
+}
+
+fn run(renderer: eframe::Renderer) -> eframe::Result<()> {
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1320.0, 860.0])
             .with_min_inner_size([1000.0, 660.0])
             .with_title(concat!("Disagio Production Converter ", env!("CARGO_PKG_VERSION"))),
+        renderer,
         ..Default::default()
     };
 
