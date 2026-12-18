@@ -46,12 +46,17 @@ pub fn t(lang: Lang, key: &str) -> &'static str {
         "tab.batch" => ("📁 Conversione Batch", "📁 Batch Conversion"),
         "tab.upscaling" => ("✨ Upscaling", "✨ Upscaling"),
         "tab.tools" => ("🔧 Strumenti", "🔧 Tools"),
+        "nav.convert" => ("Converti", "Convert"),
+        "nav.batch" => ("Batch", "Batch"),
+        "nav.tools" => ("Strumenti", "Tools"),
+        "nav.upscaling" => ("Upscaling", "Upscaling"),
+        "nav.settings" => ("Impostazioni", "Settings"),
         "btn.settings" => ("⚙ Impostazioni", "⚙ Settings"),
         "btn.show_terminal" => ("🖥 Mostra Terminale", "🖥 Show Terminal"),
         "btn.hide_terminal" => ("🖥 Nascondi Terminale", "🖥 Hide Terminal"),
 
         // Settings dialog
-        "settings.title" => ("⚙ Impostazioni Programma", "⚙ Program Settings"),
+        "settings.title" => ("Impostazioni", "Settings"),
         "settings.general" => ("Generali & Percorsi", "General & Paths"),
         "settings.appearance" => ("Aspetto & Lingua", "Appearance & Language"),
         "upscale.v2x.path_default" => ("video2x (nel PATH)", "video2x (in PATH)"),

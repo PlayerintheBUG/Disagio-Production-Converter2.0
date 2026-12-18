@@ -2,27 +2,9 @@ use crate::app::{AppMode, FfGuiApp};
 use eframe::egui::{self, Color32, RichText};
 use ffgui_core::model::StreamKind;
 
-pub fn render(ui: &mut egui::Ui, app: &mut FfGuiApp) {
+/// Elenco delle tracce del file (attivabili una per una), analisi in corso ed errori.
+pub fn render_tracks(ui: &mut egui::Ui, app: &mut FfGuiApp) {
     ui.vertical(|ui| {
-        crate::ui::widgets::section_title(ui, "📂 File & Stream");
-        ui.add_space(4.0);
-
-        // Open file button & drop zone
-        ui.horizontal(|ui| {
-            if ui.button("📂 Sfoglia file...").clicked() {
-                if let Some(file) = rfd::FileDialog::new().pick_file() {
-                    app.open_file(file);
-                }
-            }
-
-            if let Some(ref path) = app.input_path {
-                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
-                ui.label(RichText::new(name).strong());
-            } else {
-                ui.label(RichText::new("Nessun file aperto").italics().color(Color32::GRAY));
-            }
-        });
-
         if app.is_probing {
             ui.horizontal(|ui| {
                 ui.spinner();
@@ -36,22 +18,6 @@ pub fn render(ui: &mut egui::Ui, app: &mut FfGuiApp) {
 
         // File stats from probe
         if let Some(ref probe) = app.probe_result {
-            egui::Frame::canvas(ui.style()).show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    if let Some(dur) = probe.duration_s {
-                        ui.label(format!("⏱ Durata: {:.1}s", dur));
-                    }
-                    if let Some(ref fmt) = probe.format_name {
-                        ui.label(format!("📦 {}", fmt));
-                    }
-                    if let Some(br) = probe.bit_rate {
-                        ui.label(format!("📊 {} kbps", br / 1000));
-                    }
-                });
-            });
-
-            ui.add_space(6.0);
-            ui.label(RichText::new("Stream sorgente:").strong());
 
             let out_ext = app.output_path.as_ref()
                 .and_then(|p| p.extension().and_then(|e| e.to_str()))
@@ -63,7 +29,7 @@ pub fn render(ui: &mut egui::Ui, app: &mut FfGuiApp) {
             let caps = ffgui_core::containers::container_caps(out_ext);
 
             egui::ScrollArea::vertical()
-                .id_salt("stream_list")
+                .id_salt("stream_list").max_height(260.0)
                 .show(ui, |ui| {
                     for (i, stream) in probe.streams.iter().enumerate() {
                         let unsupported_warning = if stream.kind == StreamKind::CoverArt && !caps.cover_art {
@@ -83,7 +49,7 @@ pub fn render(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                             }
                         }
 
-                        ui.group(|ui| {
+                        crate::ui::widgets::subtle_frame(ui, |ui| {
                             ui.horizontal(|ui| {
                                 if let Some(c) = ctrl {
                                     if unsupported_warning.is_some() {
@@ -137,14 +103,21 @@ pub fn render(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                 });
         }
 
-        ui.add_space(8.0);
-        ui.separator();
-        ui.add_space(4.0);
+    });
+}
 
+/// Nome del file di uscita, cambio destinazione e formato del contenitore.
+pub fn render_output(ui: &mut egui::Ui, app: &mut FfGuiApp) {
+    ui.horizontal_wrapped(|ui| {
         // Output file configuration
-        ui.label(RichText::new("Destinazione di salvataggio:").strong());
         ui.horizontal(|ui| {
-            if ui.button("📁 Cambia destinazione...").clicked() {
+            ui.label(RichText::new("Salva come").weak());
+            if let Some(ref out) = app.output_path {
+                let name = out.file_name().and_then(|n| n.to_str()).unwrap_or("out");
+                ui.label(RichText::new(name).strong())
+                    .on_hover_text(out.display().to_string());
+            }
+            if ui.button("Cambia…").clicked() {
                 let mut dialog = rfd::FileDialog::new();
                 if let Some(ref current_out) = app.output_path {
                     if let Some(parent) = current_out.parent() {
@@ -159,10 +132,6 @@ pub fn render(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                 }
             }
 
-            if let Some(ref out) = app.output_path {
-                let name = out.file_name().and_then(|n| n.to_str()).unwrap_or("out");
-                ui.label(RichText::new(name).monospace());
-            }
         });
 
         // Quick container extension changer
@@ -174,7 +143,7 @@ pub fn render(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                 .to_lowercase();
 
             let orig_ext = selected_ext.clone();
-            egui::ComboBox::from_label("Formato contenitore")
+            egui::ComboBox::from_id_salt("out_container")
                 .selected_text(format!(".{}", selected_ext))
                 .show_ui(ui, |ui| {
                     match app.mode {

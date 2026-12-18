@@ -1,3 +1,15 @@
+# DPC 2.0 — v1.5.0 (18/12/2026) · interfaccia nuova
+
+## ✨ Interfaccia rifatta
+- **Barra laterale** per Converti, Batch, Strumenti e Upscaling; si può ridurre a sole icone.
+- **Comando live fisso in basso**, sempre visibile, con l'avanzamento della conversione dentro la barra stessa.
+- **Pannello Log e Coda** sotto il comando, apribile e ridimensionabile.
+- **Pagina Converti più semplice**: trascini il file, scegli cosa vuoi ottenere (stessa qualità, da condividere, per il web, per il montaggio, solo audio; tessere diverse per audio e immagini) e premi Converti. Tutte le opzioni restano in **Personalizza**, che mostra un riassunto anche da chiusa.
+- Dimensione stimata con la differenza in % rispetto al file originale.
+- Nuovi font **Inter** e **JetBrains Mono**, spazi più ariosi, angoli più morbidi e animazioni discrete. I temi restano tutti, con i colori del comando leggibili anche sui temi chiari.
+
+---
+
 # DPC 2.0 — v1.4.3 (16/12/2026) · codec, elaborazione e strumenti
 
 > Dettagli tecnici: **DOCUMENTAZIONE.md** §4 (codec), §5.12–5.14 (elaborazione, affidabilità, strumenti).

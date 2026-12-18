@@ -29,6 +29,14 @@ pub enum MainTab {
     Upscaling,
 }
 
+/// Scheda del pannello in basso.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum DockTab {
+    #[default]
+    Log,
+    Queue,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppMode {
     Video,
@@ -250,6 +258,16 @@ pub struct FfGuiApp {
     /// Preset del batch salvati (cache dell'elenco) e nome in modifica
     pub batch_presets: Option<Vec<String>>,
     pub batch_preset_name: String,
+    /// Interfaccia: obiettivo scelto, tracce visibili, salvataggio preset,
+    /// barra laterale ridotta, pannello in basso.
+    pub goal: Option<crate::ui::convert_page::Goal>,
+    pub show_tracks: bool,
+    pub saving_preset: bool,
+    pub nav_collapsed: bool,
+    pub dock_tab: DockTab,
+    pub dock_height: f32,
+    pub last_tab: MainTab,
+    pub tab_switch_time: f64,
 
     pub toast_message: Option<(String, std::time::Instant)>,
 
@@ -378,6 +396,14 @@ impl FfGuiApp {
             tools: Default::default(),
             batch_presets: None,
             batch_preset_name: String::new(),
+            goal: None,
+            show_tracks: false,
+            saving_preset: false,
+            nav_collapsed: false,
+            dock_tab: DockTab::Log,
+            dock_height: 190.0,
+            last_tab: MainTab::SingleFile,
+            tab_switch_time: 0.0,
             toast_message: None,
             user_presets,
             new_preset_name: String::new(),
@@ -492,6 +518,7 @@ impl FfGuiApp {
     }
 
     pub fn open_file(&mut self, path: PathBuf) {
+        self.goal = None;
         self.input_path = Some(path.clone());
         self.probe_error = None;
         self.probe_result = None;

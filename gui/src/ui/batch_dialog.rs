@@ -21,56 +21,50 @@ fn format_bytes(bytes: u64) -> String {
 /// Full-page batch interface matching Section 12.4
 pub fn render_batch_page(ui: &mut egui::Ui, app: &mut FfGuiApp) {
     let total_width = ui.available_width();
-    let col_left_w = (total_width * 0.46).max(340.0);
-    let col_right_w = (total_width - col_left_w - 20.0).max(360.0);
+    let gap = 22.0;
+    let col_left_w = ((total_width - gap) * 0.5).floor();
+    let col_right_w = total_width - col_left_w - gap;
 
-    ui.horizontal_top(|ui| {
-        // =========================================================
-        // LEFT COLUMN: SORGENTE, IMPOSTAZIONI PER TIPO, DESTINAZIONE
-        // =========================================================
-        ui.allocate_ui_with_layout(
-            egui::vec2(col_left_w, ui.available_height()),
-            egui::Layout::top_down(egui::Align::Min),
-            |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("batch_left_scroll")
-                    .show(ui, |ui| {
-                        render_scope_section(ui, app);
-                        ui.add_space(8.0);
-                        render_source_section(ui, app);
-                        ui.add_space(8.0);
-                        render_profiles_section(ui, app);
-                        ui.add_space(8.0);
-                        render_destination_section(ui, app);
-                        ui.add_space(12.0);
-                    });
-            },
-        );
+    // Due colonne a larghezza fissa: il contenuto troppo largo viene tagliato
+    // dentro la propria colonna invece di spingere fuori l'altra.
+    let area = ui.available_rect_before_wrap();
+    let left = egui::Rect::from_min_size(area.min, egui::vec2(col_left_w, area.height()));
+    let right = egui::Rect::from_min_size(area.min + egui::vec2(col_left_w + gap, 0.0), egui::vec2(col_right_w, area.height()));
+    let clip = ui.clip_rect();
 
-        ui.separator();
+    let mut lui = ui.new_child(egui::UiBuilder::new().max_rect(left).layout(egui::Layout::top_down(egui::Align::Min)));
+    lui.set_clip_rect(left.expand2(egui::vec2(2.0, 0.0)).intersect(clip));
+    egui::ScrollArea::vertical()
+        .id_salt("batch_left_scroll")
+        .auto_shrink([false, false])
+        .show(&mut lui, |ui| {
+            render_scope_section(ui, app);
+            ui.add_space(10.0);
+            render_source_section(ui, app);
+            ui.add_space(10.0);
+            render_profiles_section(ui, app);
+            ui.add_space(10.0);
+            render_destination_section(ui, app);
+            ui.add_space(12.0);
+        });
 
-        // =========================================================
-        // RIGHT COLUMN: PIANO LIVE, RIEPILOGO, ANTEPRIMA, ESECUZIONE
-        // =========================================================
-        ui.allocate_ui_with_layout(
-            egui::vec2(col_right_w, ui.available_height()),
-            egui::Layout::top_down(egui::Align::Min),
-            |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("batch_right_scroll")
-                    .show(ui, |ui| {
-                        render_plan_section(ui, app);
-                        ui.add_space(8.0);
-                        render_summary_section(ui, app);
-                        ui.add_space(8.0);
-                        render_cmd_preview_section(ui, app);
-                        ui.add_space(8.0);
-                        render_execution_controls(ui, app);
-                        ui.add_space(12.0);
-                    });
-            },
-        );
-    });
+    let mut rui = ui.new_child(egui::UiBuilder::new().max_rect(right).layout(egui::Layout::top_down(egui::Align::Min)));
+    rui.set_clip_rect(right.expand2(egui::vec2(2.0, 0.0)).intersect(clip));
+    egui::ScrollArea::vertical()
+        .id_salt("batch_right_scroll")
+        .auto_shrink([false, false])
+        .show(&mut rui, |ui| {
+            render_plan_section(ui, app);
+            ui.add_space(10.0);
+            render_summary_section(ui, app);
+            ui.add_space(10.0);
+            render_cmd_preview_section(ui, app);
+            ui.add_space(10.0);
+            render_execution_controls(ui, app);
+            ui.add_space(12.0);
+        });
+
+    ui.allocate_rect(area, egui::Sense::hover());
 }
 
 // ---------------------------------------------------------------------------
@@ -108,7 +102,7 @@ fn render_scope_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
 // ---------------------------------------------------------------------------
 fn render_source_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
     crate::ui::widgets::card(ui, |ui| {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             crate::ui::widgets::step_title(ui, 2, "Sorgente");
             if app.is_batch_scanning {
                 ui.spinner();
@@ -117,7 +111,7 @@ fn render_source_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
         });
         ui.add_space(4.0);
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Cartella:").strong());
             let path_str = if app.batch_settings.source.folder.as_os_str().is_empty() {
                 "Nessuna cartella selezionata".to_string()
@@ -155,7 +149,7 @@ fn render_source_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
             ui.add_space(4.0);
             let mut re_scan = false;
             let discovered = app.batch_discovered_exts.clone();
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Estensioni trovate (clicca per attivare/disattivare):").small().strong());
                 if ui.small_button("Tutte").clicked() {
                     for (ext, _) in &discovered {
@@ -274,7 +268,7 @@ fn render_video_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
         let mut set_profile: Option<BatchProfile> = None;
         let mut do_copy_main = false;
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("🎬 Video").strong());
             egui::ComboBox::from_id_salt("batch_video_preset_combo")
                 .selected_text(&cur_video_profile_name)
@@ -324,7 +318,7 @@ fn render_video_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
                 trigger_rescan = true;
             }
 
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label("Audio dei video:");
                 if ui.radio(prof.audio_quality == AudioQualityMode::Auto, "Auto (stessa qualità)").clicked() {
                     prof.audio_quality = AudioQualityMode::Auto;
@@ -335,7 +329,7 @@ fn render_video_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
             });
 
             ui.collapsing("Contenitore, codec e risoluzione…", |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label("Contenitore:");
                     for c in &["mkv", "mp4", "webm", "mov"] {
                         if ui.selectable_value(&mut prof.target_container, c.to_string(), *c).clicked() {
@@ -345,7 +339,7 @@ fn render_video_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
                 });
 
                 if let Some(ref mut v) = prof.video_rule {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label("Codec video:");
                         egui::ComboBox::from_id_salt("batch_v_codec_edit")
                             .selected_text(&v.codec_id)
@@ -358,7 +352,7 @@ fn render_video_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
                             });
                     });
 
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label("Risoluzione massima:");
                         let cur_scale = v.scale_preset.clone().unwrap_or_else(|| "Originale".to_string());
                         egui::ComboBox::from_id_salt("batch_v_scale_edit")
@@ -418,7 +412,7 @@ fn render_audio_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
             }
         });
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Qualità:");
             if ui.radio(prof.audio_quality == AudioQualityMode::Auto, "Auto (stessa qualità del sorgente)").clicked() {
                 prof.audio_quality = AudioQualityMode::Auto;
@@ -444,7 +438,7 @@ fn render_audio_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
         } else if let AudioRule::EncodeAll { params, .. } = &mut prof.audio_rule {
             if codec == "libmp3lame" {
                 let mut q = params.get("qscale").and_then(|v| v.as_i64()).unwrap_or(2) as i32;
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label("Qualità VBR (0 = migliore):");
                     if ui.add(egui::Slider::new(&mut q, 0..=9)).changed() {
                         params.insert("rate_control".to_string(), serde_json::json!("vbr"));
@@ -454,7 +448,7 @@ fn render_audio_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
                 });
             } else if codec == "flac" {
                 let mut lvl = params.get("compression_level").and_then(|v| v.as_i64()).unwrap_or(5) as i32;
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label("Compressione (sempre senza perdita):");
                     if ui.add(egui::Slider::new(&mut lvl, 0..=12)).changed() {
                         params.insert("compression_level".to_string(), serde_json::json!(lvl));
@@ -467,7 +461,7 @@ fn render_audio_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
                     .and_then(|p| p.choices.clone())
                     .unwrap_or_default();
                 let cur = params.get("bitrate").and_then(|v| v.as_str()).unwrap_or("128k").to_string();
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label("Bitrate:");
                     egui::ComboBox::from_id_salt("batch_audio_bitrate")
                         .selected_text(&cur)
@@ -519,7 +513,7 @@ fn render_image_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
         });
 
         // Trasparenza e animazioni
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Sfondo al posto della trasparenza:");
             let mut rgb = crate::ui::widgets::hex_to_rgb(&prof.options.background_color);
             if ui.color_edit_button_srgb(&mut rgb).changed() {
@@ -539,7 +533,7 @@ fn render_image_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
             .on_hover_text("Con GIF, WebP o APNG come destinazione l'animazione resta intatta; con gli altri formati si salva il primo fotogramma");
 
         let is_auto = matches!(prof.video_quality, QualityMode::Auto(_));
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Qualità:");
             if ui.radio(is_auto, "Auto (stessa qualità del sorgente)").clicked() && !is_auto {
                 prof.video_quality = QualityMode::auto_default();
@@ -569,7 +563,7 @@ fn render_image_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
                 "libwebp" => {
                     let mut lossless = v.params.get("lossless").and_then(|x| x.as_bool()).unwrap_or(false);
                     let mut q = v.params.get("quality").and_then(|x| x.as_i64()).unwrap_or(80) as i32;
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         if ui.checkbox(&mut lossless, "Senza perdita").changed() {
                             v.params.insert("lossless".to_string(), serde_json::json!(lossless));
                             trigger_rescan = true;
@@ -585,7 +579,7 @@ fn render_image_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
                 }
                 "mjpeg" => {
                     let mut q = v.params.get("qscale").and_then(|x| x.as_i64()).unwrap_or(2) as i32;
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label("q (2 = migliore):");
                         if ui.add(egui::Slider::new(&mut q, 2..=31)).changed() {
                             v.params.insert("qscale".to_string(), serde_json::json!(q));
@@ -595,7 +589,7 @@ fn render_image_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
                 }
                 "avif" => {
                     let mut q = v.params.get("crf").and_then(|x| x.as_i64()).unwrap_or(24) as i32;
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label("CRF (più basso = migliore):");
                         if ui.add(egui::Slider::new(&mut q, 0..=63)).changed() {
                             v.params.insert("crf".to_string(), serde_json::json!(q));
@@ -605,7 +599,7 @@ fn render_image_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
                 }
                 "jxl" => {
                     let mut d = v.params.get("distance").and_then(|x| x.as_f64()).unwrap_or(1.0) as f32;
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label("Distanza (0 = senza perdita, 1 = identico a vista):");
                         if ui.add(egui::Slider::new(&mut d, 0.0..=6.0).step_by(0.1)).changed() {
                             v.params.insert("distance".to_string(), serde_json::json!(d));
@@ -615,7 +609,7 @@ fn render_image_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
                 }
                 "tiff" => {
                     let cur = v.params.get("compression_algo").and_then(|x| x.as_str()).unwrap_or("deflate").to_string();
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label("Compressione (senza perdita):");
                         for c in ["deflate", "lzw", "packbits", "raw"] {
                             if ui.selectable_label(cur == c, c).clicked() {
@@ -630,7 +624,7 @@ fn render_image_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
                 }
                 _ => {
                     let mut lvl = v.params.get("compression_level").and_then(|x| x.as_i64()).unwrap_or(9) as i32;
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label("Compressione:");
                         if ui.add(egui::Slider::new(&mut lvl, 0..=9)).changed() {
                             v.params.insert("compression_level".to_string(), serde_json::json!(lvl));
@@ -656,7 +650,7 @@ fn render_destination_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
         crate::ui::widgets::step_title(ui, 4, "Destinazione");
         ui.add_space(4.0);
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let is_subfolder = app.batch_settings.dest.folder.is_none();
             if ui.radio(is_subfolder, "Sottocartella dentro l'origine:").clicked() {
                 app.batch_settings.dest.folder = None;
@@ -667,7 +661,7 @@ fn render_destination_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
             }
         });
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let is_custom = app.batch_settings.dest.folder.is_some();
             if ui.radio(is_custom, "Cartella personalizzata:").clicked() && !is_custom {
                 if let Some(dir) = rfd::FileDialog::new().pick_folder() {
@@ -696,7 +690,7 @@ fn render_destination_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
         }
 
         ui.add_space(4.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Modello nome file:");
             if ui.text_edit_singleline(&mut app.batch_settings.dest.naming_template).changed() {
                 app.trigger_batch_scan();
@@ -705,7 +699,7 @@ fn render_destination_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
         ui.small(RichText::new("Segnaposti: {nome}, {codec}, {qualita}, {risoluzione}, {n}").color(Color32::GRAY));
 
         ui.add_space(4.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Se il file esiste già:");
             egui::ComboBox::from_id_salt("batch_collision_combo")
                 .selected_text(match app.batch_settings.dest.collision_policy {
@@ -737,7 +731,7 @@ fn render_destination_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
 // ---------------------------------------------------------------------------
 fn render_plan_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
     crate::ui::widgets::card(ui, |ui| {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             crate::ui::widgets::section_title(ui, "Piano di conversione (live)");
             if let Some(ref plan) = app.batch_plan_v2 {
                 ui.label(RichText::new(format!("({} elementi)", plan.items.len())).small().color(Color32::GRAY));
@@ -774,7 +768,7 @@ fn render_plan_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
             .id_salt("batch_plan_items_scroll")
             .max_height(220.0)
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("File sorgente").strong());
                     ui.separator();
                     ui.label(RichText::new("Tipo").strong());
@@ -789,7 +783,7 @@ fn render_plan_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                     let file_name = item.input.file_name().unwrap_or_default().to_string_lossy().to_string();
                     let is_excluded = app.batch_settings.overrides.get(&item.input).map(|o| o.exclude).unwrap_or(false);
 
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         let name_label = if is_excluded {
                             RichText::new(&file_name).strikethrough().color(Color32::GRAY)
                         } else {
@@ -856,7 +850,7 @@ fn render_summary_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
         let to_process = plan.items.iter().filter(|i| i.state != PlanState::ExistsSkip).count();
         let skipped = plan.items.len() - to_process;
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(format!(
                 "Totale: {} file ({} da convertire, {} saltati)",
                 plan.items.len(), to_process, skipped
@@ -864,7 +858,7 @@ fn render_summary_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
         });
 
         let est_output_str = format_bytes(plan.total_estimated_output_bytes);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(format!("Spazio stimato output: ~{}", est_output_str)).strong())
                 .on_hover_text("Stima veloce dai formati (±40%): la dimensione reale dipende dal contenuto");
             if plan.total_input_bytes > 0 {
@@ -889,7 +883,7 @@ fn render_summary_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
 // ---------------------------------------------------------------------------
 fn render_cmd_preview_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
     crate::ui::widgets::card(ui, |ui| {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             crate::ui::widgets::section_title(ui, "Anteprima comando FFmpeg");
             if app.settings.gpu_enabled {
                 ui.colored_label(Color32::from_rgb(100, 220, 150), RichText::new("⚡ GPU").small().strong());
@@ -961,17 +955,17 @@ fn render_execution_controls(ui: &mut egui::Ui, app: &mut FfGuiApp) {
         crate::ui::widgets::section_title(ui, "Esecuzione");
         ui.add_space(4.0);
 
-        ui.horizontal(|ui| {
-            ui.label("File paralleli:");
-            ui.add(egui::Slider::new(&mut app.settings.parallel_jobs, 1..=8).text("processi"));
-
-            ui.add_space(8.0);
-            ui.label("Sessioni GPU:");
-            ui.add(egui::Slider::new(&mut app.settings.max_gpu_sessions, 1..=4).text("GPU max"));
+        egui::Grid::new("batch_exec_grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+            ui.label("File in parallelo");
+            ui.add(egui::Slider::new(&mut app.settings.parallel_jobs, 1..=8));
+            ui.end_row();
+            ui.label("Sessioni GPU al massimo");
+            ui.add(egui::Slider::new(&mut app.settings.max_gpu_sessions, 1..=4));
+            ui.end_row();
         });
 
         ui.add_space(2.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Se un file fallisce:");
             ui.selectable_value(&mut app.batch_settings.run.on_error, OnErrorPolicy::Continue, "Continua");
             ui.selectable_value(&mut app.batch_settings.run.on_error, OnErrorPolicy::Stop, "Interrompi");
@@ -985,7 +979,7 @@ fn render_execution_controls(ui: &mut egui::Ui, app: &mut FfGuiApp) {
             .on_hover_text("Un file che non supera la verifica resta come .part e viene segnalato come errore");
         ui.checkbox(&mut app.batch_settings.run.generate_report, "Crea file di log e di informazioni del batch")
             .on_hover_text("Nella cartella di destinazione: ffgui_batch_<data>.log e ..._info.txt con, per ogni file, cosa è stato fatto e con quali parametri");
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             use ffgui_core::verify::QualityCheck;
             ui.label("Misura qualità video:");
             let has_vmaf = ffgui_core::catalog::has_ffmpeg_filter("libvmaf");
@@ -997,7 +991,7 @@ fn render_execution_controls(ui: &mut egui::Ui, app: &mut FfGuiApp) {
         if app.batch_settings.run.quality_check != ffgui_core::verify::QualityCheck::Off {
             crate::ui::widgets::hint(ui, "Confronta ogni video con il sorgente dopo la conversione: allunga i tempi (circa +30-60%).");
         }
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             crate::ui::widgets::hint(ui, "Le stime di dimensione si tarano da sole confrontandole con i file reali.");
             if ui.small_button("Azzera taratura").clicked() {
                 ffgui_core::calibration::reset();
@@ -1011,7 +1005,7 @@ fn render_execution_controls(ui: &mut egui::Ui, app: &mut FfGuiApp) {
 
         // Big Action Buttons
         let has_plan = app.batch_plan_v2.as_ref().map(|p| !p.items.is_empty()).unwrap_or(false);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let start_btn = egui::Button::new(RichText::new("▶ Avvia Batch Adesso").color(Color32::GREEN).strong())
                 .min_size(egui::vec2(160.0, 32.0));
             if ui.add_enabled(has_plan && !app.is_running, start_btn).clicked() {
@@ -1061,7 +1055,7 @@ fn render_batch_presets(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
             });
         }
     });
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.add(egui::TextEdit::singleline(&mut app.batch_preset_name).hint_text("nome del preset").desired_width(180.0));
         let can_save = !app.batch_preset_name.trim().is_empty();
         if ui

@@ -19,23 +19,30 @@ pub fn card<R>(
     let visuals = ui.visuals();
     egui::Frame::new()
         .fill(visuals.window_fill)
-        .stroke(visuals.widgets.noninteractive.bg_stroke)
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::same(12))
+        .stroke(Stroke::new(1.0, visuals.widgets.noninteractive.bg_stroke.color.gamma_multiply(0.6)))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::same(16))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             add_contents(ui)
         })
 }
 
-/// Titolo di sezione: testo forte con barretta d'accento a sinistra.
+/// Titolo di sezione: Inter Medium, senza decorazioni.
 pub fn section_title(ui: &mut egui::Ui, text: &str) {
-    let acc = accent(ui);
-    ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(3.0, 16.0), egui::Sense::hover());
-        ui.painter().rect_filled(rect, CornerRadius::same(2), acc);
-        ui.label(RichText::new(text).strong().size(15.0));
-    });
+    ui.label(super::theme::medium(text, 15.5));
+}
+
+/// Riquadro senza cornice per raggruppare contenuti dentro una card.
+pub fn subtle_frame<R>(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui) -> R) -> InnerResponse<R> {
+    egui::Frame::new()
+        .fill(ui.visuals().extreme_bg_color.gamma_multiply(0.55))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add_contents(ui)
+        })
 }
 
 /// Titolo numerato di un passaggio ("1  Sorgente").
@@ -52,7 +59,7 @@ pub fn step_title(ui: &mut egui::Ui, n: u32, text: &str) {
             egui::FontId::proportional(12.5),
             on_acc,
         );
-        ui.label(RichText::new(text).strong().size(15.0));
+        ui.label(super::theme::medium(text, 15.5));
     });
 }
 
@@ -88,9 +95,11 @@ pub fn primary_button(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Res
     let fg = on_color(acc);
     ui.add_enabled(
         enabled,
-        egui::Button::new(RichText::new(text).strong().color(fg))
+        egui::Button::new(super::theme::medium(text, 14.5).color(fg))
             .fill(acc)
-            .min_size(egui::vec2(150.0, 34.0)),
+            .stroke(Stroke::NONE)
+            .corner_radius(CornerRadius::same(10))
+            .min_size(egui::vec2(150.0, 38.0)),
     )
 }
 
@@ -166,4 +175,27 @@ pub fn hex_to_rgb(hex: &str) -> [u8; 3] {
         }
     }
     [255, 255, 255]
+}
+
+/// Voce di un elenco di navigazione (testo allineato a sinistra, evidenziata
+/// se scelta, sfondo tenue al passaggio del mouse con breve transizione).
+pub fn list_item(ui: &mut egui::Ui, selected: bool, text: &str, width: f32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 36.0), egui::Sense::click());
+    let hov = ui.ctx().animate_bool_with_time(resp.id.with("hov"), resp.hovered() && !selected, 0.12);
+    let sel = ui.ctx().animate_bool_with_time(resp.id.with("sel"), selected, 0.18);
+    let acc = accent(ui);
+    if sel > 0.0 {
+        ui.painter().rect_filled(rect, CornerRadius::same(10), super::theme::accent_soft(ui, (46.0 * sel) as u8));
+    } else if hov > 0.0 {
+        ui.painter().rect_filled(rect, CornerRadius::same(10), ui.visuals().widgets.hovered.bg_fill.gamma_multiply(0.6 * hov));
+    }
+    let color = if selected { acc } else { ui.visuals().text_color() };
+    ui.painter().text(
+        rect.left_center() + egui::vec2(12.0, 0.0),
+        egui::Align2::LEFT_CENTER,
+        text,
+        egui::FontId::new(14.5, egui::FontFamily::Name(super::theme::MEDIUM.into())),
+        color,
+    );
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }

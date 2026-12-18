@@ -41,6 +41,8 @@ pub fn render(ctx: &egui::Context, app: &mut FfGuiApp) {
         .resizable(true)
         .collapsible(false)
         .default_size([760.0, 520.0])
+        .pivot(egui::Align2::CENTER_CENTER)
+        .default_pos(ctx.screen_rect().center())
         .max_height(ctx.screen_rect().height() * 0.85)
         .show(ctx, |ui| {
             ui.horizontal_top(|ui| {
@@ -56,13 +58,7 @@ pub fn render(ctx: &egui::Context, app: &mut FfGuiApp) {
                         (Page::Upscaling, "✨ Upscaling"),
                     ];
                     for (p, label) in pages {
-                        let r = ui.add_sized(
-                            [190.0, 32.0],
-                            egui::Button::new(RichText::new(label).strong())
-                                .selected(page == p)
-                                .wrap_mode(egui::TextWrapMode::Truncate),
-                        );
-                        if r.clicked() {
+                        if widgets::list_item(ui, page == p, label, 190.0).clicked() {
                             page = p;
                         }
                     }
