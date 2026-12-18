@@ -1,4 +1,4 @@
-# DPC 2.0 — prossima versione · interfaccia nuova
+# DPC 2.0 — v1.5.0 (18/12/2026) · interfaccia nuova
 
 ## ✨ Interfaccia rifatta
 - **Barra laterale** per Converti, Batch, Strumenti e Upscaling; si può ridurre a sole icone.
