@@ -1128,6 +1128,7 @@ version = "1.4.3"
 dependencies = [
  "eframe",
  "ffgui-core",
+ "png",
  "rfd",
  "serde",
  "serde_json",

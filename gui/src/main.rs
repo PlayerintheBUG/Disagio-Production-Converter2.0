@@ -2,16 +2,15 @@ mod app;
 mod ui;
 
 use app::{FfGuiApp, MainTab};
-use eframe::egui::{self, RichText};
+use eframe::egui;
 use std::time::Duration;
-use ui::widgets;
 
 fn main() -> eframe::Result<()> {
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1320.0, 860.0])
             .with_min_inner_size([1000.0, 660.0])
-            .with_title(concat!("ffgui ", env!("CARGO_PKG_VERSION"), " - FFmpeg GUI")),
+            .with_title(concat!("Disagio Production Converter ", env!("CARGO_PKG_VERSION"))),
         ..Default::default()
     };
 
@@ -66,145 +65,112 @@ impl eframe::App for FfGuiApp {
             }
         }
 
-        self.render_header(ctx);
-        ui::compare_view::render_window(ctx, self);
-
-        // Terminale/log di FFmpeg in basso, ridimensionabile. Nascosto nella
-        // scheda Upscaling, che ha un proprio log di Video2X.
-        if self.show_log_panel && self.active_tab != MainTab::Upscaling {
-            egui::TopBottomPanel::bottom("bottom_terminal_panel")
-                .resizable(true)
-                .min_height(150.0)
-                .max_height(ctx.screen_rect().height() * 0.45)
-                .default_height(220.0)
-                .frame(
-                    egui::Frame::side_top_panel(&ctx.style())
-                        .inner_margin(egui::Margin::symmetric(14, 8)),
-                )
-                .show(ctx, |ui| {
-                    ui::log_panel::render(ui, self);
-                });
+        // Cornice: barra laterale, pannello Log/Coda, barra del comando, avvisi.
+        ui::shell::render_nav(ctx, self);
+        if self.active_tab != MainTab::Upscaling {
+            ui::shell::render_dock(ctx, self);
+            ui::shell::render_command_bar(ctx, self);
         }
-
+        ui::shell::render_toast(ctx, self);
+        ui::compare_view::render_window(ctx, self);
         ui::settings_dialog::render(ctx, self);
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::central_panel(&ctx.style()).inner_margin(egui::Margin::same(14)))
-            .show(ctx, |ui| match self.active_tab {
-                MainTab::SingleFile => self.render_single_file(ui),
-                MainTab::Batch => ui::batch_dialog::render_batch_page(ui, self),
-                MainTab::Tools => ui::tools_panel::render(ui, self),
-                MainTab::Upscaling => ui::upscale_panel::render(ui, self),
+            .frame(egui::Frame::central_panel(&ctx.style()).inner_margin(egui::Margin::symmetric(26, 20)))
+            .show(ctx, |ui| {
+                // Cambio pagina: dissolvenza breve del contenuto.
+                let now = ctx.input(|i| i.time);
+                if self.active_tab != self.last_tab {
+                    self.last_tab = self.active_tab;
+                    self.tab_switch_time = now;
+                }
+                let t = ((now - self.tab_switch_time) / 0.18).clamp(0.0, 1.0) as f32;
+                if t < 1.0 {
+                    ctx.request_repaint();
+                }
+                ui.set_opacity(1.0 - (1.0 - t) * (1.0 - t));
+                match self.active_tab {
+                    MainTab::SingleFile => ui::convert_page::render(ui, self),
+                    MainTab::Batch => ui::batch_dialog::render_batch_page(ui, self),
+                    MainTab::Tools => ui::tools_panel::render(ui, self),
+                    MainTab::Upscaling => ui::upscale_panel::render(ui, self),
+                }
             });
+
+        debug_screenshot(ctx, self);
     }
 }
 
-impl FfGuiApp {
-    /// Barra superiore: marchio, navigazione a schede, azioni e notifiche.
-    fn render_header(&mut self, ctx: &egui::Context) {
-        let lbl_tagline = self.t("app.tagline");
-        let tabs = [
-            (MainTab::SingleFile, self.t("tab.single").to_string()),
-            (MainTab::Batch, self.t("tab.batch").to_string()),
-            (MainTab::Tools, self.t("tab.tools").to_string()),
-            (MainTab::Upscaling, {
-                let base = self.t("tab.upscaling");
-                match (self.upscale.running, self.upscale.percent) {
-                    (true, Some(p)) => format!("{}  ·  {:.0}%", base, p),
-                    (true, None) => format!("{}  ·  …", base),
-                    _ => base.to_string(),
-                }
-            }),
-        ];
-        let lbl_settings = self.t("btn.settings");
-        let lbl_term = if self.show_log_panel { self.t("btn.hide_terminal") } else { self.t("btn.show_terminal") };
-
-        let style = ctx.style();
-        let frame = egui::Frame::new()
-            .fill(style.visuals.window_fill)
-            .inner_margin(egui::Margin::symmetric(16, 10))
-            .stroke(egui::Stroke::new(1.0, style.visuals.widgets.noninteractive.bg_stroke.color));
-
-        egui::TopBottomPanel::top("top_header").frame(frame).show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                let acc = ui::theme::accent(ui);
-                ui.label(RichText::new("ffgui").strong().size(22.0).color(acc));
-                ui.label(RichText::new(concat!("v", env!("CARGO_PKG_VERSION"))).small().weak());
-                ui.label(RichText::new(lbl_tagline).small().weak());
-                ui.add_space(24.0);
-
-                for (tab, label) in tabs {
-                    let selected = self.active_tab == tab;
-                    let text = if selected {
-                        RichText::new(label).strong().color(ui::theme::on_color(acc))
-                    } else {
-                        RichText::new(label).strong()
-                    };
-                    let mut btn = egui::Button::new(text).min_size(egui::vec2(0.0, 32.0)).corner_radius(16);
-                    btn = if selected { btn.fill(acc) } else { btn.frame(false) };
-                    if ui.add(btn).clicked() && !selected {
-                        self.active_tab = tab;
-                        if tab == MainTab::Batch
-                            && self.batch_plan_v2.is_none()
-                            && !self.batch_settings.source.folder.as_os_str().is_empty()
-                        {
-                            self.trigger_batch_scan();
-                        }
-                    }
-                }
-
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button(lbl_settings).clicked() {
-                        self.show_settings_window = true;
-                    }
-                    if self.active_tab != MainTab::Upscaling
-                        && ui.add(egui::Button::new(lbl_term).selected(self.show_log_panel)).clicked()
-                    {
-                        self.show_log_panel = !self.show_log_panel;
-                    }
-                    if let Some((ref msg, time)) = self.toast_message {
-                        if time.elapsed() < Duration::from_secs(4) {
-                            ui.add_space(8.0);
-                            widgets::badge(ui, &format!("ℹ {}", msg), widgets::OK);
-                            ctx.request_repaint_after(Duration::from_millis(250));
-                        }
-                    }
-                });
-            });
-        });
+/// Solo per sviluppo: con FFGUI_SCREENSHOT=percorso.png salva uno screenshot
+/// della finestra dopo qualche fotogramma ed esce (FFGUI_TAB e FFGUI_OPEN
+/// scelgono pagina e file). Serve a controllare la grafica senza mouse.
+fn debug_screenshot(ctx: &egui::Context, app: &mut FfGuiApp) {
+    let Ok(path) = std::env::var("FFGUI_SCREENSHOT") else {
+        return;
+    };
+    let frame = ctx.cumulative_pass_nr();
+    if frame == 2 {
+        match std::env::var("FFGUI_TAB").as_deref() {
+            Ok("batch") => app.active_tab = MainTab::Batch,
+            Ok("tools") => app.active_tab = MainTab::Tools,
+            Ok("upscaling") => app.active_tab = MainTab::Upscaling,
+            _ => {}
+        }
+        if let Ok(f) = std::env::var("FFGUI_OPEN") {
+            app.open_file(std::path::PathBuf::from(f));
+        }
+        if std::env::var("FFGUI_NODOCK").is_ok() {
+            app.show_log_panel = false;
+        }
+        app.settings.ui_customize_open = std::env::var("FFGUI_CUSTOMIZE").is_ok();
+        if std::env::var("FFGUI_COLLAPSED").is_ok() {
+            app.nav_collapsed = true;
+        }
+        if std::env::var("FFGUI_SETTINGS").is_ok() {
+            app.show_settings_window = true;
+        }
+        if let Ok(t) = std::env::var("FFGUI_THEME") {
+            ui::theme::apply_theme(ctx, &t);
+        }
     }
-
-    /// Scheda File Singolo: tre colonne in card + comando live.
-    fn render_single_file(&mut self, ui: &mut egui::Ui) {
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                let gap = 12.0;
-                let total = ui.available_width() - 2.0 * gap;
-                let col1_w = (total * 0.29).max(260.0);
-                let col2_w = (total * 0.45).max(340.0);
-                let col3_w = (total - col1_w - col2_w).max(220.0);
-
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = gap;
-                    for (i, w) in [col1_w, col2_w, col3_w].into_iter().enumerate() {
-                        ui.allocate_ui_with_layout(
-                            egui::vec2(w, 360.0),
-                            egui::Layout::top_down(egui::Align::Min),
-                            |ui| {
-                                widgets::card(ui, |ui| match i {
-                                    0 => ui::stream_panel::render(ui, self),
-                                    1 => ui::controls_panel::render(ui, self),
-                                    _ => ui::queue_panel::render(ui, self),
-                                });
-                            },
-                        );
-                    }
-                });
-
-                ui.add_space(12.0);
-                ui::preview_panel::render(ui, self);
-            });
+    if frame == 40 {
+        if let Ok(g) = std::env::var("FFGUI_GOAL") {
+            use ui::convert_page::Goal;
+            let goal = match g.as_str() {
+                "share" => Goal::Share,
+                "web" => Goal::Web,
+                "edit" => Goal::Edit,
+                "audio" => Goal::AudioOnly,
+                _ => Goal::SameQuality,
+            };
+            ui::convert_page::apply_goal(app, goal);
+        }
+    }
+    ctx.request_repaint();
+    if frame == 90 {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+    }
+    let shot = ctx.input(|i| {
+        i.raw.events.iter().find_map(|e| match e {
+            egui::Event::Screenshot { image, .. } => Some(image.clone()),
+            _ => None,
+        })
+    });
+    if let Some(img) = shot {
+        let [w, h] = img.size;
+        let mut bytes = Vec::with_capacity(w * h * 4);
+        for p in &img.pixels {
+            bytes.extend_from_slice(&p.to_array());
+        }
+        if let Ok(file) = std::fs::File::create(&path) {
+            let mut enc = png::Encoder::new(std::io::BufWriter::new(file), w as u32, h as u32);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            if let Ok(mut wr) = enc.write_header() {
+                let _ = wr.write_image_data(&bytes);
+            }
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 }
 

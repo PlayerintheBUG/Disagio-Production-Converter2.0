@@ -173,10 +173,7 @@ pub fn render(ui: &mut egui::Ui, app: &mut FfGuiApp) {
             ui.add_space(6.0);
             for t in Tool::ALL {
                 let sel = app.tools.tool == t;
-                if ui
-                    .add_sized([220.0, 30.0], egui::Button::new(RichText::new(t.label()).strong()).selected(sel))
-                    .clicked()
-                    && !sel
+                if crate::ui::widgets::list_item(ui, sel, t.label(), 220.0).clicked() && !sel
                 {
                     app.tools.tool = t;
                     suggest_output(&mut app.tools);

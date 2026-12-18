@@ -44,6 +44,9 @@ pub struct AppSettings {
     /// Audio bitrate mode for the single-file panel
     #[serde(default)]
     pub audio_quality: AudioQualityMode,
+    /// Sezione «Personalizza» della pagina Converti aperta.
+    #[serde(default)]
+    pub ui_customize_open: bool,
     /// Trasparenza, animazioni e altre opzioni di elaborazione del pannello principale.
     #[serde(default)]
     pub processing: crate::model::ProcessingOptions,
@@ -123,6 +126,7 @@ impl Default for AppSettings {
             max_gpu_sessions: default_max_gpu_sessions(),
             video_quality: QualityMode::default(),
             audio_quality: AudioQualityMode::default(),
+            ui_customize_open: false,
             processing: Default::default(),
             theme: default_theme(),
             ui_language: default_ui_language(),

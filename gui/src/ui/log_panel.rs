@@ -1,57 +1,11 @@
 use crate::app::FfGuiApp;
-use eframe::egui::{self, Color32, ProgressBar, RichText};
+use eframe::egui::{self, Color32, RichText};
 use ffgui_core::model::StreamKind;
 
-pub fn render(ui: &mut egui::Ui, app: &mut FfGuiApp) {
-    ui.vertical(|ui| {
-        // Upper Control & Progress Bar
-        ui.horizontal(|ui| {
-            // Action buttons
-            if app.is_running {
-                if ui.button(RichText::new("⏹ Interrompi").color(Color32::RED).strong()).clicked() {
-                    app.cancel_current_job();
-                }
-            } else {
-                let can_start = app.input_path.is_some() && app.output_path.is_some();
-                if ui.add_enabled(can_start, egui::Button::new(RichText::new("▶ Avvia Codifica").color(Color32::GREEN).strong())).clicked() {
-                    app.start_current_job();
-                }
-
-                if ui.add_enabled(can_start, egui::Button::new(RichText::new("⏱ Prova 10s").strong())).clicked() {
-                    app.start_sample_test_job(10.0);
-                }
-            }
-
-            // Progress bar
-            if app.is_running && app.current_progress.is_none() {
-                let time_val = ui.input(|i| i.time);
-                let anim_pct = (time_val * 0.5).fract() as f32;
-                let mut label = "In corso...".to_string();
-                if let Some(time) = app.current_time_s {
-                    label = format!("{:.1}s", time);
-                }
-                if let Some(spd) = app.current_speed {
-                    label.push_str(&format!(" | {:.1}x", spd));
-                }
-                if let Some(fps) = app.current_fps {
-                    label.push_str(&format!(" | {:.0} fps", fps));
-                }
-                ui.add(ProgressBar::new(anim_pct).text(label).desired_width(280.0));
-            } else {
-                let pct = app.current_progress.unwrap_or(0.0) as f32 / 100.0;
-                let mut label = format!("{:.1}%", pct * 100.0);
-                if let Some(time) = app.current_time_s {
-                    label.push_str(&format!(" ({:.1}s)", time));
-                }
-                if let Some(spd) = app.current_speed {
-                    label.push_str(&format!(" | {:.1}x", spd));
-                }
-                if let Some(fps) = app.current_fps {
-                    label.push_str(&format!(" | {:.0} fps", fps));
-                }
-                ui.add(ProgressBar::new(pct).text(label).desired_width(280.0));
-            }
-
+/// Stato dell'ultima conversione (esito, codice d'uscita) con il pulsante
+/// "Riprova con CPU" quando una codifica GPU fallisce.
+pub fn render_status(ui: &mut egui::Ui, app: &mut FfGuiApp) {
+    ui.horizontal(|ui| {
             // Status indication
             if app.is_running {
                 ui.colored_label(Color32::from_rgb(100, 255, 150), RichText::new("⚫ In esecuzione...").strong());
@@ -99,33 +53,25 @@ pub fn render(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                         }
                     }
                 }
-            } else {
-                ui.colored_label(Color32::GRAY, "⚪ In attesa");
             }
         });
+}
 
-        ui.add_space(4.0);
-
+/// Terminale di ffmpeg: filtro, copia, righe colorate e rimedi a un clic.
+pub fn render_terminal(ui: &mut egui::Ui, app: &mut FfGuiApp) {
+    ui.vertical(|ui| {
         // Terminal Window Container
         egui::Frame::canvas(ui.style())
-            .fill(Color32::from_rgb(14, 15, 18))
-            .stroke(egui::Stroke::new(1.0, Color32::from_rgb(45, 48, 55)))
+            .fill(ui.visuals().extreme_bg_color)
+            .stroke(egui::Stroke::NONE)
+            .corner_radius(egui::CornerRadius::same(10))
             .inner_margin(0.0)
             .show(ui, |ui| {
                 // Terminal Header Bar
                 egui::Frame::NONE
-                    .fill(Color32::from_rgb(26, 28, 33))
-                    .inner_margin(egui::Margin::symmetric(8, 4))
+                    .inner_margin(egui::Margin::symmetric(10, 6))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            // Terminal dots
-                            ui.colored_label(Color32::from_rgb(255, 95, 87), "⚫");
-                            ui.colored_label(Color32::from_rgb(255, 189, 46), "⚫");
-                            ui.colored_label(Color32::from_rgb(39, 201, 63), "⚫");
-                            ui.add_space(4.0);
-                            ui.label(RichText::new("FFmpeg Terminal (stdout / stderr)").monospace().strong().color(Color32::from_rgb(220, 220, 225)));
-
-                            ui.add_space(8.0);
                             ui.label(RichText::new("🔍").color(Color32::GRAY));
                             ui.add(
                                 egui::TextEdit::singleline(&mut app.log_filter)
@@ -148,12 +94,12 @@ pub fn render(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                             }
 
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.button("🗑 Pulisci").clicked() {
+                                if ui.button("Pulisci").clicked() {
                                     app.logs.clear();
                                     app.exit_status = None;
                                 }
 
-                                if ui.button("📋 Copia log").clicked() {
+                                if ui.button("Copia log").clicked() {
                                     let full_log: String = if is_filtered {
                                         app.logs.iter()
                                             .filter(|(l, _)| l.to_lowercase().contains(&filter_lower))
@@ -171,8 +117,6 @@ pub fn render(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                             });
                         });
                     });
-
-                ui.separator();
 
                 // Terminal Body
                 let avail_h = (ui.available_height() - 8.0).max(140.0);
@@ -271,6 +215,7 @@ pub fn render(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                                                 Color32::from_rgb(100, 220, 255) // Cyan
                                             };
 
+                                            let color = crate::ui::preview_panel::readable(color, ui.visuals().dark_mode);
                                             ui.label(RichText::new(line).monospace().size(12.0).color(color));
                                         }
                                     }
@@ -279,6 +224,9 @@ pub fn render(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                         }
                     });
             });
+
+        // 4.4: Common Error Catalog with 1-Click Remediation
+        render_common_error_remediation(ui, app);
 
         // 4.4: Common Error Catalog with 1-Click Remediation
         render_common_error_remediation(ui, app);

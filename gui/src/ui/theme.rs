@@ -62,38 +62,91 @@ pub fn theme_visuals(theme_id: &str) -> Visuals {
     build(palette(theme_id))
 }
 
+/// Famiglia "medium" (Inter Medium) per titoli ed etichette importanti.
+pub const MEDIUM: &str = "medium";
+
+/// Carica Inter (interfaccia) e JetBrains Mono (comandi e log), inclusi nel
+/// programma. I font predefiniti di egui restano come riserva per emoji e
+/// simboli che Inter non ha.
+pub fn install_fonts(ctx: &egui::Context) {
+    use egui::{FontData, FontDefinitions};
+    use std::sync::Arc;
+    let mut fonts = FontDefinitions::default();
+    fonts.font_data.insert(
+        "inter".into(),
+        Arc::new(FontData::from_static(include_bytes!("../../assets/fonts/Inter-Regular.ttf"))),
+    );
+    fonts.font_data.insert(
+        "inter-medium".into(),
+        Arc::new(FontData::from_static(include_bytes!("../../assets/fonts/Inter-Medium.ttf"))),
+    );
+    fonts.font_data.insert(
+        "jetbrains".into(),
+        Arc::new(FontData::from_static(include_bytes!("../../assets/fonts/JetBrainsMono-Regular.ttf"))),
+    );
+    let fallback = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    if let Some(list) = fonts.families.get_mut(&FontFamily::Proportional) {
+        list.insert(0, "inter".into());
+    }
+    if let Some(list) = fonts.families.get_mut(&FontFamily::Monospace) {
+        list.insert(0, "jetbrains".into());
+    }
+    let mut medium = vec!["inter-medium".to_string()];
+    medium.extend(fallback);
+    fonts.families.insert(FontFamily::Name(MEDIUM.into()), medium);
+    ctx.set_fonts(fonts);
+}
+
+/// Testo con il peso "medio" (titoli, valori in evidenza).
+pub fn medium(text: impl Into<String>, size: f32) -> egui::RichText {
+    egui::RichText::new(text).family(FontFamily::Name(MEDIUM.into())).size(size)
+}
+
 /// Stile globale (tipografia e spaziature), indipendente dal tema.
 pub fn apply_style(ctx: &egui::Context) {
+    install_fonts(ctx);
     ctx.style_mut(|s| {
         s.text_styles = [
-            (
-                TextStyle::Heading,
-                FontId::new(19.0, FontFamily::Proportional),
-            ),
+            (TextStyle::Heading, FontId::new(20.0, FontFamily::Name(MEDIUM.into()))),
             (TextStyle::Body, FontId::new(14.0, FontFamily::Proportional)),
-            (
-                TextStyle::Button,
-                FontId::new(14.0, FontFamily::Proportional),
-            ),
-            (
-                TextStyle::Small,
-                FontId::new(11.5, FontFamily::Proportional),
-            ),
-            (
-                TextStyle::Monospace,
-                FontId::new(13.0, FontFamily::Monospace),
-            ),
+            (TextStyle::Button, FontId::new(14.0, FontFamily::Proportional)),
+            (TextStyle::Small, FontId::new(12.0, FontFamily::Proportional)),
+            (TextStyle::Monospace, FontId::new(13.0, FontFamily::Monospace)),
         ]
         .into();
-        s.spacing.item_spacing = egui::vec2(8.0, 7.0);
-        s.spacing.button_padding = egui::vec2(12.0, 5.0);
-        s.spacing.interact_size.y = 28.0;
+        s.spacing.item_spacing = egui::vec2(8.0, 8.0);
+        s.spacing.button_padding = egui::vec2(14.0, 6.0);
+        s.spacing.interact_size.y = 30.0;
         s.spacing.combo_height = 360.0;
-        s.spacing.window_margin = egui::Margin::same(14);
+        s.spacing.window_margin = egui::Margin::same(18);
         s.spacing.menu_margin = egui::Margin::same(8);
         s.spacing.indent = 16.0;
-        s.spacing.scroll = egui::style::ScrollStyle::solid();
+        s.spacing.scroll = egui::style::ScrollStyle::thin();
+        // Animazioni discrete: aperture e passaggi di stato brevi.
+        s.animation_time = 0.16;
     });
+}
+
+/// Testo attenuato del tema (didascalie, valori secondari).
+pub fn muted(ui: &egui::Ui) -> Color32 {
+    ui.visuals().weak_text_color()
+}
+
+/// Sfondo rialzato (card, popup).
+pub fn surface(ui: &egui::Ui) -> Color32 {
+    ui.visuals().window_fill
+}
+
+
+/// Bordo sottile del tema.
+pub fn hairline(ui: &egui::Ui) -> Color32 {
+    ui.visuals().widgets.noninteractive.bg_stroke.color
+}
+
+/// Fondo tenue tinto d'accento (selezioni, tessere scelte).
+pub fn accent_soft(ui: &egui::Ui, alpha: u8) -> Color32 {
+    let a = accent(ui);
+    Color32::from_rgba_unmultiplied(a.r(), a.g(), a.b(), alpha)
 }
 
 /// Colore del testo leggibile sopra un fondo del colore dato.
@@ -267,7 +320,9 @@ fn build(p: Palette) -> Visuals {
     } else {
         Visuals::light()
     };
-    let radius = CornerRadius::same(7);
+    let radius = CornerRadius::same(8);
+    // Bordi più leggeri: le sezioni si separano con lo spazio, non con le cornici.
+    let border = mix(p.panel, p.border, 0.75);
 
     v.panel_fill = p.panel;
     v.window_fill = p.surface;
@@ -275,9 +330,9 @@ fn build(p: Palette) -> Visuals {
     v.faint_bg_color = p.surface;
     v.code_bg_color = p.sunken;
     v.hyperlink_color = p.accent;
-    v.window_stroke = Stroke::new(1.0, p.border);
-    v.window_corner_radius = CornerRadius::same(12);
-    v.menu_corner_radius = CornerRadius::same(8);
+    v.window_stroke = Stroke::new(1.0, border);
+    v.window_corner_radius = CornerRadius::same(14);
+    v.menu_corner_radius = CornerRadius::same(10);
     v.window_shadow = Shadow {
         offset: [0, 8],
         blur: 24,
@@ -290,7 +345,10 @@ fn build(p: Palette) -> Visuals {
         spread: 0,
         color: Color32::from_black_alpha(if p.dark { 90 } else { 30 }),
     };
-    v.striped = true;
+    v.striped = false;
+    v.slider_trailing_fill = true;
+    v.handle_shape = egui::style::HandleShape::Circle;
+    v.indent_has_left_vline = false;
 
     let w = |bg: Color32, stroke: Stroke, fg: Color32| egui::style::WidgetVisuals {
         bg_fill: bg,
@@ -302,17 +360,17 @@ fn build(p: Palette) -> Visuals {
     };
     v.widgets = egui::style::Widgets {
         // Etichette, separatori, cornici: bordo sottile e testo normale.
-        noninteractive: w(p.surface, Stroke::new(1.0, p.border), p.text),
-        // Pulsanti a riposo: fondo pieno senza bordo vistoso.
+        noninteractive: w(p.surface, Stroke::new(1.0, border), p.text),
+        // Pulsanti a riposo: fondo pieno, bordo appena percettibile.
         inactive: w(
-            p.widget,
-            Stroke::new(1.0, mix(p.widget, p.border, 0.6)),
+            mix(p.surface, p.widget, 0.75),
+            Stroke::new(1.0, mix(p.surface, p.border, 0.55)),
             p.text,
         ),
-        // Hover: fondo più chiaro + bordo d'accento.
+        // Hover: fondo più chiaro, bordo che vira verso l'accento.
         hovered: w(
             p.widget_hover,
-            Stroke::new(1.0, mix(p.border, p.accent, 0.7)),
+            Stroke::new(1.0, mix(p.border, p.accent, 0.45)),
             p.text,
         ),
         // Premuto: fondo tinto d'accento. NB: il colore del testo "strong"
@@ -335,7 +393,8 @@ fn build(p: Palette) -> Visuals {
 /// Il dark originale di egui, con solo gli angoli del design comune.
 fn dark() -> Visuals {
     let mut v = Visuals::dark();
-    v.window_corner_radius = CornerRadius::same(12);
-    v.menu_corner_radius = CornerRadius::same(8);
+    v.window_corner_radius = CornerRadius::same(14);
+    v.menu_corner_radius = CornerRadius::same(10);
+    v.striped = false;
     v
 }
