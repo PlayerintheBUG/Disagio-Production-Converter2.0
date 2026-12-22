@@ -3,10 +3,14 @@
 
 use std::path::{Path, PathBuf};
 
-/// C'è già un file con questo nome? Per le serie numerate (`foto_%03d.jpg`) vale il primo.
+/// Quanti numeri di una serie si controllano: il programma ne scrive al massimo 50.
+const SERIES_LENGTH: u32 = 100;
+
+/// C'è già un file con questo nome? Una serie numerata (`foto_%03d.jpg`) è occupata se ne
+/// esiste anche un solo numero: il primo potrebbe essere stato cancellato, gli altri no.
 pub fn exists(path: &Path) -> bool {
     match path.to_string_lossy().split_once("%03d") {
-        Some((before, after)) => Path::new(&format!("{}001{}", before, after)).exists(),
+        Some((before, after)) => (1..=SERIES_LENGTH).any(|n| Path::new(&format!("{}{:03}{}", before, n, after)).exists()),
         None => path.exists(),
     }
 }
@@ -23,7 +27,7 @@ pub fn free_path(path: &Path, taken: impl Fn(&Path) -> bool) -> PathBuf {
         Some(ext) => format!("{} ({}).{}", base, n, ext.to_string_lossy()),
         None => format!("{} ({})", base, n),
     };
-    (count + 1..count + 10_000)
+    (count + 1..=u32::MAX)
         .map(|n| path.with_file_name(name(n)))
         .find(|p| !taken(p))
         .unwrap_or_else(|| path.to_path_buf())
@@ -66,11 +70,24 @@ mod tests {
     }
 
     #[test]
-    fn numbered_series_check_the_first_file() {
+    fn free_path_does_not_give_up() {
+        // Con moltissimi nomi occupati non deve mai tornare a quello di partenza
+        let first_free = 25_000;
+        let taken = |p: &Path| {
+            let name = p.file_name().unwrap().to_string_lossy().into_owned();
+            let n = name.strip_prefix("a (").and_then(|s| s.strip_suffix(").mkv")).and_then(|s| s.parse::<u32>().ok());
+            n.is_none_or(|n| n < first_free)
+        };
+        assert_eq!(free_path(Path::new("a.mkv"), taken), Path::new("a (25000).mkv"));
+    }
+
+    #[test]
+    fn numbered_series_check_every_file() {
         let dir = tempfile::tempdir().unwrap();
         let series = dir.path().join("film_%03d.jpg");
         assert!(!exists(&series));
-        std::fs::write(dir.path().join("film_001.jpg"), b"x").unwrap();
+        // la prima miniatura è stata cancellata, ma le altre ci sono ancora
+        std::fs::write(dir.path().join("film_002.jpg"), b"x").unwrap();
         assert!(exists(&series));
         assert_eq!(free_path(&series, exists), dir.path().join("film_%03d (2).jpg"));
     }
