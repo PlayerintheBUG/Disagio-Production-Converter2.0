@@ -63,6 +63,9 @@ pub struct AppSettings {
     /// Ultima configurazione usata nel pannello Upscaling (Video2X).
     #[serde(default)]
     pub video2x: crate::upscaler::Video2xOptions,
+    /// Motore di upscaling scelto e opzioni di ArtCNN e NVIDIA.
+    #[serde(default)]
+    pub upscale: crate::engines::UpscaleOptions,
 }
 
 fn default_theme() -> String {
@@ -132,6 +135,7 @@ impl Default for AppSettings {
             ui_language: default_ui_language(),
             video2x_path: None,
             video2x: crate::upscaler::Video2xOptions::default(),
+            upscale: crate::engines::UpscaleOptions::default(),
         }
     }
 }
@@ -277,6 +281,7 @@ impl Storage {
                 match serde_json::from_str::<AppSettings>(&content) {
                     Ok(mut settings) => {
                         crate::upscaler::normalize_options(&mut settings.video2x);
+                        crate::engines::normalize(&mut settings.upscale);
                         return settings;
                     }
                     Err(e) => {

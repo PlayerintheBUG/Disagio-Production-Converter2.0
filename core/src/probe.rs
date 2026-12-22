@@ -46,6 +46,22 @@ pub struct MediaStream {
     pub color_primaries: Option<String>,
     #[serde(default)]
     pub color_space: Option<String>,
+    /// Intervallo dei livelli: `tv` (limitato) o `pc` (pieno).
+    #[serde(default)]
+    pub color_range: Option<String>,
+    /// Frequenza esatta come frazione (es. 24000/1001), da `r_frame_rate` o,
+    /// se inaffidabile (video a frequenza variabile), da `avg_frame_rate`.
+    #[serde(default)]
+    pub frame_rate: Option<(u32, u32)>,
+    /// Rotazione in gradi da applicare per la visione (telefoni): 0, 90, 180, 270.
+    #[serde(default)]
+    pub rotation: u32,
+    /// Proporzioni del pixel se diverse da 1:1 (DVD, SVCD…).
+    #[serde(default)]
+    pub sample_aspect: Option<(u32, u32)>,
+    /// `true` se il video è interlacciato (DVD, TV, videocamere).
+    #[serde(default)]
+    pub interlaced: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -107,6 +123,11 @@ struct FfprobeStream {
     color_transfer: Option<String>,
     color_primaries: Option<String>,
     color_space: Option<String>,
+    color_range: Option<String>,
+    sample_aspect_ratio: Option<String>,
+    field_order: Option<String>,
+    #[serde(default)]
+    side_data_list: Vec<serde_json::Value>,
     #[serde(default)]
     disposition: Option<HashMap<String, i32>>,
     #[serde(default)]
@@ -135,6 +156,36 @@ fn parse_frame_rate(s: &str) -> Option<f64> {
         }
     }
     None
+}
+
+/// Legge una frazione `a/b` o `a:b` con termini positivi.
+fn parse_ratio(s: &str) -> Option<(u32, u32)> {
+    let (a, b) = s.split_once(['/', ':'])?;
+    let (a, b) = (a.trim().parse::<u32>().ok()?, b.trim().parse::<u32>().ok()?);
+    (a > 0 && b > 0).then_some((a, b))
+}
+
+/// Frequenza da usare quando serve un ritmo costante. `r_frame_rate` è quella
+/// giusta per quasi tutti i file, ma nei video a frequenza variabile può essere
+/// enorme (es. 90000/1): in quel caso vale la media.
+fn pick_frame_rate(r: Option<&str>, avg: Option<&str>) -> Option<(u32, u32)> {
+    let value = |f: (u32, u32)| f.0 as f64 / f.1 as f64;
+    let r = r.and_then(parse_ratio);
+    let avg = avg.and_then(parse_ratio);
+    match (r, avg) {
+        (Some(r), Some(a)) if value(r) > 121.0 && value(r) > value(a) * 1.5 => Some(a),
+        (Some(r), _) if value(r) <= 1000.0 => Some(r),
+        (_, a) => a,
+    }
+}
+
+/// Rotazione di visione (0/90/180/270) dalla matrice di visualizzazione.
+fn display_rotation(side_data: &[serde_json::Value]) -> u32 {
+    side_data
+        .iter()
+        .find_map(|d| d.get("rotation").and_then(|r| r.as_f64()))
+        .map(|deg| ((((-deg / 90.0).round() as i64) * 90).rem_euclid(360)) as u32)
+        .unwrap_or(0)
 }
 
 pub fn probe_file(path: &Path) -> Result<ProbeResult, ProbeError> {
@@ -268,6 +319,15 @@ pub fn probe_file_with_program(ffprobe_bin: &Path, path: &Path) -> Result<ProbeR
                 color_transfer: s.color_transfer,
                 color_primaries: s.color_primaries,
                 color_space: s.color_space,
+                color_range: s.color_range,
+                frame_rate: pick_frame_rate(s.r_frame_rate.as_deref(), s.avg_frame_rate.as_deref()),
+                rotation: display_rotation(&s.side_data_list),
+                sample_aspect: s
+                    .sample_aspect_ratio
+                    .as_deref()
+                    .and_then(parse_ratio)
+                    .filter(|(a, b)| a != b),
+                interlaced: matches!(s.field_order.as_deref(), Some("tt" | "bb" | "tb" | "bt")),
             }
         })
         .collect();
@@ -285,6 +345,25 @@ pub fn probe_file_with_program(ffprobe_bin: &Path, path: &Path) -> Result<ProbeR
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_pick_frame_rate() {
+        assert_eq!(pick_frame_rate(Some("24000/1001"), Some("24000/1001")), Some((24000, 1001)));
+        // frequenza variabile: r_frame_rate è la base dei tempi, non la frequenza
+        assert_eq!(pick_frame_rate(Some("90000/1"), Some("2997/100")), Some((2997, 100)));
+        assert_eq!(pick_frame_rate(Some("120/1"), Some("120/1")), Some((120, 1)));
+        assert_eq!(pick_frame_rate(Some("0/0"), Some("25/1")), Some((25, 1)));
+        assert_eq!(pick_frame_rate(None, Some("0/0")), None);
+    }
+
+    #[test]
+    fn test_display_rotation() {
+        let m = |r: f64| vec![serde_json::json!({"side_data_type": "Display Matrix", "rotation": r})];
+        assert_eq!(display_rotation(&m(-90.0)), 90);
+        assert_eq!(display_rotation(&m(90.0)), 270);
+        assert_eq!(display_rotation(&m(180.0)), 180);
+        assert_eq!(display_rotation(&[]), 0);
+    }
 
     #[test]
     fn test_probe_synthetic_file() {

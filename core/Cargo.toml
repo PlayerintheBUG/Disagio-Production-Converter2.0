@@ -13,4 +13,9 @@ regex = "1.10"
 libc = "0.2"
 tempfile = "3.10"
 walkdir = "2.5"
+# Componenti opzionali di upscaling: verifica (sha2) ed estrazione (flate2)
+flate2 = "1"
+sha2 = "0.10"
+# Librerie NVIDIA Video Super Resolution, caricate solo se installate
+libloading = "0.8"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
