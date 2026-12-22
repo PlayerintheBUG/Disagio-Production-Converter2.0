@@ -117,6 +117,19 @@ pub fn validate_job(job: &Job, catalog: &Catalog) -> Vec<ValidationIssue> {
         }
     }
 
+    // Foto RAW: il risultato avrebbe i colori sbagliati, meglio dirlo prima.
+    let input_ext = job.input.path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    if crate::batch::is_raw_ext(input_ext) {
+        issues.push(ValidationIssue::error(
+            None,
+            None,
+            format!(
+                "Le foto RAW (.{}) vanno prima sviluppate: ffmpeg ne sbaglierebbe i colori. Esportala in TIFF o JPEG con darktable, RawTherapee o Lightroom, poi convertila qui.",
+                input_ext.to_lowercase()
+            ),
+        ));
+    }
+
     // Input trim bounds
     if let Some(ss) = job.input.start_time {
         if ss < 0.0 || ss.is_nan() {
@@ -229,6 +242,13 @@ pub fn validate_job(job: &Job, catalog: &Catalog) -> Vec<ValidationIssue> {
         }
 
         match &stream.codec {
+            CodecConfig::Copy if stream.tiles.is_some() => {
+                issues.push(ValidationIssue::error(
+                    Some(i),
+                    None,
+                    "Questa foto è salvata a riquadri e non si può copiare così com'è: scegli un formato immagine",
+                ));
+            }
             CodecConfig::Copy => {
                 // Copy together with filters is invalid
                 if !stream.filters.is_empty() {

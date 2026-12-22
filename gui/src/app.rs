@@ -45,6 +45,19 @@ pub enum AppMode {
     Subtitles,
 }
 
+/// Che cosa contiene un file: decide gli obiettivi proposti e la modalità iniziale.
+pub fn kind_of_source(probe: &ProbeResult) -> AppMode {
+    let ext = probe.file.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let has = |k: StreamKind| probe.streams.iter().any(|s| s.kind == k);
+    if ffgui_core::batch::is_image_ext(ext) || has(StreamKind::Image) && !has(StreamKind::Audio) {
+        AppMode::Image
+    } else if has(StreamKind::Video) {
+        AppMode::Video
+    } else {
+        AppMode::Audio
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct StreamControlState {
     pub enabled: bool,
@@ -184,6 +197,8 @@ pub struct FfGuiApp {
     pub catalog: Catalog,
     pub settings: AppSettings,
     pub mode: AppMode,
+    /// Modalità da riprendere al prossimo video, se foto e audio l'hanno cambiata da soli.
+    mode_for_videos: Option<AppMode>,
     pub input_path: Option<PathBuf>,
     pub output_path: Option<PathBuf>,
     pub probe_result: Option<ProbeResult>,
@@ -348,6 +363,7 @@ impl FfGuiApp {
             catalog,
             settings,
             mode: AppMode::Video,
+            mode_for_videos: None,
             input_path: None,
             output_path: None,
             probe_result: None,
@@ -442,6 +458,28 @@ impl FfGuiApp {
         if self.mode == new_mode {
             return;
         }
+        self.mode_for_videos = None;
+        self.switch_mode(new_mode);
+    }
+
+    /// Sceglie la modalità adatta al file appena aperto: una foto non deve proporre un MKV.
+    /// Al video successivo si torna alla modalità che c'era prima.
+    fn adapt_mode_to(&mut self, source: AppMode) {
+        let previous = self.mode;
+        let wanted = match source {
+            AppMode::Image => AppMode::Image,
+            AppMode::Audio if previous != AppMode::Subtitles => AppMode::Audio,
+            AppMode::Audio => previous,
+            _ => self.mode_for_videos.take().unwrap_or(previous),
+        };
+        if source != AppMode::Video && wanted != previous && self.mode_for_videos.is_none() {
+            self.mode_for_videos = Some(previous);
+        }
+        self.switch_mode(wanted);
+    }
+
+    /// Imposta modalità, estensione, tracce attive e codec di partenza.
+    fn switch_mode(&mut self, new_mode: AppMode) {
         self.mode = new_mode;
 
         // 1. Update output extension according to mode
@@ -498,8 +536,15 @@ impl FfGuiApp {
             AppMode::Audio => {
                 for ctrl in &mut self.stream_controls {
                     if ctrl.kind == StreamKind::Audio && ctrl.codec_id == "copy" {
-                        if let Some(def_codec) = self.catalog.default_for_kind(StreamKind::Audio) {
-                            ctrl.change_codec(&def_codec.id, &self.catalog);
+                        // Un codec che stia nel file proposto (l'Opus predefinito non entra in un MP3)
+                        let codec = self
+                            .catalog
+                            .by_kind(StreamKind::Audio)
+                            .into_iter()
+                            .find(|c| c.containers.first().is_some_and(|f| f == ext))
+                            .map(|c| c.id.clone());
+                        if let Some(id) = codec {
+                            ctrl.change_codec(&id, &self.catalog);
                         }
                     }
                 }
@@ -551,14 +596,8 @@ impl FfGuiApp {
                                 .clone()
                                 .unwrap_or_else(|| path.parent().unwrap_or_else(|| Path::new(".")).to_path_buf());
 
-                            let ext = match self.mode {
-                                AppMode::Video | AppMode::Subtitles => "mkv",
-                                AppMode::Audio => "mp3",
-                                AppMode::Image => "webp",
-                            };
-
-                            let out_name = format!("{}_converted.{}", stem, ext);
-                            self.output_path = Some(parent.join(out_name));
+                            // L'estensione arriva subito dopo, con la modalità
+                            self.output_path = Some(parent.join(format!("{}_converted.mkv", stem)));
                         }
 
                         // Initialize stream controls
@@ -567,32 +606,7 @@ impl FfGuiApp {
                             .iter()
                             .map(|s| StreamControlState::new_default(s, &self.catalog))
                             .collect();
-
-                        // Apply mode-specific enabling
-                        let mode = self.mode;
-                        let mut first_video = false;
-                        for ctrl in &mut self.stream_controls {
-                            ctrl.enabled = match mode {
-                                AppMode::Video | AppMode::Subtitles => {
-                                    matches!(ctrl.kind, StreamKind::Video | StreamKind::Audio | StreamKind::Subtitle | StreamKind::CoverArt)
-                                }
-                                AppMode::Audio => {
-                                    matches!(ctrl.kind, StreamKind::Audio | StreamKind::CoverArt)
-                                }
-                                AppMode::Image => {
-                                    if ctrl.kind == StreamKind::Video || ctrl.kind == StreamKind::Image {
-                                        if !first_video {
-                                            first_video = true;
-                                            true
-                                        } else {
-                                            false
-                                        }
-                                    } else {
-                                        false
-                                    }
-                                }
-                            };
-                        }
+                        self.adapt_mode_to(kind_of_source(&probe));
 
                         self.probe_result = Some(probe);
                     }

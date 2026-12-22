@@ -257,7 +257,7 @@ impl SourceVideo {
             fps: v.frame_rate.unwrap_or((25, 1)),
             duration_s: probe.duration_s.or(v.duration_s),
             codec: v.codec_name.clone().unwrap_or_default(),
-            ten_bit: is_high_bit_depth(&pix_fmt),
+            ten_bit: crate::model::is_high_bit_depth(&pix_fmt),
             full_range: v.color_range.as_deref() == Some("pc") || pix_fmt.starts_with("yuvj"),
             pix_fmt,
             interlaced: v.interlaced,
@@ -317,13 +317,6 @@ impl SourceVideo {
         }
         s
     }
-}
-
-/// `true` per i formati oltre gli 8 bit per componente (yuv420p10le, p010le…).
-fn is_high_bit_depth(pix_fmt: &str) -> bool {
-    ["p9", "p10", "p12", "p14", "p16", "p010", "p012", "p016", "p210", "p410", "10le", "12le", "16le"]
-        .iter()
-        .any(|m| pix_fmt.contains(m))
 }
 
 /// `true` se la scheda NVIDIA sa decodificare il video lasciandolo in memoria

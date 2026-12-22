@@ -96,21 +96,7 @@ impl Goal {
 
 /// Che tipo di file è aperto, per proporre gli obiettivi giusti.
 fn source_kind(app: &FfGuiApp) -> Option<AppMode> {
-    let probe = app.probe_result.as_ref()?;
-    let ext = app
-        .input_path
-        .as_ref()
-        .and_then(|p| p.extension())
-        .map(|e| e.to_string_lossy().to_lowercase())
-        .unwrap_or_default();
-    if ffgui_core::model::is_image_ext(&ext) || probe.streams.iter().any(|s| s.kind == StreamKind::Image) && !probe.streams.iter().any(|s| s.kind == StreamKind::Audio) {
-        return Some(AppMode::Image);
-    }
-    if probe.streams.iter().any(|s| s.kind == StreamKind::Video) {
-        Some(AppMode::Video)
-    } else {
-        Some(AppMode::Audio)
-    }
+    app.probe_result.as_ref().map(crate::app::kind_of_source)
 }
 
 fn goals_for(kind: AppMode) -> &'static [Goal] {
@@ -311,6 +297,9 @@ fn render_file_header(ui: &mut egui::Ui, app: &mut FfGuiApp) {
         .and_then(|p| p.file_name())
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_default();
+    // Una foto non ha fotogrammi al secondo né durata (una GIF animata sì).
+    let is_photo = source_kind(app) == Some(AppMode::Image)
+        && !app.probe_result.as_ref().is_some_and(|p| p.streams.iter().any(ffgui_core::model::is_animated_source));
     let mut meta: Vec<String> = Vec::new();
     let mut tracks_n = 0;
     if let Some(p) = app.probe_result.as_ref() {
@@ -322,7 +311,7 @@ fn render_file_header(ui: &mut egui::Ui, app: &mut FfGuiApp) {
             if let Some(c) = &v.codec_name {
                 meta.push(c.to_uppercase());
             }
-            if let Some(f) = v.fps {
+            if let Some(f) = v.fps.filter(|_| !is_photo) {
                 meta.push(format!("{:.0} fps", f));
             }
         }
@@ -337,7 +326,7 @@ fn render_file_header(ui: &mut egui::Ui, app: &mut FfGuiApp) {
             };
             meta.push(format!("{}{}", a.codec_name.clone().unwrap_or_default().to_uppercase(), ch));
         }
-        if let Some(d) = p.duration_s {
+        if let Some(d) = p.duration_s.filter(|_| !is_photo) {
             meta.push(human_duration(d));
         }
     }

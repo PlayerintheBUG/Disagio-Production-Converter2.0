@@ -175,12 +175,19 @@ pub fn compare_frame(
     both.extend(in_before.iter().cloned());
 
     let scale = format!("scale={}:{}:flags=bicubic", w, h);
+    // Una foto a riquadri va ricomposta anche per il confronto.
+    let tiles = job.output.streams.iter().find_map(|s| s.tiles.as_ref());
+    let source = |input: usize| match tiles {
+        Some(grid) => format!("{},", grid.filter(input)),
+        None => format!("[{}:v]", input),
+    };
     let after = grab_rgba(ffmpeg, &in_after, &format!("[0:v]{},format=rgba", scale), w, h)?;
-    let before = grab_rgba(ffmpeg, &in_before, &format!("[0:v]{},format=rgba", scale), w, h)?;
+    let before = grab_rgba(ffmpeg, &in_before, &format!("{}{},format=rgba", source(0), scale), w, h)?;
     let colorize = if crate::catalog::has_ffmpeg_filter("pseudocolor") { ",pseudocolor=p=turbo" } else { "" };
     let heat_graph = format!(
-        "[0:v]{s},format=gbrp[a];[1:v]{s},format=gbrp[b];[a][b]blend=all_mode=difference,format=gray,lut=c0='clip(val*8,0,255)'{c},format=rgba",
+        "[0:v]{s},format=gbrp[a];{src}{s},format=gbrp[b];[a][b]blend=all_mode=difference,format=gray,lut=c0='clip(val*8,0,255)'{c},format=rgba",
         s = scale,
+        src = source(1),
         c = colorize
     );
     let heatmap = grab_rgba(ffmpeg, &both, &heat_graph, w, h)?;
@@ -189,7 +196,7 @@ pub fn compare_frame(
     let mut cmd = Command::new(ffmpeg);
     cmd.args(["-hide_banner", "-nostdin", "-nostats"])
         .args(&both)
-        .args(["-filter_complex", &format!("[0:v]{s}[a];[1:v]{s}[b];[a][b]psnr", s = scale)])
+        .args(["-filter_complex", &format!("[0:v]{s}[a];{src}{s}[b];[a][b]psnr", s = scale, src = source(1))])
         .args(["-frames:v", "1", "-f", "null", "-"]);
     crate::hide_console_window(&mut cmd);
     let psnr_db = cmd.output().ok().and_then(|o| {

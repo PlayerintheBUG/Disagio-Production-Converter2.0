@@ -756,6 +756,18 @@ fn render_plan_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
             );
         }
 
+        if plan.raw_count > 0 {
+            crate::ui::widgets::callout(
+                ui,
+                crate::ui::widgets::WARN,
+                &format!(
+                    "{} foto RAW non verranno convertite: ffmpeg ne sbaglierebbe i colori. Esportale prima in TIFF o JPEG con darktable, RawTherapee o Lightroom.",
+                    plan.raw_count
+                ),
+            );
+            ui.add_space(4.0);
+        }
+
         if plan.items.is_empty() {
             ui.colored_label(crate::ui::widgets::WARN, "Nessun file da convertire per la sezione e le estensioni scelte.");
             return;

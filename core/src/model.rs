@@ -109,6 +109,9 @@ pub struct OutStream {
     /// Ingresso da cui proviene il flusso: 0 = file principale, ≥1 = `Output::extra_inputs`.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub input_index: usize,
+    /// Foto a riquadri da ricomporre prima di ogni altro filtro (HEIC degli iPhone).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tiles: Option<crate::probe::TileGrid>,
 }
 
 fn is_zero(v: &usize) -> bool {
@@ -124,6 +127,7 @@ impl OutStream {
             filters: Vec::new(),
             animated: false,
             input_index: 0,
+            tiles: None,
         }
     }
 
@@ -143,6 +147,7 @@ impl OutStream {
             filters: Vec::new(),
             animated: false,
             input_index: 0,
+            tiles: None,
         }
     }
 }
@@ -464,7 +469,14 @@ pub fn is_hdr_source(stream: &crate::probe::MediaStream) -> bool {
     matches!(stream.color_transfer.as_deref(), Some("smpte2084") | Some("arib-std-b67"))
 }
 
-/// Formato pixel a 10 bit con cui un encoder può conservare l'HDR (None = non può).
+/// `true` per i formati oltre gli 8 bit per componente (yuv420p10le, p010le…).
+pub fn is_high_bit_depth(pix_fmt: &str) -> bool {
+    ["p9", "p10", "p12", "p14", "p16", "p010", "p012", "p016", "p210", "p410", "10le", "12le", "16le"]
+        .iter()
+        .any(|m| pix_fmt.contains(m))
+}
+
+/// Formato pixel a 10 bit con cui un encoder può conservare HDR e sfumature (None = non può).
 pub fn hdr_pix_fmt(codec_id: &str) -> Option<&'static str> {
     match codec_id {
         "libx265" | "libsvtav1" | "libaom-av1" | "libvpx-vp9" => Some("yuv420p10le"),
@@ -519,6 +531,33 @@ pub fn apply_hdr(
     } else {
         Some(format!("{} convertito in SDR (tone mapping) per {}", kind, id))
     }
+}
+
+/// Un video a 10 bit resta a 10 bit, se il nuovo codec lo permette: a 8 bit le sfumature
+/// (cieli, animazione) diventano gradini. Fuori da Auto vale il formato scelto dall'utente.
+/// Ritorna la riga di riepilogo per il log, se c'è qualcosa da dire.
+pub fn keep_bit_depth(out_stream: &mut OutStream, src: &crate::probe::MediaStream, auto: bool) -> Option<String> {
+    let CodecConfig::Encode { ref id, ref mut params } = out_stream.codec else {
+        return None; // copia: resta com'è
+    };
+    let source_is_deep = src.pix_fmt.as_deref().is_some_and(is_high_bit_depth);
+    // ProRes e DNxHR scelgono il formato col profilo; dopo il tone mapping si è già a 8 bit.
+    let tone_mapped = out_stream.filters.iter().any(|f| f == TONEMAP_FILTER);
+    if out_stream.kind != StreamKind::Video || !source_is_deep || tone_mapped || crate::quality::is_intra_codec(id) {
+        return None;
+    }
+    let chosen = params.get("pix_fmt").and_then(|v| v.as_str());
+    if chosen.is_some_and(is_high_bit_depth) {
+        return None;
+    }
+    let Some(deep) = hdr_pix_fmt(id) else {
+        return Some(format!("Video da 10 a 8 bit: {} qui lavora a 8 bit (per i 10 bit scegli HEVC, AV1 o VP9)", id));
+    };
+    if chosen.is_some() && !auto {
+        return None;
+    }
+    params.insert("pix_fmt".to_string(), serde_json::json!(deep));
+    Some("Video a 10 bit conservato".to_string())
 }
 
 /// La lingua della traccia è tra quelle indicate? (`ita,eng`; accetta anche `it`, `en`.)
@@ -624,13 +663,14 @@ pub fn is_image_ext(ext: &str) -> bool {
     matches!(ext, "jpg" | "jpeg" | "png" | "webp" | "bmp" | "tif" | "tiff" | "avif" | "gif" | "apng" | "jxl")
 }
 
-/// Applica trasparenza (colore di sfondo) e animazione a un flusso video/immagine in uscita.
+/// Applica trasparenza (colore di sfondo), animazione e riquadri a un flusso video/immagine in uscita.
 pub fn apply_image_options(
     out_stream: &mut OutStream,
     src: &crate::probe::MediaStream,
     out_ext: &str,
     opts: &ProcessingOptions,
 ) {
+    out_stream.tiles = src.tiles.clone();
     let CodecConfig::Encode { ref id, .. } = out_stream.codec else {
         return;
     };

@@ -13,6 +13,10 @@ pub enum ProbeError {
     ProcessFailed(i32, String),
     #[error("Failed to parse ffprobe json output: {0}")]
     Json(#[from] serde_json::Error),
+    /// Foto HEIC/AVIF a riquadri senza le informazioni per ricomporla: convertirla
+    /// darebbe solo un angolo.
+    #[error("foto a riquadri che questa versione di ffmpeg non sa ricomporre: serve ffmpeg 7.1 o successivo")]
+    TiledPhoto,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -62,6 +66,59 @@ pub struct MediaStream {
     /// `true` se il video è interlacciato (DVD, TV, videocamere).
     #[serde(default)]
     pub interlaced: bool,
+    /// Foto divisa in riquadri (HEIC degli iPhone): larghezza e altezza qui sopra sono
+    /// quelle della foto intera.
+    #[serde(default)]
+    pub tiles: Option<TileGrid>,
+}
+
+/// Come ricomporre una foto salvata a riquadri: in HEIC e AVIF ogni riquadro è un flusso
+/// a sé, e convertire solo il primo darebbe un angolo della foto.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TileGrid {
+    pub tiles: Vec<Tile>,
+    /// Zona da tenere dopo aver accostato i riquadri: larghezza, altezza, x, y.
+    pub crop: (u32, u32, u32, u32),
+    /// Filtri che raddrizzano la foto (es. `transpose=clock`); vuoto se è già dritta.
+    #[serde(default)]
+    pub orientation: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tile {
+    pub stream_index: usize,
+    pub x: u32,
+    pub y: u32,
+}
+
+impl TileGrid {
+    /// Filtri ffmpeg che ricompongono la foto dai riquadri dell'ingresso `input`
+    /// (per `-filter_complex`; in coda si possono aggiungere altri filtri).
+    pub fn filter(&self, input: usize) -> String {
+        let mut f: String = self.tiles.iter().map(|t| format!("[{}:{}]", input, t.stream_index)).collect();
+        // xstack vuole almeno due ingressi
+        if self.tiles.len() > 1 {
+            let layout: Vec<String> = self.tiles.iter().map(|t| format!("{}_{}", t.x, t.y)).collect();
+            f.push_str(&format!("xstack=inputs={}:layout={},", self.tiles.len(), layout.join("|")));
+        }
+        let (w, h, x, y) = self.crop;
+        f.push_str(&format!("crop={}:{}:{}:{}", w, h, x, y));
+        if !self.orientation.is_empty() {
+            f.push(',');
+            f.push_str(&self.orientation);
+        }
+        f
+    }
+
+    /// Dimensioni della foto come si vede (già raddrizzata).
+    pub fn size(&self) -> (u32, u32) {
+        let (w, h, _, _) = self.crop;
+        if self.orientation.starts_with("transpose") {
+            (h, w)
+        } else {
+            (w, h)
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -101,6 +158,50 @@ struct FfprobeOutput {
     streams: Vec<FfprobeStream>,
     #[serde(default)]
     format: Option<FfprobeFormat>,
+}
+
+/// Gruppi di flussi (ffprobe 7 e successivi): servono per le foto a riquadri.
+#[derive(Deserialize)]
+struct FfprobeGroups {
+    #[serde(default)]
+    stream_groups: Vec<FfprobeGroup>,
+}
+
+#[derive(Deserialize)]
+struct FfprobeGroup {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    #[serde(default)]
+    components: Vec<FfprobeTileGrid>,
+    #[serde(default)]
+    disposition: Option<HashMap<String, i32>>,
+    #[serde(default)]
+    side_data_list: Vec<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+struct FfprobeTileGrid {
+    #[serde(default)]
+    width: u32,
+    #[serde(default)]
+    height: u32,
+    #[serde(default)]
+    horizontal_offset: u32,
+    #[serde(default)]
+    vertical_offset: u32,
+    #[serde(default)]
+    subcomponents: Vec<FfprobeTile>,
+    #[serde(default)]
+    side_data_list: Vec<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+struct FfprobeTile {
+    stream_index: usize,
+    #[serde(default)]
+    tile_horizontal_offset: u32,
+    #[serde(default)]
+    tile_vertical_offset: u32,
 }
 
 #[derive(Deserialize)]
@@ -188,8 +289,94 @@ fn display_rotation(side_data: &[serde_json::Value]) -> u32 {
         .unwrap_or(0)
 }
 
+/// Filtri che applicano la matrice di visualizzazione (rotazione e specchiatura), con le
+/// stesse regole di ffmpeg. ffprobe la scrive come testo: tre righe `0000000N: a b c`.
+fn orientation_filters(side_data: &[serde_json::Value]) -> String {
+    let Some(text) = side_data.iter().find_map(|d| d.get("displaymatrix").and_then(|m| m.as_str())) else {
+        return String::new();
+    };
+    let m: Vec<f64> = text
+        .lines()
+        .filter_map(|l| l.split_once(':'))
+        .flat_map(|(_, row)| row.split_whitespace().filter_map(|n| n.parse::<f64>().ok()).collect::<Vec<_>>())
+        .collect();
+    if m.len() < 9 || (m[0] == 0.0 && m[3] == 0.0) || (m[1] == 0.0 && m[4] == 0.0) {
+        return String::new();
+    }
+    let (sx, sy) = (m[0].hypot(m[3]), m[1].hypot(m[4]));
+    let degrees = (m[1] / sy).atan2(m[0] / sx).to_degrees().round() as i64;
+    let mirrored_v = m[4] < 0.0;
+    match degrees.rem_euclid(360) {
+        90 => (if m[3] > 0.0 { "transpose=cclock_flip" } else { "transpose=clock" }).to_string(),
+        270 => (if m[3] < 0.0 { "transpose=clock_flip" } else { "transpose=cclock" }).to_string(),
+        180 => match (m[0] < 0.0, mirrored_v) {
+            (true, true) => "hflip,vflip".to_string(),
+            (true, false) => "hflip".to_string(),
+            (false, true) => "vflip".to_string(),
+            _ => String::new(),
+        },
+        0 if mirrored_v => "vflip".to_string(),
+        _ => String::new(),
+    }
+}
+
+/// La griglia della foto principale, se il file è fatto a riquadri.
+fn main_tile_grid(groups: Vec<FfprobeGroup>) -> Option<TileGrid> {
+    groups
+        .into_iter()
+        .filter(|g| g.kind.as_deref() == Some("Tile Grid"))
+        .filter_map(|g| {
+            let is_main = g.disposition.as_ref().and_then(|d| d.get("default")) == Some(&1);
+            let c = g.components.into_iter().find(|c| !c.subcomponents.is_empty() && c.width > 0 && c.height > 0)?;
+            let mut orientation = orientation_filters(&g.side_data_list);
+            if orientation.is_empty() {
+                orientation = orientation_filters(&c.side_data_list);
+            }
+            let grid = TileGrid {
+                tiles: c
+                    .subcomponents
+                    .iter()
+                    .map(|t| Tile { stream_index: t.stream_index, x: t.tile_horizontal_offset, y: t.tile_vertical_offset })
+                    .collect(),
+                crop: (c.width, c.height, c.horizontal_offset, c.vertical_offset),
+                orientation,
+            };
+            Some((is_main, c.width as u64 * c.height as u64, grid))
+        })
+        // La principale; senza indicazione, la più grande (le altre sono mappe di profondità o HDR).
+        .max_by_key(|(is_main, area, _)| (*is_main, *area))
+        .map(|(_, _, grid)| grid)
+}
+
+/// Riunisce i riquadri in un'unica traccia grande come la foto intera, messa per prima.
+fn merge_tiles(streams: &mut Vec<MediaStream>, grid: TileGrid) {
+    let Some(first) = grid.tiles.first().map(|t| t.stream_index) else {
+        return;
+    };
+    let Some(mut photo) = streams.iter().find(|s| s.index == first).cloned() else {
+        return;
+    };
+    let (w, h) = grid.size();
+    photo.width = Some(w);
+    photo.height = Some(h);
+    photo.rotation = 0;
+    photo.nb_frames = Some(1);
+    photo.bit_rate = None;
+    streams.retain(|s| !grid.tiles.iter().any(|t| t.stream_index == s.index));
+    photo.tiles = Some(grid);
+    streams.insert(0, photo);
+}
+
 pub fn probe_file(path: &Path) -> Result<ProbeResult, ProbeError> {
     probe_file_with_program(Path::new("ffprobe"), path)
+}
+
+fn probe_tile_grid(ffprobe_bin: &Path, path: &Path) -> Option<TileGrid> {
+    let mut cmd = Command::new(ffprobe_bin);
+    crate::hide_console_window(&mut cmd);
+    let o = cmd.args(["-v", "error", "-print_format", "json", "-show_stream_groups", "-i"]).arg(path).output().ok()?;
+    let parsed: FfprobeGroups = serde_json::from_slice(&o.stdout).ok()?;
+    main_tile_grid(parsed.stream_groups)
 }
 
 pub fn probe_file_with_program(ffprobe_bin: &Path, path: &Path) -> Result<ProbeResult, ProbeError> {
@@ -232,7 +419,17 @@ pub fn probe_file_with_program(ffprobe_bin: &Path, path: &Path) -> Result<ProbeR
         }
     }
 
-    let streams = parsed
+    let flag = |s: &FfprobeStream, name: &str| s.disposition.as_ref().and_then(|d| d.get(name)) == Some(&1);
+    let is_video = |s: &FfprobeStream| s.codec_type.as_deref() == Some("video");
+    // I riquadri di una foto sono flussi «dipendenti» da un gruppo.
+    let dependent: Vec<usize> = parsed.streams.iter().filter(|s| is_video(s) && flag(s, "dependent")).map(|s| s.index).collect();
+    // Nelle foto HEIC/AVIF la principale può non essere la prima (miniature, mappe HDR).
+    let still_file = path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        ["heic", "heif", "hif", "avif"].iter().any(|x| e.eq_ignore_ascii_case(x))
+    });
+    let main_photo = parsed.streams.iter().find(|s| still_file && is_video(s) && flag(s, "default")).map(|s| s.index);
+
+    let mut streams: Vec<MediaStream> = parsed
         .streams
         .into_iter()
         .map(|s| {
@@ -328,9 +525,22 @@ pub fn probe_file_with_program(ffprobe_bin: &Path, path: &Path) -> Result<ProbeR
                     .and_then(parse_ratio)
                     .filter(|(a, b)| a != b),
                 interlaced: matches!(s.field_order.as_deref(), Some("tt" | "bb" | "tb" | "bt")),
+                tiles: None,
             }
         })
         .collect();
+
+    let videos = streams.iter().filter(|s| matches!(s.kind, StreamKind::Video | StreamKind::CoverArt)).count();
+    let grid = if !dependent.is_empty() || (still_file && videos > 1) { probe_tile_grid(ffprobe_bin, path) } else { None };
+    if let Some(grid) = grid {
+        merge_tiles(&mut streams, grid);
+        // I riquadri rimasti sono di immagini accessorie: da soli non servono a nulla.
+        streams.retain(|s| s.tiles.is_some() || !dependent.contains(&s.index));
+    } else if still_file && !dependent.is_empty() {
+        return Err(ProbeError::TiledPhoto);
+    } else if let Some(i) = main_photo.and_then(|m| streams.iter().position(|s| s.index == m)) {
+        streams[..=i].rotate_right(1);
+    }
 
     Ok(ProbeResult {
         file: path.to_path_buf(),
@@ -363,6 +573,50 @@ mod tests {
         assert_eq!(display_rotation(&m(90.0)), 270);
         assert_eq!(display_rotation(&m(180.0)), 180);
         assert_eq!(display_rotation(&[]), 0);
+    }
+
+    #[test]
+    fn test_orientation_filters() {
+        // Come le scrive ffprobe; i filtri sono quelli che ffmpeg applica da solo.
+        let m = |a: i32, b: i32, c: i32, d: i32| {
+            let t = format!("\n00000000: {} {} 0\n00000001: {} {} 0\n00000002: 0 0 1073741824\n", a, b, c, d);
+            orientation_filters(&[serde_json::json!({"side_data_type": "Display Matrix", "displaymatrix": t})])
+        };
+        let one = 65536;
+        assert_eq!(m(one, 0, 0, one), "");
+        assert_eq!(m(0, one, -one, 0), "transpose=clock");
+        assert_eq!(m(0, -one, one, 0), "transpose=cclock");
+        assert_eq!(m(-one, 0, 0, -one), "hflip,vflip");
+        assert_eq!(m(-one, 0, 0, one), "hflip");
+        assert_eq!(m(one, 0, 0, -one), "vflip");
+        assert_eq!(m(0, one, one, 0), "transpose=cclock_flip");
+        assert_eq!(m(0, -one, -one, 0), "transpose=clock_flip");
+        assert_eq!(orientation_filters(&[]), "");
+    }
+
+    #[test]
+    fn test_tile_grid_filter() {
+        let tile = |stream_index, x, y| Tile { stream_index, x, y };
+        let mut g = TileGrid { tiles: vec![tile(0, 0, 0), tile(1, 512, 0)], crop: (1000, 500, 0, 0), orientation: String::new() };
+        assert_eq!(g.filter(0), "[0:0][0:1]xstack=inputs=2:layout=0_0|512_0,crop=1000:500:0:0");
+        assert_eq!(g.size(), (1000, 500));
+        g.orientation = "transpose=clock".into();
+        assert!(g.filter(1).starts_with("[1:0][1:1]xstack") && g.filter(1).ends_with(",transpose=clock"));
+        assert_eq!(g.size(), (500, 1000));
+        // un solo riquadro: niente xstack
+        g.tiles.truncate(1);
+        assert_eq!(g.filter(0), "[0:0]crop=1000:500:0:0,transpose=clock");
+    }
+
+    #[test]
+    fn test_tiled_heic_is_one_whole_photo() {
+        // Foto 300x200 girata di 90°, salvata come fanno gli iPhone: 6 riquadri e una miniatura.
+        let photo = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/riquadri.heic");
+        let p = probe_file(&photo).expect("probe");
+        let v = &p.streams[0];
+        assert_eq!((v.width, v.height), (Some(200), Some(300)));
+        assert_eq!(v.tiles.as_ref().map(|t| t.tiles.len()), Some(6));
+        assert_eq!(p.streams.len(), 2, "restano la foto e la miniatura: {:?}", p.streams.iter().map(|s| s.index).collect::<Vec<_>>());
     }
 
     #[test]

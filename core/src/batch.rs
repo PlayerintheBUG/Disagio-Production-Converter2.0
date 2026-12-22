@@ -37,9 +37,18 @@ pub const AUDIO_EXTS: &[&str] = &[
 ];
 /// Estensioni riconosciute come immagini.
 pub const IMAGE_EXTS: &[&str] = &[
-    "jpg", "jpeg", "png", "webp", "bmp", "tiff", "tif", "gif", "tga", "dng", "raw", "cr2", "nef", "arw", "heic",
-    "heif", "avif", "jxl", "apng",
+    "jpg", "jpeg", "png", "webp", "bmp", "tiff", "tif", "gif", "tga", "heic", "heif", "hif", "avif", "jxl", "apng",
 ];
+/// Foto RAW delle fotocamere: ffmpeg non sa svilupparle (niente bilanciamento del bianco né
+/// profilo colore) e ne tirerebbe fuori immagini scure e con i colori sbagliati.
+pub const RAW_EXTS: &[&str] = &[
+    "dng", "raw", "cr2", "cr3", "crw", "nef", "nrw", "arw", "srf", "sr2", "raf", "rw2", "orf", "pef", "srw", "x3f",
+    "3fr", "iiq", "erf", "kdc", "dcr", "mrw", "rwl",
+];
+
+pub fn is_raw_ext(ext: &str) -> bool {
+    RAW_EXTS.iter().any(|e| e.eq_ignore_ascii_case(ext))
+}
 
 pub fn is_image_ext(ext: &str) -> bool {
     let e = ext.to_lowercase();
@@ -651,6 +660,7 @@ pub fn apply_quality_to_job(
     }
 
     if *video_mode == QualityMode::Manual {
+        summaries.extend(keep_bit_depths(job, probe, false));
         lift_nvenc_ceiling(job, probe);
         return summaries;
     }
@@ -690,7 +700,11 @@ pub fn apply_quality_to_job(
             };
             // setparams (metadati HDR) non altera l'immagine: non impedisce la copia.
             let only_metadata_filters = stream.filters.iter().all(|f| f.starts_with("setparams="));
-            if same_family && only_metadata_filters && fits_cap {
+            // H.264 si sceglie perché si legge ovunque, ma a 10 bit o 4:2:2 telefoni e TV non lo
+            // aprono: quello va ricodificato, non copiato.
+            let src_pix = src_v.and_then(|s| s.pix_fmt.as_deref()).unwrap_or("yuv420p");
+            let plays_everywhere = crate::quality::codec_family(id) != "h264" || matches!(src_pix, "yuv420p" | "yuvj420p" | "nv12");
+            if same_family && only_metadata_filters && fits_cap && plays_everywhere {
                 summaries.push(format!(
                     "Video → AUTO sorgente già in {} alla stessa risoluzione: copia senza perdita (nessuna ricodifica)",
                     src_codec
@@ -709,8 +723,24 @@ pub fn apply_quality_to_job(
         summaries.push(format!("Video ({}) → {}", id, resolved.summary));
     }
 
+    summaries.extend(keep_bit_depths(job, probe, matches!(video_mode, QualityMode::Auto(_))));
     lift_nvenc_ceiling(job, probe);
     summaries
+}
+
+/// Applica [`crate::model::keep_bit_depth`] a ogni traccia video ricodificata.
+fn keep_bit_depths(job: &mut Job, probe: Option<&crate::probe::ProbeResult>, auto: bool) -> Vec<String> {
+    let Some(probe) = probe else {
+        return Vec::new();
+    };
+    job.output
+        .streams
+        .iter_mut()
+        .filter_map(|s| {
+            let src = probe.stream_by_index(s.source_index)?;
+            crate::model::keep_bit_depth(s, src, auto)
+        })
+        .collect()
 }
 
 /// Dichiara a NVENC un tetto di bitrate adatto alla risoluzione quando si lavora
@@ -1186,7 +1216,7 @@ impl Default for DestSettings {
             keep_tree: true,
             naming_template: "{nome}".to_string(),
             collision_policy: CollisionPolicy::Rename,
-            copy_other_files: true,
+            copy_other_files: false,
         }
     }
 }
@@ -1347,6 +1377,9 @@ pub struct BatchPlan {
     /// File multimediali ignorati perché fuori dalla sezione scelta.
     #[serde(default)]
     pub out_of_scope_count: usize,
+    /// Foto RAW trovate: non si convertono (vedi [`RAW_EXTS`]).
+    #[serde(default)]
+    pub raw_count: usize,
 }
 
 pub fn plan_batch(
@@ -1370,6 +1403,7 @@ pub fn plan_batch(
     let mut other_count = 0;
     let mut skipped_count = 0;
     let mut out_of_scope_count = 0;
+    let mut raw_count = 0;
 
     let walker = WalkDir::new(src)
         .max_depth(if settings.source.recursive { usize::MAX } else { 1 })
@@ -1401,8 +1435,15 @@ pub fn plan_batch(
         let p = entry.path().to_path_buf();
         let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
 
-        // Check active extension filter
+        if is_raw_ext(&ext) {
+            raw_count += 1;
+        }
+
+        // Check active extension filter. I file non multimediali non sono tra le estensioni
+        // attive: con «copia anche gli altri file» vanno presi comunque.
+        let copied_as_is = settings.dest.copy_other_files && detect_media_kind(&p) == MediaKind::Other;
         if !settings.source.active_exts.is_empty()
+            && !copied_as_is
             && !settings.source.active_exts.iter().any(|allowed| allowed.eq_ignore_ascii_case(&ext))
         {
             continue;
@@ -1579,6 +1620,7 @@ pub fn plan_batch(
         other_count,
         skipped_count,
         out_of_scope_count,
+        raw_count,
     }
 }
 
@@ -2478,11 +2520,13 @@ mod profile_tests {
             None,
         );
 
-        assert_eq!(summaries.len(), 2);
+        // audio, video e i 10 bit conservati
+        assert_eq!(summaries.len(), 3, "{:?}", summaries);
         let v = &job.output.streams[0];
         let CodecConfig::Encode { params, .. } = &v.codec else {
             panic!("video encode atteso");
         };
+        assert_eq!(params.get("pix_fmt"), Some(&serde_json::json!("yuv420p10le")));
         // 4K60 a soli ~7,6 Mbps video (sorgente molto compressa): base 22, ris +2, fps +1,
         // sorgente +4 → 28 (somma limitata a +6); il limite "equivalente del sorgente"
         // alza fino a +8 → CRF 36. Mai più bit di quanti ne abbia il sorgente.
@@ -2686,6 +2730,127 @@ mod auto_batch_tests {
         let img = plan.items.iter().find(|i| i.media_kind == MediaKind::Image).unwrap();
         assert!(!img.is_copy_only);
         assert_eq!(img.output.extension().unwrap(), "webp");
+    }
+
+    /// Un sorgente a 10 bit non deve perdere sfumature con «stessa qualità».
+    #[test]
+    fn real_ten_bit_video_stays_ten_bit() {
+        let temp = tempfile::tempdir().unwrap();
+        let src = temp.path().join("hi10.mkv");
+        assert!(ffmpeg(&[
+            "-f", "lavfi", "-i", "gradients=s=320x240:r=10:d=1:n=3",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p10le", src.to_str().unwrap(),
+        ]));
+        let out = temp.path().join("out.mkv");
+        let lines = run_profile(&BatchProfile::archive_video(None), &src, &out);
+        let p = crate::probe::probe_file(&out).unwrap();
+        assert_eq!(p.streams[0].pix_fmt.as_deref(), Some("yuv420p10le"), "{:?}", lines);
+        // H.264 passa a 8 bit, perché a 10 telefoni e TV non lo leggono (nemmeno copiato), e lo dice.
+        let out = temp.path().join("out.mp4");
+        let lines = run_profile(&BatchProfile::compatible_video(None), &src, &out);
+        let p = crate::probe::probe_file(&out).unwrap();
+        assert_eq!(p.streams[0].pix_fmt.as_deref(), Some("yuv420p"));
+        assert!(lines.iter().any(|l| l.contains("da 10 a 8 bit")), "{:?}", lines);
+    }
+
+    #[test]
+    fn bit_depth_respects_the_user_outside_auto() {
+        use crate::model::StreamKind;
+        let probe = crate::probe::ProbeResult {
+            file: "in.mkv".into(),
+            duration_s: Some(10.0),
+            format_name: None,
+            bit_rate: None,
+            size_bytes: None,
+            streams: vec![crate::probe::MediaStream {
+                kind: StreamKind::Video,
+                codec_name: Some("vp9".into()),
+                width: Some(1920),
+                height: Some(1080),
+                fps: Some(24.0),
+                pix_fmt: Some("yuv420p10le".into()),
+                ..Default::default()
+            }],
+        };
+        let pix = |codec: &str, chosen: Option<&str>, mode: &QualityMode| {
+            let params = chosen.map(|c| ("pix_fmt".to_string(), serde_json::json!(c))).into_iter().collect();
+            let mut job = Job::new("in.mkv", "out.mkv");
+            job.output.streams.push(crate::model::OutStream::new_encode(StreamKind::Video, 0, codec, params));
+            apply_quality_to_job(&mut job, mode, &AudioQualityMode::Auto, Some(&probe), None);
+            let CodecConfig::Encode { params, .. } = &job.output.streams[0].codec else { panic!("copia inattesa") };
+            params.get("pix_fmt").and_then(|v| v.as_str()).map(str::to_string)
+        };
+        let auto = QualityMode::auto_default();
+        assert_eq!(pix("hevc_nvenc", None, &auto).as_deref(), Some("p010le"));
+        assert_eq!(pix("libsvtav1", None, &QualityMode::Manual).as_deref(), Some("yuv420p10le"));
+        assert_eq!(pix("hevc_nvenc", Some("yuv420p"), &auto).as_deref(), Some("p010le"), "Auto = stessa qualità");
+        assert_eq!(pix("hevc_nvenc", Some("yuv420p"), &QualityMode::Manual).as_deref(), Some("yuv420p"), "scelto a mano");
+        assert_eq!(pix("libx265", Some("yuv444p10le"), &auto).as_deref(), Some("yuv444p10le"));
+        assert_eq!(pix("h264_nvenc", None, &auto), None);
+    }
+
+    /// Foto da iPhone (HEIC a riquadri, girata): deve uscire intera e dritta, non un angolo.
+    #[test]
+    fn real_tiled_heic_becomes_a_whole_photo() {
+        let photo = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/riquadri.heic");
+        let temp = tempfile::tempdir().unwrap();
+        for fmt in ["png", "jpg", "webp"] {
+            let out = temp.path().join(format!("foto.{}", fmt));
+            run_profile(&BatchProfile::image_profile(fmt), &photo, &out);
+            let p = crate::probe::probe_file(&out).unwrap();
+            assert_eq!((p.streams[0].width, p.streams[0].height), (Some(200), Some(300)), "{}", fmt);
+        }
+        // I colori agli angoli dicono se i riquadri sono al loro posto e la rotazione è giusta:
+        // l'originale ha rosso, verde, blu, giallo; girato di 90° diventa blu, rosso, giallo, verde.
+        let raw = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-i", temp.path().join("foto.png").to_str().unwrap()])
+            .args(["-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+            .output()
+            .unwrap()
+            .stdout;
+        let pixel = |x: usize, y: usize| {
+            let i = (y * 200 + x) * 3;
+            (raw[i] as i32, raw[i + 1] as i32, raw[i + 2] as i32)
+        };
+        let corners = [
+            (pixel(8, 8), (40, 80, 230)),
+            (pixel(191, 8), (230, 40, 40)),
+            (pixel(8, 291), (240, 220, 40)),
+            (pixel(191, 291), (40, 200, 40)),
+        ];
+        for (got, want) in corners {
+            let distance = (got.0 - want.0).abs().max((got.1 - want.1).abs()).max((got.2 - want.2).abs());
+            assert!(distance < 25, "ottenuto {:?}, atteso {:?}", got, want);
+        }
+    }
+
+    #[test]
+    fn raw_photos_are_counted_but_not_converted() {
+        let temp = tempfile::tempdir().unwrap();
+        for f in ["a.jpg", "b.dng", "c.NEF", "d.srt"] {
+            std::fs::write(temp.path().join(f), b"x").unwrap();
+        }
+        let known = VIDEO_EXTS.iter().chain(AUDIO_EXTS).chain(IMAGE_EXTS).map(|e| e.to_string()).collect();
+        let mut settings = BatchSettings {
+            scope: BatchScope::Image,
+            source: SourceSettings { folder: temp.path().to_path_buf(), recursive: true, active_exts: known },
+            dest: DestSettings { copy_other_files: false, ..Default::default() },
+            profiles: [(MediaKind::Image, BatchProfile::default_image())].into(),
+            overrides: HashMap::new(),
+            run: RunOptions::default(),
+        };
+        let names = |plan: &BatchPlan| {
+            plan.items.iter().map(|i| i.input.file_name().unwrap().to_string_lossy().to_string()).collect::<Vec<_>>()
+        };
+        let plan = plan_batch(&settings, None);
+        assert_eq!(names(&plan), ["a.jpg"]);
+        assert_eq!(plan.raw_count, 2);
+        // Con «copia anche gli altri file» RAW e sottotitoli si copiano, intatti.
+        settings.dest.copy_other_files = true;
+        let plan = plan_batch(&settings, None);
+        assert_eq!(names(&plan), ["a.jpg", "b.dng", "c.NEF", "d.srt"]);
+        assert!(plan.items.iter().skip(1).all(|i| i.is_copy_only));
+        assert_eq!(plan.raw_count, 2);
     }
 
     #[test]
