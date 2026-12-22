@@ -70,6 +70,24 @@ impl StepKind {
             StepKind::FfmpegArgs { args, .. } => args.last().filter(|a| !a.starts_with('-')).map(PathBuf::from),
         }
     }
+
+    /// Cancella i file di lavoro che questo passaggio ha appena finito di usare (audio per
+    /// Whisper, trascrizione già inserita nel video, elenco dei file uniti).
+    pub fn discard_used_files(&self) {
+        match self {
+            StepKind::Transcribe(t) => crate::temp_files::discard(&t.audio_file),
+            StepKind::BurnSubtitles { srt, pipeline_id, .. } => {
+                let ext = srt.extension().and_then(|e| e.to_str()).unwrap_or("srt");
+                crate::temp_files::discard(&crate::backends::ffmpeg::FfmpegBackend::safe_subtitle_path(ext, pipeline_id));
+                crate::temp_files::discard(srt);
+            }
+            // L'ultimo argomento è il file appena scritto
+            StepKind::FfmpegArgs { args, .. } => {
+                args.iter().rev().skip(1).for_each(|a| crate::temp_files::discard(std::path::Path::new(a)));
+            }
+            StepKind::Ffmpeg(_) | StepKind::FfmpegTemplate { .. } => {}
+        }
+    }
 }
 
 /// Impostazioni di esecuzione condivise dagli elementi di uno stesso batch.

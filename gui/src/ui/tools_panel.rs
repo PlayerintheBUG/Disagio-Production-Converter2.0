@@ -493,7 +493,8 @@ fn render_merge(ui: &mut egui::Ui, app: &mut FfGuiApp) {
     let total: f64 = st.merge_probes.iter().filter_map(|p| p.duration_s).sum();
     if ui.add(egui::Button::new(RichText::new("▶ Unisci").strong()).min_size(egui::vec2(140.0, 32.0))).clicked() {
         let args = if copy {
-            let list = ffgui_core::storage::Storage::cache_dir().join(format!("concat_{}.txt", std::process::id()));
+            // Un elenco per ogni unione: con uno solo la seconda in coda cambierebbe la prima.
+            let list = ffgui_core::temp_files::new_path("concat_", "txt");
             let _ = std::fs::create_dir_all(ffgui_core::storage::Storage::cache_dir());
             if let Err(e) = std::fs::write(&list, tools::concat_list(&st.merge_inputs)) {
                 app.set_toast(format!("Impossibile scrivere l'elenco: {}", e));

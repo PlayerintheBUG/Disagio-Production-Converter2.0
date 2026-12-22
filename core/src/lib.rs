@@ -23,6 +23,7 @@ pub mod batch_log;
 pub mod verify;
 pub mod calibration;
 pub mod preview;
+pub mod temp_files;
 pub mod tools;
 
 /// Evita che i processi console figli (ffmpeg, ffprobe, python) aprano

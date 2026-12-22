@@ -241,6 +241,7 @@ fn debug_screenshot(ctx: &egui::Context, app: &mut FfGuiApp) {
     if frame == env_frame("FFGUI_ACTION_FRAME", 80) {
         match std::env::var("FFGUI_ACTION").as_deref() {
             Ok("convert") => app.start_current_job(),
+            Ok("subtitles") => app.start_subtitles_pipeline(),
             Ok("batch") => app.enqueue_batch_plan_v2(true),
             Ok("upscale") => ui::upscale_panel::start(app),
             Ok("install") => ui::upscale_engines::start_install(app),

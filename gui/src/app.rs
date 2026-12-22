@@ -427,6 +427,7 @@ impl FfGuiApp {
             new_preset_name: String::new(),
         };
         app.check_ffmpeg();
+        thread::spawn(ffgui_core::temp_files::clean_leftovers);
         app
     }
 
@@ -1986,6 +1987,7 @@ impl FfGuiApp {
             if let Some(id) = task.item_id {
                 if let Some(item) = self.queue.find_mut(id) {
                     if is_success {
+                        item.step.discard_used_files();
                         item.status = StepStatus::Finished;
                         item.progress = 100.0;
                         item.exit_code = Some(0);
