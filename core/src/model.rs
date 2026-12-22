@@ -168,6 +168,10 @@ pub struct Output {
     /// Ingressi aggiuntivi (es. immagine di copertina); gli OutStream li indicano con `input_index` ≥ 1.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_inputs: Vec<PathBuf>,
+    /// L'utente ha chiesto di sostituire il file che c'è già. Se no, a fine lavoro il
+    /// risultato prende un nome libero.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub overwrite: bool,
 }
 
 impl Output {
@@ -179,6 +183,7 @@ impl Output {
             metadata: Vec::new(),
             strip_metadata: false,
             extra_inputs: Vec::new(),
+            overwrite: false,
         }
     }
 }

@@ -124,6 +124,58 @@ pub fn render_nav(ctx: &egui::Context, app: &mut FfGuiApp) {
         });
 }
 
+/// Senza FFmpeg il programma non può convertire nulla: lo dice subito, con il comando per
+/// installarlo, invece di lasciar comparire errori di sistema.
+pub fn render_ffmpeg_missing(ui: &mut egui::Ui, app: &mut FfGuiApp) {
+    let Some(status) = app.ffmpeg_status.as_ref().filter(|s| !s.is_ready()) else {
+        return;
+    };
+    let missing = if status.ffmpeg.is_none() { "FFmpeg" } else { "ffprobe, che fa parte di FFmpeg" };
+    let command = ffgui_core::ffmpeg_status::install_command();
+    let color = crate::ui::widgets::ERR;
+    egui::Frame::new()
+        .fill(color.gamma_multiply(0.12))
+        .stroke(Stroke::new(1.0, color.gamma_multiply(0.5)))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::same(16))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(theme::medium(format!("Manca {}", missing), 16.0));
+            ui.label("È il motore che fa le conversioni: senza, il programma non può lavorare.");
+            ui.add_space(6.0);
+            if let Some(cmd) = command {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Per installarlo:");
+                    ui.label(RichText::new(cmd).monospace().strong());
+                    if ui.small_button("📋 Copia").clicked() {
+                        ui.ctx().copy_text(cmd.to_string());
+                        app.set_toast("Comando copiato");
+                    }
+                });
+            } else {
+                ui.label("Installalo con il gestore dei pacchetti del tuo sistema.");
+            }
+            if cfg!(windows) {
+                ui.label(RichText::new("Dopo l'installazione chiudi e riapri il programma.").weak());
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if ui.button("Ricontrolla").clicked() {
+                    app.check_ffmpeg();
+                }
+                if ui.button("Ce l'ho già: scegli dov'è…").clicked() {
+                    if let Some(file) = rfd::FileDialog::new().pick_file() {
+                        app.use_ffmpeg_at(file);
+                    }
+                }
+                if app.is_checking_ffmpeg() {
+                    ui.spinner();
+                }
+            });
+        });
+    ui.add_space(14.0);
+}
+
 /// Pannello in basso con Log e Coda, ridimensionabile e richiudibile. Va
 /// aggiunto prima della barra del comando, così la barra resta sopra.
 pub fn render_dock(ctx: &egui::Context, app: &mut FfGuiApp) {

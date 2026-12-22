@@ -124,7 +124,7 @@ pub fn validate_job(job: &Job, catalog: &Catalog) -> Vec<ValidationIssue> {
             None,
             None,
             format!(
-                "Le foto RAW (.{}) vanno prima sviluppate: ffmpeg ne sbaglierebbe i colori. Esportala in TIFF o JPEG con darktable, RawTherapee o Lightroom, poi convertila qui.",
+                "Questa è una foto RAW (.{}) e va prima sviluppata: ffmpeg ne sbaglierebbe i colori. Esportala in TIFF o JPEG con darktable, RawTherapee o Lightroom, poi convertila qui.",
                 input_ext.to_lowercase()
             ),
         ));
@@ -261,6 +261,16 @@ pub fn validate_job(job: &Job, catalog: &Catalog) -> Vec<ValidationIssue> {
             }
             CodecConfig::Encode { id, params } => {
                 if let Some(codec_def) = catalog.get_codec(id) {
+                    if !catalog.is_available(id) {
+                        issues.push(ValidationIssue::error(
+                            Some(i),
+                            None,
+                            format!(
+                                "Il tuo ffmpeg non ha «{}»: scegli un altro codec o installa una versione completa di ffmpeg",
+                                codec_def.label
+                            ),
+                        ));
+                    }
                     // Check container compatibility
                     if let Some(ref ext) = out_ext {
                         if !codec_def.containers.iter().any(|c| c.eq_ignore_ascii_case(ext)) {

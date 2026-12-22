@@ -3,6 +3,7 @@ mod ui;
 
 use app::{FfGuiApp, MainTab};
 use eframe::egui;
+use std::path::PathBuf;
 use std::time::Duration;
 
 fn main() -> eframe::Result<()> {
@@ -10,21 +11,59 @@ fn main() -> eframe::Result<()> {
     if let Some(code) = ffgui_core::nvvsr::run_worker_if_requested() {
         std::process::exit(code);
     }
+    let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
+    match args.first().map(String::as_str) {
+        Some("--version" | "-V") => {
+            println!("Disagio Production Converter {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Some("--help" | "-h") => {
+            println!("Uso: ffgui [FILE | CARTELLA]\n\nUn file si apre nella pagina Converti, una cartella nel Batch.");
+            return Ok(());
+        }
+        _ => {}
+    }
+    let files = startup_paths(&args);
     // Renderer: OpenGL (glow) di base; con FFGUI_RENDERER=wgpu si forza wgpu.
     // Se OpenGL 2+ non c'è (VM senza GPU, desktop remoto, driver vecchi) si
     // riprova con wgpu, che su Windows usa Direct3D 12 anche via software.
     let forced_wgpu = std::env::var("FFGUI_RENDERER").is_ok_and(|v| v.eq_ignore_ascii_case("wgpu"));
     let first = if forced_wgpu { eframe::Renderer::Wgpu } else { eframe::Renderer::Glow };
-    match run(first) {
+    match run(first, files.clone()) {
         Err(e) if first == eframe::Renderer::Glow => {
             eprintln!("OpenGL non disponibile ({e}); riprovo con wgpu (Direct3D/Vulkan)…");
-            run(eframe::Renderer::Wgpu)
+            run(eframe::Renderer::Wgpu, files)
         }
         other => other,
     }
 }
 
-fn run(renderer: eframe::Renderer) -> eframe::Result<()> {
+/// File e cartelle passati all'avvio: «Apri con» del gestore file, o trascinati sull'icona.
+/// Alcuni gestori file passano indirizzi `file://` invece dei percorsi.
+fn startup_paths(args: &[String]) -> Vec<PathBuf> {
+    args.iter()
+        .filter(|a| !a.starts_with('-'))
+        .map(|a| match a.strip_prefix("file://") {
+            Some(url) => PathBuf::from(percent_decode(url)),
+            None => std::path::absolute(a).unwrap_or_else(|_| PathBuf::from(a)),
+        })
+        .collect()
+}
+
+/// `Il%20mio%20video.mkv` → `Il mio video.mkv`
+fn percent_decode(text: &str) -> String {
+    let b = text.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = (b[i] == b'%').then(|| text.get(i + 1..i + 3)).flatten().and_then(|h| u8::from_str_radix(h, 16).ok());
+        out.push(hex.unwrap_or(b[i]));
+        i += if hex.is_some() { 3 } else { 1 };
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn run(renderer: eframe::Renderer, files: Vec<PathBuf>) -> eframe::Result<()> {
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1320.0, 860.0])
@@ -37,7 +76,11 @@ fn run(renderer: eframe::Renderer) -> eframe::Result<()> {
     eframe::run_native(
         "ffgui",
         native_options,
-        Box::new(|cc| Ok(Box::new(FfGuiApp::new(cc)))),
+        Box::new(move |cc| {
+            let mut app = FfGuiApp::new(cc);
+            app.open_startup_files(files);
+            Ok(Box::new(app))
+        }),
     )
 }
 
@@ -47,6 +90,7 @@ impl eframe::App for FfGuiApp {
         self.poll_runner_events();
         self.poll_probe();
         self.poll_gpu_detection();
+        self.poll_ffmpeg_status();
         self.poll_batch_scan();
         // Eventi di upscaling anche FUORI dalla sua tab: senza drain i canali
         // mpsc crescono illimitati e lo stato resta congelato.
@@ -57,6 +101,7 @@ impl eframe::App for FfGuiApp {
         if self.is_running
             || self.is_probing
             || self.is_detecting_gpu
+            || self.is_checking_ffmpeg()
             || self.rx_events.is_some()
             || !self.running_tasks.is_empty()
             || self.is_batch_scanning
@@ -72,9 +117,7 @@ impl eframe::App for FfGuiApp {
         let dropped = ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone()));
         if let Some(path) = dropped {
             if path.is_dir() {
-                self.batch_settings.source.folder = path;
-                self.active_tab = MainTab::Batch;
-                self.trigger_batch_scan();
+                self.open_folder(path);
             } else if self.active_tab == MainTab::Upscaling {
                 if !self.upscale.running {
                     let ffprobe = self.ffprobe_bin();
@@ -110,6 +153,7 @@ impl eframe::App for FfGuiApp {
                     ctx.request_repaint();
                 }
                 ui.set_opacity(1.0 - (1.0 - t) * (1.0 - t));
+                ui::shell::render_ffmpeg_missing(ui, self);
                 match self.active_tab {
                     MainTab::SingleFile => ui::convert_page::render(ui, self),
                     MainTab::Batch => ui::batch_dialog::render_batch_page(ui, self),
@@ -238,5 +282,22 @@ impl Drop for FfGuiApp {
     fn drop(&mut self) {
         self.upscale.shutdown();
         ui::upscale_panel::flush_settings(self);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn startup_paths_accept_what_file_managers_send() {
+        let args = |a: &[&str]| startup_paths(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(args(&["/video/Il mio film.mkv"]), [PathBuf::from("/video/Il mio film.mkv")]);
+        assert_eq!(args(&["file:///video/Il%20mio%20film%20%C3%A8.mkv"]), [PathBuf::from("/video/Il mio film è.mkv")]);
+        assert_eq!(args(&["--opzione", "/a.mkv", "/b.mkv"]).len(), 2);
+        assert!(args(&["film.mkv"])[0].is_absolute());
+        // un «%» che non è un codice resta com'è
+        assert_eq!(percent_decode("100%.mkv"), "100%.mkv");
+        assert_eq!(percent_decode("50%è.mkv"), "50%è.mkv");
     }
 }

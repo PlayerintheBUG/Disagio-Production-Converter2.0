@@ -7,7 +7,9 @@ use ffgui_core::batch::{
 };
 use ffgui_core::builder::CommandBuilder;
 use ffgui_core::catalog::Catalog;
+use ffgui_core::ffmpeg_status::FfmpegStatus;
 use ffgui_core::model::{CodecConfig, Job, OutStream, StreamKind};
+use ffgui_core::naming;
 use ffgui_core::probe::{MediaStream, ProbeResult};
 use ffgui_core::queue::{JobQueue, StepKind, StepStatus, TranscribeJob};
 use ffgui_core::runner::{Event, ProcessController, Runner};
@@ -49,7 +51,7 @@ pub enum AppMode {
 pub fn kind_of_source(probe: &ProbeResult) -> AppMode {
     let ext = probe.file.extension().and_then(|e| e.to_str()).unwrap_or("");
     let has = |k: StreamKind| probe.streams.iter().any(|s| s.kind == k);
-    if ffgui_core::batch::is_image_ext(ext) || has(StreamKind::Image) && !has(StreamKind::Audio) {
+    if ffgui_core::batch::is_image_ext(ext) || ffgui_core::batch::is_raw_ext(ext) || has(StreamKind::Image) && !has(StreamKind::Audio) {
         AppMode::Image
     } else if has(StreamKind::Video) {
         AppMode::Video
@@ -185,6 +187,8 @@ pub struct RunningTask {
     pub controller: ProcessController,
     pub rx: Receiver<Event>,
     pub part_file: Option<(PathBuf, PathBuf)>,
+    /// Sostituisci il file finale se c'è già (chiesto dall'utente).
+    pub overwrite: bool,
     pub uses_gpu: bool,
     pub progress: f64,
     pub speed: Option<f64>,
@@ -201,6 +205,8 @@ pub struct FfGuiApp {
     mode_for_videos: Option<AppMode>,
     pub input_path: Option<PathBuf>,
     pub output_path: Option<PathBuf>,
+    /// File esistente che l'utente ha accettato di sostituire (vedi [`FfGuiApp::final_output`]).
+    pub overwrite_ok: Option<PathBuf>,
     pub probe_result: Option<ProbeResult>,
     pub probe_error: Option<String>,
     pub stream_controls: Vec<StreamControlState>,
@@ -220,6 +226,10 @@ pub struct FfGuiApp {
 
     // Atomic output .part handling
     pub current_part_file: Option<(PathBuf, PathBuf)>,
+
+    /// ffmpeg e ffprobe: `None` finché il controllo non è finito.
+    pub ffmpeg_status: Option<FfmpegStatus>,
+    rx_ffmpeg_status: Option<Receiver<FfmpegStatus>>,
 
     // GPU detection
     pub gpu_detection: Option<GpuDetectionResult>,
@@ -313,18 +323,6 @@ impl FfGuiApp {
             ready_clone.store(ready, Ordering::SeqCst);
         });
 
-        let (tx_gpu, rx_gpu) = std::sync::mpsc::channel();
-        let ffmpeg_prog = settings
-            .ffmpeg_path
-            .as_ref()
-            .and_then(|p| p.to_str())
-            .unwrap_or("ffmpeg")
-            .to_string();
-        thread::spawn(move || {
-            let res = ffgui_core::backends::gpu::GpuBackend::detect_all(&ffmpeg_prog);
-            let _ = tx_gpu.send(res);
-        });
-
         let mut profiles = BTreeMap::new();
         profiles.insert(MediaKind::Video, BatchProfile::archive_video(None));
         profiles.insert(MediaKind::Audio, BatchProfile::default_audio());
@@ -358,7 +356,8 @@ impl FfGuiApp {
             },
         };
 
-        Self {
+        let settings_model = settings.preferred_whisper_model.clone();
+        let mut app = Self {
             active_tab: MainTab::SingleFile,
             catalog,
             settings,
@@ -366,20 +365,23 @@ impl FfGuiApp {
             mode_for_videos: None,
             input_path: None,
             output_path: None,
+            overwrite_ok: None,
             probe_result: None,
             probe_error: None,
             stream_controls: Vec::new(),
             start_time: None,
             duration: None,
-            subtitle_options: SubtitleOptions::default(),
+            subtitle_options: SubtitleOptions { model: settings_model, ..Default::default() },
             whisper_env_ready,
             is_whisper_setup_running: false,
             is_probing: false,
             rx_probe: None,
             current_part_file: None,
+            ffmpeg_status: None,
+            rx_ffmpeg_status: None,
             gpu_detection: None,
-            is_detecting_gpu: true,
-            rx_gpu_detection: Some(rx_gpu),
+            is_detecting_gpu: false,
+            rx_gpu_detection: None,
             show_settings_window: false,
             show_log_panel: true,
             upscale: crate::ui::upscale_panel::UpscaleState::new(),
@@ -423,6 +425,83 @@ impl FfGuiApp {
             toast_message: None,
             user_presets,
             new_preset_name: String::new(),
+        };
+        app.check_ffmpeg();
+        app
+    }
+
+    /// Controlla (in background) ffmpeg, i codificatori che ha e le schede video che sa usare.
+    /// Va rifatto quando si cambia ffmpeg nelle impostazioni.
+    pub fn check_ffmpeg(&mut self) {
+        let (ffmpeg, ffprobe) = (self.ffmpeg_bin(), self.ffprobe_bin());
+        ffgui_core::catalog::set_ffmpeg_program(&ffmpeg);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx_gpu, rx_gpu) = std::sync::mpsc::channel();
+        self.rx_ffmpeg_status = Some(rx);
+        self.rx_gpu_detection = Some(rx_gpu);
+        self.is_detecting_gpu = true;
+        thread::spawn(move || {
+            let _ = tx.send(ffgui_core::ffmpeg_status::check(&ffmpeg, &ffprobe));
+            let _ = tx_gpu.send(ffgui_core::backends::gpu::GpuBackend::detect_all(&ffmpeg.to_string_lossy()));
+        });
+    }
+
+    pub fn is_checking_ffmpeg(&self) -> bool {
+        self.rx_ffmpeg_status.is_some()
+    }
+
+    pub fn poll_ffmpeg_status(&mut self) {
+        let Some(status) = self.rx_ffmpeg_status.as_ref().and_then(|rx| rx.try_recv().ok()) else {
+            return;
+        };
+        self.rx_ffmpeg_status = None;
+        if !status.encoders.is_empty() {
+            self.catalog.set_available_encoders(&status.encoders);
+        }
+        // Un file aperto mentre ffmpeg mancava si rilegge appena torna disponibile.
+        let was_missing = self.ffmpeg_status.as_ref().is_some_and(|s| !s.is_ready());
+        let ready = status.is_ready();
+        self.ffmpeg_status = Some(status);
+        if was_missing && ready && self.probe_error.is_some() {
+            if let Some(path) = self.input_path.clone() {
+                self.open_file(path);
+            }
+        }
+    }
+
+    /// Usa il ffmpeg indicato dall'utente, con l'ffprobe che di solito gli sta accanto.
+    pub fn use_ffmpeg_at(&mut self, ffmpeg: PathBuf) {
+        let sibling = ffmpeg.with_file_name(if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" });
+        if sibling.is_file() {
+            self.settings.ffprobe_path = Some(sibling);
+        }
+        self.settings.ffmpeg_path = Some(ffmpeg);
+        let _ = Storage::save_settings(&self.settings);
+        self.check_ffmpeg();
+    }
+
+    /// Una cartella (trascinata, o passata all'avvio) va nel Batch.
+    pub fn open_folder(&mut self, folder: PathBuf) {
+        self.batch_settings.source.folder = folder;
+        self.active_tab = MainTab::Batch;
+        self.trigger_batch_scan();
+    }
+
+    /// Apre ciò che il gestore file ha passato all'avvio («Apri con»).
+    pub fn open_startup_files(&mut self, files: Vec<PathBuf>) {
+        let count = files.len();
+        let Some(first) = files.into_iter().next() else {
+            return;
+        };
+        if first.is_dir() {
+            self.open_folder(first);
+        } else if first.is_file() {
+            self.open_file(first);
+            if count > 1 {
+                self.set_toast(format!("Aperto il primo di {} file: per convertirne molti insieme usa il Batch", count));
+            }
+        } else {
+            self.set_toast(format!("File non trovato: {}", first.display()));
         }
     }
 
@@ -575,7 +654,7 @@ impl FfGuiApp {
 
         let ffprobe_prog = self.ffprobe_bin();
         thread::spawn(move || {
-            let res = ffgui_core::probe::probe_file_with_program(&ffprobe_prog, &path).map_err(|e| e.to_string());
+            let res = ffgui_core::probe::probe_file_with_program(&ffprobe_prog, &path).map_err(|e| e.message());
             let _ = tx.send(res);
         });
     }
@@ -611,7 +690,7 @@ impl FfGuiApp {
                         self.probe_result = Some(probe);
                     }
                     Err(e) => {
-                        self.probe_error = Some(format!("Errore analisi file ffprobe: {}", e));
+                        self.probe_error = Some(e);
                     }
                 }
             }
@@ -628,6 +707,27 @@ impl FfGuiApp {
         }
     }
 
+    /// File che i lavori in coda o in corso devono ancora scrivere.
+    pub fn pending_outputs(&self) -> Vec<PathBuf> {
+        let mut all = self.queue.pending_outputs();
+        all.extend(self.running_tasks.iter().filter_map(|t| t.part_file.as_ref().map(|(_, f)| f.clone())));
+        all
+    }
+
+    /// `path`, o il primo nome libero se quel file c'è già o sta per essere scritto.
+    pub fn free_output(&self, path: &Path) -> PathBuf {
+        let pending = self.pending_outputs();
+        naming::free_path(path, |p| naming::exists(p) || pending.iter().any(|q| q == p))
+    }
+
+    /// Dove finirà davvero il risultato della pagina Converti: mai sopra un file che c'è già,
+    /// se l'utente non l'ha chiesto.
+    pub fn final_output(&self) -> Option<PathBuf> {
+        let wanted = self.output_path.as_ref()?;
+        let replace = self.overwrite_ok.as_ref() == Some(wanted) && !self.pending_outputs().contains(wanted);
+        Some(if replace { wanted.clone() } else { self.free_output(wanted) })
+    }
+
     pub fn build_current_job(&self) -> Option<Job> {
         self.build_job_with_quality().map(|(job, _)| job)
     }
@@ -636,9 +736,10 @@ impl FfGuiApp {
     /// qualità applicata (modalità Preset/Fissa/Auto) per il log.
     pub fn build_job_with_quality(&self) -> Option<(Job, Vec<String>)> {
         let input_path = self.input_path.as_ref()?;
-        let output_path = self.output_path.as_ref()?;
+        let output_path = &self.final_output()?;
 
         let mut job = Job::new(input_path, output_path);
+        job.output.overwrite = self.overwrite_ok.as_ref() == Some(output_path);
         job.input.start_time = self.start_time;
         job.input.duration = self.duration;
 
@@ -879,6 +980,7 @@ impl FfGuiApp {
                     controller: controller.clone(),
                     rx,
                     part_file: Some((part_path, final_dest)),
+                    overwrite: job.output.overwrite,
                     uses_gpu,
                     progress: 0.0,
                     speed: None,
@@ -886,6 +988,7 @@ impl FfGuiApp {
                 };
                 self.running_tasks.push(task);
                 self.runner_controller = Some(controller);
+                self.overwrite_ok = None; // il consenso vale per una conversione sola
             }
             Err(e) => {
                 self.logs.push((format!("Errore avvio processo: {}", e), true));
@@ -948,6 +1051,7 @@ impl FfGuiApp {
                     controller: controller.clone(),
                     rx,
                     part_file: Some((part_path, final_dest)),
+                    overwrite: true, // la prova precedente non serve più
                     uses_gpu,
                     progress: 0.0,
                     speed: None,
@@ -1029,6 +1133,7 @@ impl FfGuiApp {
                     controller: ctrl,
                     rx,
                     part_file: Some((part_path, final_dest)),
+                    overwrite: job.output.overwrite,
                     uses_gpu,
                     progress: 0.0,
                     speed: None,
@@ -1044,6 +1149,7 @@ impl FfGuiApp {
                     controller: ctrl,
                     rx,
                     part_file: None,
+                    overwrite: false,
                     uses_gpu: false,
                     progress: 0.0,
                     speed: None,
@@ -1064,6 +1170,7 @@ impl FfGuiApp {
                     controller: ctrl,
                     rx,
                     part_file: None,
+                    overwrite: false,
                     uses_gpu: false,
                     progress: 0.0,
                     speed: None,
@@ -1105,6 +1212,7 @@ impl FfGuiApp {
                     controller: ctrl,
                     rx,
                     part_file: Some((part_path, final_dest)),
+                    overwrite: burn_job.output.overwrite,
                     uses_gpu,
                     progress: 0.0,
                     speed: None,
@@ -1112,6 +1220,7 @@ impl FfGuiApp {
                 })
             }
             StepKind::FfmpegTemplate { input, output, template, batch } => {
+                let overwrite = batch.overwrite;
                 let (part_path, final_dest) = {
                     let parent = output.parent().unwrap_or_else(|| Path::new("."));
                     let stem = output.file_stem().and_then(|s| s.to_str()).unwrap_or("output");
@@ -1371,6 +1480,7 @@ impl FfGuiApp {
                     controller,
                     rx,
                     part_file: Some((part_path, final_dest)),
+                    overwrite,
                     uses_gpu,
                     progress: 0.0,
                     speed: None,
@@ -1470,10 +1580,11 @@ impl FfGuiApp {
             return;
         };
 
-        let Some(output_path) = self.output_path.as_ref() else {
+        let (Some(wanted_output), Some(output_path)) = (self.output_path.as_ref(), self.final_output()) else {
             self.set_toast("Seleziona una destinazione di salvataggio");
             return;
         };
+        let output_path = &output_path;
 
         // Bug 3.1: Check if audio stream exists in input file
         if self.subtitle_options.custom_sub_file.is_none() {
@@ -1524,7 +1635,7 @@ impl FfGuiApp {
             let temp_wav = cache_dir.join(format!("sub_audio_{}.wav", pipeline_id));
 
             let srt_out = match self.subtitle_options.mode {
-                SubtitleMode::TranscribeOnly => output_path.with_extension("srt"),
+                SubtitleMode::TranscribeOnly => self.free_output(&wanted_output.with_extension("srt")),
                 _ => cache_dir.join(format!("sub_transcribed_{}.srt", pipeline_id)),
             };
 
@@ -1594,6 +1705,7 @@ impl FfGuiApp {
             }
             SubtitleMode::BurnIntoVideo => {
                 let mut burn_job = Job::new(input_path, output_path);
+                burn_job.output.overwrite = self.overwrite_ok.as_ref() == Some(output_path);
                 burn_job.input.start_time = self.start_time;
                 burn_job.input.duration = self.duration;
 
@@ -1652,6 +1764,7 @@ impl FfGuiApp {
             SubtitleMode::TranscribeOnly => {}
         }
 
+        self.overwrite_ok = None;
         self.set_toast("Pipeline sottotitoli accodata ed avviata!");
         self.start_queue();
     }
@@ -1835,6 +1948,12 @@ impl FfGuiApp {
                     if part_path.exists() {
                         if let Some(parent) = final_path.parent() {
                             let _ = std::fs::create_dir_all(parent);
+                        }
+                        // Se nel frattempo è comparso un file con quel nome, non lo si tocca.
+                        let wanted = final_path;
+                        let final_path = if task.overwrite { wanted.clone() } else { naming::free_path(&wanted, naming::exists) };
+                        if final_path != wanted {
+                            self.logs.push((format!("{} esiste già: salvato come {}", wanted.display(), final_path.display()), false));
                         }
                         if let Err(e) = std::fs::rename(&part_path, &final_path) {
                             self.logs.push((format!("Errore rinomina file definitivo: {}", e), true));
@@ -2078,6 +2197,7 @@ impl FfGuiApp {
                             ffgui_core::verify::QualityCheck::Off
                         },
                         profile_name: item.assigned_profile_name.clone(),
+                        overwrite: item.state == ffgui_core::batch::PlanState::ExistsOverwrite,
                     },
                 },
             );

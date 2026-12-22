@@ -2,6 +2,7 @@
 
 use crate::app::FfGuiApp;
 use eframe::egui::{self, Color32, RichText};
+use ffgui_core::naming;
 use ffgui_core::probe::ProbeResult;
 use ffgui_core::queue::StepKind;
 use ffgui_core::tools;
@@ -51,6 +52,8 @@ pub struct ToolsState {
     probe: Option<ProbeResult>,
     probe_error: Option<String>,
     output: Option<PathBuf>,
+    /// `output` è stato scelto nella finestra «Salva come», che chiede già conferma.
+    output_chosen: bool,
     start: f64,
     end: f64,
     precise: bool,
@@ -91,7 +94,20 @@ fn with_suffix(input: &Path, suffix: &str, ext: &str) -> PathBuf {
     input.with_file_name(format!("{}{}.{}", stem, suffix, ext))
 }
 
+/// Dove si salverà davvero: un nome proposto dal programma non copre mai un file che c'è
+/// già (il secondo taglio dello stesso video cancellerebbe il primo).
+fn final_output(st: &ToolsState, pending: &[PathBuf]) -> Option<PathBuf> {
+    let wanted = st.output.as_ref()?;
+    let queued = |p: &Path| pending.iter().any(|q| q == p);
+    Some(if st.output_chosen && !queued(wanted) {
+        wanted.clone()
+    } else {
+        naming::free_path(wanted, |p| naming::exists(p) || queued(p))
+    })
+}
+
 fn suggest_output(st: &mut ToolsState) {
+    st.output_chosen = false;
     let Some(input) = st.input.clone() else {
         return;
     };
@@ -214,6 +230,7 @@ fn render_single(ui: &mut egui::Ui, app: &mut FfGuiApp) {
     };
     let input = app.tools.input.clone().unwrap();
     let dur = app.tools.duration();
+    let pending = app.pending_outputs();
     let st = &mut app.tools;
     let mut changed_out = false;
 
@@ -330,7 +347,7 @@ fn render_single(ui: &mut egui::Ui, app: &mut FfGuiApp) {
     }
 
     ui.add_space(6.0);
-    if path_row(ui, "Salva come:", &st.output.clone()) {
+    if path_row(ui, "Salva come:", &final_output(st, &pending)) {
         let mut dlg = rfd::FileDialog::new();
         if let Some(o) = &st.output {
             if let Some(d) = o.parent() {
@@ -342,9 +359,10 @@ fn render_single(ui: &mut egui::Ui, app: &mut FfGuiApp) {
         }
         if let Some(p) = dlg.save_file() {
             st.output = Some(p);
+            st.output_chosen = true;
         }
     }
-    let Some(output) = st.output.clone() else {
+    let Some(output) = final_output(st, &pending) else {
         return;
     };
     ui.add_space(8.0);
@@ -393,11 +411,13 @@ fn render_single(ui: &mut egui::Ui, app: &mut FfGuiApp) {
     {
         let name = input.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         enqueue(app, format!("{}: {}", desc, name), args.unwrap(), dur_s);
+        app.tools.output_chosen = false;
     }
 }
 
 fn render_merge(ui: &mut egui::Ui, app: &mut FfGuiApp) {
     let ffprobe = app.ffprobe_bin();
+    let pending = app.pending_outputs();
     let st = &mut app.tools;
     ui.horizontal(|ui| {
         if ui.button("➕ Aggiungi file").clicked() {
@@ -461,12 +481,13 @@ fn render_merge(ui: &mut egui::Ui, app: &mut FfGuiApp) {
     } else {
         ui.colored_label(Color32::YELLOW, "Formati diversi: i file verranno ricodificati (H.264/AAC) alla risoluzione del primo");
     }
-    if path_row(ui, "Salva come:", &st.output.clone()) {
+    if path_row(ui, "Salva come:", &final_output(st, &pending)) {
         if let Some(p) = rfd::FileDialog::new().save_file() {
             st.output = Some(p);
+            st.output_chosen = true;
         }
     }
-    let Some(output) = st.output.clone() else {
+    let Some(output) = final_output(st, &pending) else {
         return;
     };
     let total: f64 = st.merge_probes.iter().filter_map(|p| p.duration_s).sum();
@@ -497,5 +518,28 @@ fn render_merge(ui: &mut egui::Ui, app: &mut FfGuiApp) {
         };
         let n = st.merge_inputs.len();
         enqueue(app, format!("Unione di {} file", n), args, Some(total));
+        app.tools.output_chosen = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repeated_cuts_do_not_erase_each_other() {
+        let dir = std::env::temp_dir().join(format!("ffgui_tools_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut st = ToolsState { input: Some(dir.join("film.mkv")), ..Default::default() };
+        suggest_output(&mut st);
+        assert_eq!(final_output(&st, &[]), Some(dir.join("film_taglio.mkv")));
+        // il primo taglio è ancora in coda, poi è sul disco
+        assert_eq!(final_output(&st, &[dir.join("film_taglio.mkv")]), Some(dir.join("film_taglio (2).mkv")));
+        std::fs::write(dir.join("film_taglio.mkv"), b"x").unwrap();
+        assert_eq!(final_output(&st, &[]), Some(dir.join("film_taglio (2).mkv")));
+        // scelto a mano: la finestra ha già chiesto se sostituire
+        st.output_chosen = true;
+        assert_eq!(final_output(&st, &[]), Some(dir.join("film_taglio.mkv")));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

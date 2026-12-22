@@ -157,8 +157,7 @@ pub fn render(ctx: &egui::Context, app: &mut FfGuiApp) {
                                     ui.label(app.t("settings.ffmpeg_path"));
                                     if ui.button(app.t("settings.browse")).clicked() {
                                         if let Some(file) = rfd::FileDialog::new().pick_file() {
-                                            app.settings.ffmpeg_path = Some(file);
-                                            *modified = true;
+                                            app.use_ffmpeg_at(file);
                                         }
                                     }
                                     if let Some(ref f) = app.settings.ffmpeg_path {
@@ -168,6 +167,7 @@ pub fn render(ctx: &egui::Context, app: &mut FfGuiApp) {
                                         );
                                         if ui.small_button("✖").clicked() {
                                             app.settings.ffmpeg_path = None;
+                                            app.check_ffmpeg();
                                             *modified = true;
                                         }
                                     } else {
@@ -181,6 +181,7 @@ pub fn render(ctx: &egui::Context, app: &mut FfGuiApp) {
                                     if ui.button(app.t("settings.browse")).clicked() {
                                         if let Some(file) = rfd::FileDialog::new().pick_file() {
                                             app.settings.ffprobe_path = Some(file);
+                                            app.check_ffmpeg();
                                             *modified = true;
                                         }
                                     }
@@ -191,6 +192,7 @@ pub fn render(ctx: &egui::Context, app: &mut FfGuiApp) {
                                         );
                                         if ui.small_button("✖").clicked() {
                                             app.settings.ffprobe_path = None;
+                                            app.check_ffmpeg();
                                             *modified = true;
                                         }
                                     } else {
@@ -266,6 +268,7 @@ pub fn render(ctx: &egui::Context, app: &mut FfGuiApp) {
                                                     )
                                                     .clicked()
                                                 {
+                                                    app.subtitle_options.model = m.to_string();
                                                     *modified = true;
                                                 }
                                             }

@@ -108,7 +108,7 @@ fn goals_for(kind: AppMode) -> &'static [Goal] {
 }
 
 fn first_available<'a>(app: &FfGuiApp, ids: &[&'a str]) -> Option<&'a str> {
-    ids.iter().copied().find(|id| app.catalog.get_codec(id).is_some())
+    ids.iter().copied().find(|id| app.catalog.is_available(id))
 }
 
 /// Encoder GPU equivalente se la GPU è attiva nelle impostazioni e rilevata.
@@ -116,7 +116,7 @@ fn maybe_gpu(app: &FfGuiApp, cpu_id: &str) -> String {
     if app.settings.gpu_enabled {
         if let Some(det) = app.gpu_detection.as_ref() {
             if let Some(gpu) = ffgui_core::backends::gpu::GpuBackend::pick_gpu_encoder(det, cpu_id, &app.settings.gpu_mode) {
-                if app.catalog.get_codec(&gpu).is_some() {
+                if app.catalog.is_available(&gpu) {
                     return gpu;
                 }
             }
@@ -194,7 +194,7 @@ pub fn apply_goal(app: &mut FfGuiApp, goal: Goal) {
                 Goal::ImageLossless => ("png", "png"),
                 _ => ("avif", "avif"),
             };
-            if app.catalog.get_codec(codec).is_none() {
+            if !app.catalog.is_available(codec) {
                 app.set_toast(format!("Il tuo ffmpeg non ha l'encoder {}", codec));
                 return;
             }

@@ -398,7 +398,7 @@ fn render_audio_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
         ui.horizontal_wrapped(|ui| {
             ui.label("Formato:");
             for (_, codec, label) in BatchProfile::AUDIO_FORMATS {
-                if !catalog.codecs.iter().any(|c| c.id == *codec) {
+                if !catalog.is_available(codec) {
                     continue; // encoder non presente in questo ffmpeg
                 }
                 if ui.selectable_label(cur_codec == *codec, *label).clicked() && cur_codec != *codec {
@@ -498,7 +498,7 @@ fn render_image_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
         ui.horizontal_wrapped(|ui| {
             ui.label("Formato:");
             for (ext, codec, label) in BatchProfile::IMAGE_FORMATS {
-                if !catalog.codecs.iter().any(|c| c.id == *codec) {
+                if !catalog.is_available(codec) {
                     continue; // encoder non presente in questo ffmpeg
                 }
                 if ui.selectable_label(cur_ext == *ext, *label).clicked() && cur_ext != *ext {
@@ -761,7 +761,7 @@ fn render_plan_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                 ui,
                 crate::ui::widgets::WARN,
                 &format!(
-                    "{} foto RAW non verranno convertite: ffmpeg ne sbaglierebbe i colori. Esportale prima in TIFF o JPEG con darktable, RawTherapee o Lightroom.",
+                    "Foto RAW trovate: {}. Non verranno convertite, perché ffmpeg ne sbaglierebbe i colori: esportale prima in TIFF o JPEG con darktable, RawTherapee o Lightroom.",
                     plan.raw_count
                 ),
             );

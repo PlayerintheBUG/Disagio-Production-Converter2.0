@@ -14,6 +14,7 @@ pub fn enqueue_current(app: &mut FfGuiApp) {
             .unwrap_or("Job")
             .to_string();
         app.queue.push(name, StepKind::Ffmpeg(job));
+        app.overwrite_ok = None; // il consenso vale per una conversione sola
         app.set_toast("Aggiunto alla coda");
     }
 }

@@ -59,6 +59,19 @@ pub enum StepKind {
     },
 }
 
+impl StepKind {
+    /// Il file che questo passaggio scriverà.
+    pub fn output(&self) -> Option<PathBuf> {
+        match self {
+            StepKind::Ffmpeg(job) => Some(job.output.path.clone()),
+            StepKind::BurnSubtitles { job, .. } => Some(job.output.path.clone()),
+            StepKind::FfmpegTemplate { output, .. } => Some(output.clone()),
+            StepKind::Transcribe(t) => Some(t.output_file.clone()),
+            StepKind::FfmpegArgs { args, .. } => args.last().filter(|a| !a.starts_with('-')).map(PathBuf::from),
+        }
+    }
+}
+
 /// Impostazioni di esecuzione condivise dagli elementi di uno stesso batch.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct BatchRunInfo {
@@ -71,6 +84,9 @@ pub struct BatchRunInfo {
     /// Nome del profilo usato (per il file di informazioni).
     #[serde(default)]
     pub profile_name: String,
+    /// Sostituisci il file di uscita se c'è già (scelto nella pagina Batch).
+    #[serde(default)]
+    pub overwrite: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -162,6 +178,16 @@ impl JobQueue {
 
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
+    }
+
+    /// File che i lavori in attesa o in corso devono ancora scrivere: due lavori con lo
+    /// stesso nome si cancellerebbero a vicenda.
+    pub fn pending_outputs(&self) -> Vec<PathBuf> {
+        self.items
+            .iter()
+            .filter(|i| matches!(i.status, StepStatus::Pending | StepStatus::Running))
+            .filter_map(|i| i.step.output())
+            .collect()
     }
 
     pub fn len(&self) -> usize {
@@ -300,6 +326,17 @@ mod tests {
         assert_eq!(id1, 1);
         let id2 = queue.push("Test 2".to_string(), StepKind::FfmpegArgs { args: vec![], duration_s: None });
         assert_eq!(id2, 2);
+    }
+
+    #[test]
+    fn test_pending_outputs_forget_finished_jobs() {
+        let mut queue = JobQueue::default();
+        let a = queue.push("a", StepKind::Ffmpeg(Job::new("in.mkv", "a.mkv")));
+        let args = vec!["-i".to_string(), "in.mkv".into(), "b.mkv".into()];
+        queue.push("b", StepKind::FfmpegArgs { args, duration_s: None });
+        assert_eq!(queue.pending_outputs(), [PathBuf::from("a.mkv"), "b.mkv".into()]);
+        queue.find_mut(a).unwrap().status = StepStatus::Finished;
+        assert_eq!(queue.pending_outputs(), [PathBuf::from("b.mkv")]);
     }
 
     #[test]

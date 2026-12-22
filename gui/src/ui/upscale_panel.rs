@@ -1075,19 +1075,7 @@ pub fn auto_output(app: &FfGuiApp) -> Option<PathBuf> {
         .default_output_dir
         .clone()
         .unwrap_or_else(|| input.parent().unwrap_or(Path::new(".")).to_path_buf());
-    Some(free_name(&dir, &format!("{}_{}", stem, suffix), &ext))
-}
-
-/// Primo nome libero tra `base.ext`, `base (2).ext`, `base (3).ext`…
-fn free_name(dir: &Path, base: &str, ext: &str) -> PathBuf {
-    let first = dir.join(format!("{}.{}", base, ext));
-    if !first.exists() {
-        return first;
-    }
-    (2..1000)
-        .map(|n| dir.join(format!("{} ({}).{}", base, n, ext)))
-        .find(|p| !p.exists())
-        .unwrap_or(first)
+    Some(app.free_output(&dir.join(format!("{}_{}.{}", stem, suffix, ext))))
 }
 
 fn current_params(app: &FfGuiApp) -> Option<Video2xParams> {
@@ -1293,21 +1281,4 @@ fn push_log(state: &mut UpscaleState, line: String) {
         state.log_tail.remove(0);
     }
     state.log_tail.push(line);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_free_name_never_reuses_existing_files() {
-        let dir = std::env::temp_dir().join(format!("ffgui_free_name_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        assert_eq!(free_name(&dir, "film_x2", "mkv"), dir.join("film_x2.mkv"));
-        std::fs::write(dir.join("film_x2.mkv"), b"").unwrap();
-        std::fs::write(dir.join("film_x2 (2).mkv"), b"").unwrap();
-        assert_eq!(free_name(&dir, "film_x2", "mkv"), dir.join("film_x2 (3).mkv"));
-        assert_eq!(free_name(&dir, "film_x2", "mp4"), dir.join("film_x2.mp4"));
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
 }

@@ -112,9 +112,8 @@ pub fn render_output(ui: &mut egui::Ui, app: &mut FfGuiApp) {
         // Output file configuration
         ui.horizontal(|ui| {
             ui.label(RichText::new("Salva come").weak());
-            if let Some(ref out) = app.output_path {
-                let name = out.file_name().and_then(|n| n.to_str()).unwrap_or("out");
-                ui.label(RichText::new(name).strong())
+            if let Some(out) = app.final_output() {
+                ui.label(RichText::new(file_name(&out)).strong())
                     .on_hover_text(out.display().to_string());
             }
             if ui.button("Cambia…").clicked() {
@@ -128,6 +127,8 @@ pub fn render_output(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                     }
                 }
                 if let Some(file) = dialog.save_file() {
+                    // Se il file c'era già, la finestra ha appena chiesto conferma
+                    app.overwrite_ok = Some(file.clone());
                     app.output_path = Some(file);
                 }
             }
@@ -191,6 +192,37 @@ pub fn render_output(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                 new_path.set_extension(&selected_ext);
                 app.output_path = Some(new_path);
             }
+        }
+    });
+    render_existing_file(ui, app);
+}
+
+fn file_name(path: &std::path::Path) -> String {
+    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// Se il nome scelto è già occupato lo dice, e lascia decidere se sostituire il file.
+fn render_existing_file(ui: &mut egui::Ui, app: &mut FfGuiApp) {
+    let (Some(wanted), Some(actual)) = (app.output_path.clone(), app.final_output()) else {
+        return;
+    };
+    let on_disk = wanted.exists();
+    if !on_disk && wanted == actual {
+        return;
+    }
+    ui.horizontal_wrapped(|ui| {
+        if wanted == actual {
+            ui.colored_label(crate::ui::widgets::WARN, "Il file che c'è già verrà sostituito.");
+            if ui.small_button("Tieni entrambi").clicked() {
+                app.overwrite_ok = None;
+            }
+        } else if on_disk {
+            ui.label(RichText::new(format!("«{}» esiste già.", file_name(&wanted))).weak());
+            if ui.small_button("Sostituiscilo").clicked() {
+                app.overwrite_ok = Some(wanted.clone());
+            }
+        } else {
+            ui.label(RichText::new(format!("«{}» è già in coda.", file_name(&wanted))).weak());
         }
     });
 }

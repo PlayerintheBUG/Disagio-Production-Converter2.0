@@ -351,12 +351,14 @@ fn render_video_controls(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                 let qsv: Vec<_> = gpu_codecs.iter().filter(|c| c.id.ends_with("_qsv")).collect();
                 let amf: Vec<_> = gpu_codecs.iter().filter(|c| c.id.ends_with("_amf")).collect();
                 let vaapi: Vec<_> = gpu_codecs.iter().filter(|c| c.id.ends_with("_vaapi")).collect();
+                let vulkan: Vec<_> = gpu_codecs.iter().filter(|c| c.id.ends_with("_vulkan")).collect();
 
                 let groups = [
                     ("NVIDIA NVENC (CUDA - Priorità)", nvenc),
                     ("Intel QuickSync (QSV)", qsv),
                     ("AMD (AMF)", amf),
                     ("Linux VAAPI", vaapi),
+                    ("Vulkan (qualsiasi scheda recente)", vulkan),
                 ];
 
                 for (group_title, group_codecs) in groups {

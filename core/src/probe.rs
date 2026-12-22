@@ -15,8 +15,30 @@ pub enum ProbeError {
     Json(#[from] serde_json::Error),
     /// Foto HEIC/AVIF a riquadri senza le informazioni per ricomporla: convertirla
     /// darebbe solo un angolo.
-    #[error("foto a riquadri che questa versione di ffmpeg non sa ricomporre: serve ffmpeg 7.1 o successivo")]
+    #[error("tiled photo: ffmpeg 7.1 or later is required")]
     TiledPhoto,
+}
+
+impl ProbeError {
+    /// Spiegazione per chi usa il programma.
+    pub fn message(&self) -> String {
+        match self {
+            Self::Io(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                "File non analizzato: manca ffprobe, che fa parte di FFmpeg.".to_string()
+            }
+            Self::Io(e) => format!("ffprobe non si avvia: {}", e),
+            // ffprobe chiude con «percorso: motivo»: basta il motivo.
+            Self::ProcessFailed(_, stderr) => {
+                let reason = stderr.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("");
+                let reason = reason.rsplit(": ").next().unwrap_or(reason);
+                format!("ffmpeg non riesce a leggere questo file: {}", reason)
+            }
+            Self::Json(_) => "ffprobe ha dato una risposta che il programma non capisce.".to_string(),
+            Self::TiledPhoto => {
+                "Questa foto è salvata a riquadri e il tuo ffmpeg non sa ricomporla: serve ffmpeg 7.1 o successivo.".to_string()
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
