@@ -373,7 +373,8 @@ fn estimate_inner(
     probe_result: Option<&ProbeResult>,
     calibrate: bool,
 ) -> EstimatedSize {
-    let duration_s = job.input.duration
+    let duration_s = job
+        .clip_seconds(probe_result)
         .or_else(|| probe_result.and_then(|p| p.duration_s))
         .unwrap_or(0.0);
 

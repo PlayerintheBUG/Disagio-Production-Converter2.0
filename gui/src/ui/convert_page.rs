@@ -551,12 +551,16 @@ fn render_customize(ui: &mut egui::Ui, app: &mut FfGuiApp) {
 
 /// Uscita, stima, problemi da risolvere e pulsanti d'avvio.
 fn render_summary(ui: &mut egui::Ui, app: &mut FfGuiApp) {
-    let issues = crate::ui::preview_panel::issues(app);
-    for (is_err, msg) in &issues {
-        widgets::callout(ui, if *is_err { widgets::ERR } else { widgets::WARN }, msg);
+    let review = crate::ui::preview_panel::review(app);
+    for msg in &review.errors {
+        widgets::callout(ui, widgets::ERR, msg);
         ui.add_space(4.0);
     }
-    let has_errors = issues.iter().any(|(e, _)| *e);
+    for msg in &review.alerts {
+        widgets::callout(ui, widgets::WARN, msg);
+        ui.add_space(4.0);
+    }
+    let has_errors = !review.errors.is_empty();
 
     egui::Frame::new()
         .fill(theme::surface(ui))
@@ -566,6 +570,9 @@ fn render_summary(ui: &mut egui::Ui, app: &mut FfGuiApp) {
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             crate::ui::stream_panel::render_output(ui, app);
+            for note in &review.notes {
+                widgets::hint(ui, note);
+            }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if let Some(est) = crate::ui::preview_panel::size_estimate(app) {

@@ -139,6 +139,9 @@ pub struct ResolvedQuality {
     pub bitrate_kbps: Option<u32>,
     pub extra_params: HashMap<String, serde_json::Value>,
     pub summary: String,
+    /// Qualcosa che l'utente deve sapere prima di avviare (es. limite troppo stretto).
+    #[serde(default)]
+    pub warning: Option<String>,
 }
 
 /// Id del parametro di controllo qualità (rate control) per famiglia di encoder.
@@ -180,6 +183,69 @@ fn intra_pix_fmt(codec_id: &str, profile: &str) -> &'static str {
     }
 }
 
+/// Ciò che serve sapere del lavoro per rispettare un limite di dimensione.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SizeContext {
+    pub source_bytes: Option<u64>,
+    /// Bitrate di tutte le tracce audio in uscita, sommate.
+    pub audio_kbps: Option<u32>,
+    /// Durata del pezzo da convertire, se è stato impostato un taglio.
+    pub clip_s: Option<f64>,
+}
+
+/// Quanto spazio resta al video dentro un limite di dimensione.
+struct SizeBudget {
+    limit_bytes: f64,
+    seconds: f64,
+    audio_bps: f64,
+    /// Bit/s per il video, tolti audio e struttura del file (può essere negativo).
+    video_bps: f64,
+}
+
+const MB: f64 = 1024.0 * 1024.0;
+
+impl SizeContext {
+    /// `None` se manca la durata, o la dimensione del sorgente per una riduzione in %.
+    fn budget(&self, cap: &SizeCap, full_duration_s: Option<f64>) -> Option<SizeBudget> {
+        let full = full_duration_s.filter(|s| *s > 0.0)?;
+        let seconds = self.clip_s.filter(|s| *s > 0.0).unwrap_or(full);
+        let limit_bytes = match cap {
+            SizeCap::Megabytes(mb) if *mb > 0.0 => mb * MB,
+            SizeCap::Megabytes(_) => return None,
+            SizeCap::PercentReduction(pct) => {
+                let source = self.source_bytes.filter(|s| *s > 0)? as f64;
+                source * (seconds / full) * (1.0 - pct.clamp(0.0, 99.0) / 100.0)
+            }
+        };
+        let audio_bps = self.audio_kbps.unwrap_or(0) as f64 * 1000.0;
+        // Il contenitore spende qualche byte per ogni pacchetto (circa 10 kbit/s); il 2% è
+        // margine per l'imprecisione dei codificatori, che in più all'inizio riempiono il loro
+        // buffer: su NVENC pesa circa mezzo secondo, molto per un video breve (misurato).
+        let video_bps = limit_bytes * 8.0 * 0.98 / (seconds + 0.5) - audio_bps - 10_000.0;
+        Some(SizeBudget { limit_bytes, seconds, audio_bps, video_bps })
+    }
+}
+
+impl SizeBudget {
+    /// Dimensione del file (in MB) con questo bitrate video.
+    fn megabytes_at(&self, video_bps: f64) -> f64 {
+        (video_bps + self.audio_bps) * self.seconds / 8.0 / MB
+    }
+
+    fn limit_text(&self) -> String {
+        megabytes_text(self.limit_bytes / MB)
+    }
+}
+
+/// `8,5 MB`, `120 MB`
+fn megabytes_text(mb: f64) -> String {
+    if mb < 10.0 && (mb - mb.round()).abs() > 0.05 {
+        format!("{:.1} MB", mb).replace('.', ",")
+    } else {
+        format!("{:.0} MB", mb)
+    }
+}
+
 /// Qualità per i codec intra (ProRes/DNxHR): profilo automatico o da livello, con tetto di
 /// dimensione rispettato scendendo di profilo.
 fn resolve_intra_quality(
@@ -188,8 +254,7 @@ fn resolve_intra_quality(
     dst_width: Option<u32>,
     dst_height: Option<u32>,
     codec_id: &str,
-    src_file_size: Option<u64>,
-    audio_bitrate_kbps: Option<u32>,
+    size: SizeContext,
 ) -> ResolvedQuality {
     use crate::quality::{auto_intra_profile, intra_bitrate, intra_profiles, Tier, VideoSource};
     let mut extra_params = HashMap::new();
@@ -202,7 +267,9 @@ fn resolve_intra_quality(
     let src = probe.and_then(VideoSource::from_probe);
     let (sw, sh, fps) = src.as_ref().map(|v| (v.width, v.height, v.fps)).unwrap_or((1920, 1080, 25.0));
     let (dw, dh) = output_dims(sw, sh, dst_width, dst_height);
-    let duration_s = probe.and_then(|p| p.duration_s).unwrap_or(0.0);
+    let full_duration = probe.and_then(|p| p.duration_s);
+    let duration_s = size.clip_s.or(full_duration).unwrap_or(0.0);
+    let mut warning = None;
 
     let tier = match mode {
         QualityMode::Preset(QualityTier::High) => Some(Tier::High),
@@ -221,42 +288,27 @@ fn resolve_intra_quality(
         format!("sorgente {}: profilo già oltre la sua qualità", if src_codec.is_empty() { "?" } else { &src_codec })
     };
 
-    // Tetto di dimensione: scendi di profilo finché si sta sotto.
-    if let QualityMode::Auto(opts) = mode {
-        if let Some(ref cap) = opts.size_cap {
-            let target_bytes = match cap {
-                SizeCap::Megabytes(mb) if *mb > 0.0 => Some(mb * 1024.0 * 1024.0),
-                SizeCap::PercentReduction(pct) => src_file_size
-                    .filter(|s| *s > 0)
-                    .map(|s| s as f64 * (1.0 - pct.clamp(0.0, 99.0) / 100.0)),
-                _ => None,
-            };
-            if let Some(target) = target_bytes.filter(|_| duration_s > 0.0) {
-                let audio_bps = audio_bitrate_kbps.unwrap_or(0) as f64 * 1000.0;
-                let cap_bps = (target * 8.0 * 0.97 / duration_s - audio_bps).max(0.0);
-                let profiles = intra_profiles(codec_id);
-                let start = profiles.iter().position(|(p, _)| *p == profile).unwrap_or(0);
-                let fit = profiles[..=start]
-                    .iter()
-                    .rev()
-                    .find(|(p, _)| intra_bitrate(codec_id, p, dw, dh, fps).map(|b| b <= cap_bps).unwrap_or(false));
-                match fit {
-                    Some((p, _)) if *p != profile => {
-                        note = format!("{}; profilo ridotto per stare nel tetto", note);
-                        profile = p;
-                    }
-                    Some(_) => note = format!("{}; tetto rispettato", note),
-                    None => {
-                        let lightest = profiles[0].0;
-                        let need = intra_bitrate(codec_id, lightest, dw, dh, fps).unwrap_or(0.0) * duration_s / 8.0
-                            / 1024.0
-                            / 1024.0;
-                        note = format!(
-                            "{}; ⚠ tetto non raggiungibile con {}: anche il profilo più leggero richiede ~{:.0} MB (usa un codec di distribuzione)",
-                            note, codec_id, need
-                        );
-                        profile = lightest;
-                    }
+    // Limite di dimensione: scendi di profilo finché si sta sotto.
+    if let QualityMode::Auto(AutoOptions { size_cap: Some(cap), .. }) = mode {
+        if let Some(budget) = size.budget(cap, full_duration) {
+            let profiles = intra_profiles(codec_id);
+            let start = profiles.iter().position(|(p, _)| *p == profile).unwrap_or(0);
+            let bitrate = |p: &str| intra_bitrate(codec_id, p, dw, dh, fps).unwrap_or(f64::MAX);
+            let fit = profiles[..=start].iter().rev().find(|(p, _)| bitrate(p) <= budget.video_bps);
+            match fit {
+                Some((p, _)) if *p != profile => {
+                    note = format!("{}; profilo ridotto per stare nel limite", note);
+                    profile = p;
+                }
+                Some(_) => note = format!("{}; limite rispettato", note),
+                None => {
+                    profile = profiles[0].0;
+                    warning = Some(format!(
+                        "Il limite di {} non si può rispettare con {}: anche il profilo più leggero occupa ~{}. Per un file piccolo scegli H.264 o HEVC.",
+                        budget.limit_text(),
+                        codec_id,
+                        megabytes_text(budget.megabytes_at(bitrate(profile)))
+                    ));
                 }
             }
         }
@@ -285,6 +337,7 @@ fn resolve_intra_quality(
             size_txt,
             note
         ),
+        warning,
     }
 }
 
@@ -294,8 +347,7 @@ pub fn resolve_quality(
     dst_width: Option<u32>,
     dst_height: Option<u32>,
     codec_id: &str,
-    src_file_size: Option<u64>,
-    audio_bitrate_kbps: Option<u32>,
+    size: SizeContext,
 ) -> ResolvedQuality {
     let mut extra_params = HashMap::new();
 
@@ -303,7 +355,7 @@ pub fn resolve_quality(
     if !crate::quality::intra_profiles(codec_id).is_empty()
         && matches!(mode, QualityMode::Auto(_) | QualityMode::Preset(_))
     {
-        return resolve_intra_quality(mode, probe, dst_width, dst_height, codec_id, src_file_size, audio_bitrate_kbps);
+        return resolve_intra_quality(mode, probe, dst_width, dst_height, codec_id, size);
     }
 
     match mode {
@@ -312,6 +364,7 @@ pub fn resolve_quality(
             bitrate_kbps: None,
             extra_params,
             summary: "Manuale".to_string(),
+            warning: None,
         },
         QualityMode::Fixed { param_id, value } => {
             let param_id = if param_id.is_empty() {
@@ -330,6 +383,7 @@ pub fn resolve_quality(
                 bitrate_kbps: None,
                 extra_params,
                 summary: format!("Fissa ({} {})", param_id.to_uppercase(), clamped),
+                warning: None,
             }
         }
         QualityMode::Preset(tier) => {
@@ -351,13 +405,12 @@ pub fn resolve_quality(
                 bitrate_kbps: None,
                 extra_params,
                 summary: format!("{} ({} {})", tier_label, param_key.to_uppercase(), cq_val),
+                warning: None,
             }
         }
         QualityMode::Auto(opts) => {
             use crate::quality::{auto_video_crf, min_bpp, VideoSource};
 
-            let duration_s = probe.and_then(|p| p.duration_s).unwrap_or(0.0);
-            let audio_bps = audio_bitrate_kbps.unwrap_or(0) as f64 * 1000.0;
             let src = probe.and_then(VideoSource::from_probe).unwrap_or(VideoSource {
                 codec: String::new(),
                 width: 1920,
@@ -377,80 +430,91 @@ pub fn resolve_quality(
                 .unwrap_or_default();
             let detail = decision.notes.join("; ");
 
-            // 2. Il tetto di dimensione è un MASSIMO: si scende di qualità solo se serve.
+            // 2. Il limite di dimensione è un MASSIMO: si scende di qualità solo se serve, ma
+            //    allora lo si rispetta davvero (un file troppo grande non serve a chi lo chiede).
             let mut cap_note = String::new();
-            if let Some(ref cap) = opts.size_cap {
-                let target_bytes = match cap {
-                    SizeCap::Megabytes(mb) if *mb > 0.0 => Some(mb * 1024.0 * 1024.0),
-                    SizeCap::PercentReduction(pct) => src_file_size
-                        .filter(|s| *s > 0)
-                        .map(|s| s as f64 * (1.0 - pct.clamp(0.0, 99.0) / 100.0)),
-                    _ => None,
+            let mut warning = None;
+            if let Some(cap) = &opts.size_cap {
+                let Some(budget) = size.budget(cap, probe.and_then(|p| p.duration_s)) else {
+                    let param_key = insert_quality_param(&mut extra_params, codec_id, crf);
+                    return ResolvedQuality {
+                        cq: Some(crf),
+                        bitrate_kbps: None,
+                        extra_params,
+                        summary: format!("AUTO stessa qualità del sorgente → {} {}{} ({})", param_key.to_uppercase(), crf, expected_txt, detail),
+                        warning: Some("Limite di dimensione ignorato: non si conosce la durata o la dimensione del file".to_string()),
+                    };
                 };
-                match target_bytes.filter(|_| duration_s > 0.0) {
-                    None => {
-                        cap_note = "; tetto non applicabile (durata o dimensione sorgente sconosciuta)".to_string();
-                    }
-                    Some(target_bytes) => {
-                        // 3% di margine per contenitore e indici.
-                        let cap_bps = (target_bytes * 8.0 * 0.97 / duration_s - audio_bps).max(0.0);
-                        let dst_px = dst_w as f64 * dst_h as f64;
-                        let floor_bps = min_bpp(codec_id) * dst_px * src.fps;
-                        let cap_desc = match cap {
-                            SizeCap::Megabytes(mb) => format!("max {:.0} MB", mb),
-                            SizeCap::PercentReduction(pct) => format!("-{:.0}%", pct),
-                        };
-
-                        let fits = decision.expected_bps.map(|e| e <= cap_bps * 0.9).unwrap_or(false);
-                        if fits {
-                            if supports_vbv_cap(codec_id) {
-                                let mut kbps = (cap_bps / 1000.0) as u32;
-                                let mut buffer = kbps * 2;
-                                // NVENC: il tetto non deve superare quello del livello,
-                                // e un buffer più grande alzerebbe il livello.
-                                if let Some(max) = crate::quality::nvenc_max_rate_kbps(codec_id, dst_w, dst_h, src.fps) {
-                                    kbps = kbps.min(max);
-                                    buffer = kbps;
-                                }
-                                extra_params.insert("maxrate".to_string(), serde_json::json!(format!("{}k", kbps)));
-                                extra_params.insert("bufsize".to_string(), serde_json::json!(format!("{}k", buffer)));
-                            }
-                            cap_note = format!("; {} rispettato senza ridurre la qualità", cap_desc);
-                        } else {
-                            let reachable = cap_bps >= floor_bps;
-                            let final_kbps = (cap_bps.max(floor_bps) / 1000.0).round().max(1.0) as u32;
-                            // In modalità bitrate il CRF/CQ va neutralizzato (Value::Null
-                            // sopprime l'emissione del default del TOML nel builder).
-                            for key in RATE_CONTROL_KEYS {
-                                extra_params.insert(key.to_string(), serde_json::Value::Null);
-                            }
-                            extra_params.insert("b_v".to_string(), serde_json::json!(format!("{}k", final_kbps)));
-                            if codec_id.ends_with("_nvenc") || codec_id.ends_with("_amf") {
-                                extra_params.insert("rc".to_string(), serde_json::json!("cbr"));
-                            }
-                            if codec_id.ends_with("_vulkan") {
-                                extra_params.insert("rc_mode".to_string(), serde_json::json!("vbr"));
-                            }
-                            let warn = if reachable {
-                                "qualità ridotta per stare nel tetto".to_string()
-                            } else {
-                                let need_mb = (floor_bps + audio_bps) * duration_s / 8.0 / 1024.0 / 1024.0;
-                                format!(
-                                    "⚠ tetto non raggiungibile con qualità accettabile: servono almeno ~{:.0} MB (prova a ridurre la risoluzione)",
-                                    need_mb
-                                )
-                            };
-                            return ResolvedQuality {
-                                cq: None,
-                                bitrate_kbps: Some(final_kbps),
-                                extra_params,
-                                summary: format!(
-                                    "AUTO bitrate {} kbps ({}; {}; a qualità piena sarebbe CRF {}{})",
-                                    final_kbps, cap_desc, warn, crf, expected_txt
-                                ),
-                            };
+                let limit = budget.limit_text();
+                if decision.expected_bps.is_some_and(|e| e <= budget.video_bps * 0.9) {
+                    if supports_vbv_cap(codec_id) {
+                        let mut kbps = (budget.video_bps / 1000.0) as u32;
+                        let mut buffer = kbps * 2;
+                        // NVENC: il tetto non deve superare quello del livello,
+                        // e un buffer più grande alzerebbe il livello.
+                        if let Some(max) = crate::quality::nvenc_max_rate_kbps(codec_id, dst_w, dst_h, src.fps) {
+                            kbps = kbps.min(max);
+                            buffer = kbps;
                         }
+                        extra_params.insert("maxrate".to_string(), serde_json::json!(format!("{}k", kbps)));
+                        extra_params.insert("bufsize".to_string(), serde_json::json!(format!("{}k", buffer)));
                     }
+                    cap_note = format!("; limite di {} rispettato senza ridurre la qualità", limit);
+                } else {
+                    // Bitrate sotto il quale la qualità non è più accettabile
+                    let decent = |w: u32, h: u32| min_bpp(codec_id) * w as f64 * h as f64 * src.fps;
+                    let need_bps = decent(dst_w, dst_h);
+                    let need = megabytes_text(budget.megabytes_at(need_bps));
+                    let video_bps = if budget.video_bps <= 0.0 {
+                        warning = Some(format!(
+                            "Il limite di {} non si può rispettare: il solo audio occupa ~{}. Scegli un audio più leggero.",
+                            limit,
+                            megabytes_text(budget.megabytes_at(0.0))
+                        ));
+                        need_bps
+                    } else {
+                        if budget.video_bps < need_bps * 0.9 {
+                            let scaled = |h: u32| (dst_w as f64 * h as f64 / dst_h as f64) as u32;
+                            let smaller: Vec<u32> = [1080, 720, 480].into_iter().filter(|h| *h < dst_h).collect();
+                            let better = smaller.iter().find(|h| decent(scaled(**h), **h) <= budget.video_bps).or(smaller.last());
+                            warning = Some(format!(
+                                "Con un limite di {} la qualità sarà bassa: a {}×{} servono almeno ~{}.{}",
+                                limit,
+                                dst_w,
+                                dst_h,
+                                need,
+                                better.map(|h| format!(" Riducendo la risoluzione a {}p verrà meglio.", h)).unwrap_or_default()
+                            ));
+                        }
+                        budget.video_bps
+                    };
+                    let kbps = (video_bps / 1000.0).floor().max(1.0) as u32;
+                    // In modalità bitrate il CRF/CQ va neutralizzato (Value::Null
+                    // sopprime l'emissione del default del TOML nel builder).
+                    for key in RATE_CONTROL_KEYS {
+                        extra_params.insert(key.to_string(), serde_json::Value::Null);
+                    }
+                    extra_params.insert("b_v".to_string(), serde_json::json!(format!("{}k", kbps)));
+                    if codec_id.ends_with("_nvenc") || codec_id.ends_with("_amf") {
+                        extra_params.insert("rc".to_string(), serde_json::json!("cbr"));
+                    } else if supports_vbv_cap(codec_id) {
+                        // Senza un tetto ai picchi il bitrate medio può sfuggire sui video brevi.
+                        extra_params.insert("maxrate".to_string(), serde_json::json!(format!("{}k", kbps + kbps / 2)));
+                        extra_params.insert("bufsize".to_string(), serde_json::json!(format!("{}k", kbps * 2)));
+                    }
+                    if codec_id.ends_with("_vulkan") {
+                        extra_params.insert("rc_mode".to_string(), serde_json::json!("vbr"));
+                    }
+                    return ResolvedQuality {
+                        cq: None,
+                        bitrate_kbps: Some(kbps),
+                        extra_params,
+                        summary: format!(
+                            "AUTO bitrate {} kbps (qualità ridotta per il limite di {}; a qualità piena sarebbe CRF {}{})",
+                            kbps, limit, crf, expected_txt
+                        ),
+                        warning,
+                    };
                 }
             }
 
@@ -467,6 +531,7 @@ pub fn resolve_quality(
                     detail,
                     cap_note
                 ),
+                warning,
             }
         }
     }
@@ -580,16 +645,19 @@ pub fn apply_quality_to_job(
     use crate::quality::{auto_audio, auto_image, AudioAutoDecision, AudioSource};
 
     let mut summaries = Vec::new();
+    let mut alerts = Vec::new();
+    let clip_s = job.clip_seconds(probe);
     let src_stream = |index: usize, kind: StreamKind| {
         probe.and_then(|p| p.streams.iter().find(|s| s.index == index && (s.kind == kind || kind == StreamKind::Image)))
     };
 
     // --- Audio ---
-    let mut audio_kbps: Option<u32> = None;
+    let mut audio_kbps = 0; // di tutte le tracce, per il limite di dimensione
     for stream in job.output.streams.iter_mut() {
         if stream.kind != StreamKind::Audio {
             continue;
         }
+        let mut expected = None;
         let src_audio = src_stream(stream.source_index, StreamKind::Audio);
         let mut make_copy = false;
         let has_filters = !stream.filters.is_empty();
@@ -616,9 +684,6 @@ pub fn apply_quality_to_job(
                         AudioAutoDecision::Copy { summary } => {
                             make_copy = true;
                             summaries.push(format!("Audio → AUTO {}", summary));
-                            if audio_kbps.is_none() {
-                                audio_kbps = src.bitrate_bps.map(|b| (b / 1000.0) as u32);
-                            }
                         }
                         AudioAutoDecision::Encode { params: p, expected_kbps, summary } => {
                             // Il bitrate fisso non serve più se si passa al VBR (MP3) e viceversa.
@@ -629,34 +694,18 @@ pub fn apply_quality_to_job(
                                 params.insert(k, v);
                             }
                             summaries.push(format!("Audio → AUTO stessa qualità: {}", summary));
-                            if audio_kbps.is_none() {
-                                audio_kbps = expected_kbps;
-                            }
+                            expected = expected_kbps;
                         }
                     }
                 }
-                AudioQualityMode::Manual => {
-                    if audio_kbps.is_none() {
-                        audio_kbps = params
-                            .get("bitrate")
-                            .and_then(|v| v.as_str())
-                            .and_then(|s| s.trim_end_matches('k').parse::<u32>().ok());
-                    }
-                }
+                AudioQualityMode::Manual => {}
             },
-            CodecConfig::Copy => {
-                if audio_kbps.is_none() {
-                    audio_kbps = Some(
-                        src_audio
-                            .map(|s| (crate::quality::audio_stream_bitrate(s) / 1000.0) as u32)
-                            .unwrap_or(192),
-                    );
-                }
-            }
+            CodecConfig::Copy => {}
         }
         if make_copy {
             stream.codec = CodecConfig::Copy;
         }
+        audio_kbps += expected.unwrap_or_else(|| audio_output_kbps(&stream.codec, src_audio));
     }
 
     if *video_mode == QualityMode::Manual {
@@ -716,16 +765,40 @@ pub fn apply_quality_to_job(
         }
 
         let (dst_w, dst_h) = dst_dims_from_filters(&stream.filters);
-        let resolved = resolve_quality(video_mode, probe, dst_w, dst_h, id, src_file_size, audio_kbps);
+        let size = SizeContext { source_bytes: src_file_size, audio_kbps: Some(audio_kbps), clip_s };
+        let resolved = resolve_quality(video_mode, probe, dst_w, dst_h, id, size);
         for (k, v) in resolved.extra_params {
             params.insert(k, v);
         }
+        alerts.extend(resolved.warning);
         summaries.push(format!("Video ({}) → {}", id, resolved.summary));
     }
 
     summaries.extend(keep_bit_depths(job, probe, matches!(video_mode, QualityMode::Auto(_))));
     lift_nvenc_ceiling(job, probe);
+    job.alerts.extend(alerts);
     summaries
+}
+
+/// Bitrate (kbps) di una traccia audio in uscita, quando non è l'Auto a deciderlo.
+fn audio_output_kbps(codec: &CodecConfig, src: Option<&crate::probe::MediaStream>) -> u32 {
+    let CodecConfig::Encode { id, params } = codec else {
+        return src.map(|s| (crate::quality::audio_stream_bitrate(s) / 1000.0) as u32).unwrap_or(192);
+    };
+    let text = |key: &str| params.get(key).and_then(|v| v.as_str());
+    let channels = src.and_then(|s| s.channels).unwrap_or(2).max(1);
+    if crate::quality::is_lossless_audio(id) {
+        let rate = text("sample_rate").and_then(|r| r.parse::<u32>().ok()).or(src.and_then(|s| s.sample_rate)).unwrap_or(48_000);
+        let digits: String = text("bits").unwrap_or("16").chars().skip_while(|c| !c.is_ascii_digit()).take_while(|c| c.is_ascii_digit()).collect();
+        let pcm = rate as f64 * channels as f64 * digits.parse::<f64>().unwrap_or(16.0) / 1000.0;
+        let packed = if crate::quality::codec_family(id) == "pcm" { 1.0 } else { 0.65 };
+        return (pcm * packed) as u32;
+    }
+    text("bitrate")
+        .and_then(|s| s.trim_end_matches('k').parse::<u32>().ok())
+        .or_else(|| params.get("qscale").and_then(|v| v.as_u64()).map(|q| crate::quality::mp3_vbr_kbps(q as u32)))
+        .or_else(|| resolve_audio_bitrate(id, channels))
+        .unwrap_or(192)
 }
 
 /// Applica [`crate::model::keep_bit_depth`] a ogni traccia video ricodificata.
@@ -2203,13 +2276,13 @@ mod profile_tests {
 
     #[test]
     fn test_resolve_quality_tiers() {
-        let q_med = resolve_quality(&QualityMode::Preset(QualityTier::Medium), None, None, None, "libx264", None, None);
+        let q_med = resolve_quality(&QualityMode::Preset(QualityTier::Medium), None, None, None, "libx264", SizeContext::default());
         assert_eq!(q_med.cq, Some(21));
 
-        let q_high = resolve_quality(&QualityMode::Preset(QualityTier::High), None, None, None, "libx264", None, None);
+        let q_high = resolve_quality(&QualityMode::Preset(QualityTier::High), None, None, None, "libx264", SizeContext::default());
         assert_eq!(q_high.cq, Some(17));
 
-        let q_low = resolve_quality(&QualityMode::Preset(QualityTier::Low), None, None, None, "libx264", None, None);
+        let q_low = resolve_quality(&QualityMode::Preset(QualityTier::Low), None, None, None, "libx264", SizeContext::default());
         assert_eq!(q_low.cq, Some(25));
     }
 
@@ -2225,7 +2298,7 @@ mod profile_tests {
             streams: vec![],
         };
         let auto_opts = AutoOptions {
-            size_cap: Some(SizeCap::Megabytes(50.0)),
+            size_cap: Some(SizeCap::Megabytes(40.0)),
             use_bpp_probe: false,
         };
         let res = resolve_quality(
@@ -2234,8 +2307,7 @@ mod profile_tests {
             None,
             None,
             "hevc_nvenc",
-            None,
-            Some(128),
+            SizeContext { source_bytes: None, audio_kbps: Some(128), clip_s: None },
         );
 
         assert!(res.bitrate_kbps.is_some());
@@ -2366,7 +2438,7 @@ mod profile_tests {
 
     #[test]
     fn test_resolve_quality_auto_amf_uses_cqp() {
-        let res = resolve_quality(&QualityMode::Auto(AutoOptions::default()), None, None, None, "hevc_amf", None, None);
+        let res = resolve_quality(&QualityMode::Auto(AutoOptions::default()), None, None, None, "hevc_amf", SizeContext::default());
         assert_eq!(res.extra_params.get("rc"), Some(&serde_json::json!("cqp")));
         assert_eq!(res.extra_params.get("qp_i"), res.extra_params.get("qp_p"));
         assert_eq!(res.cq, res.extra_params.get("qp_i").and_then(|v| v.as_u64()).map(|v| v as u32));
@@ -2395,11 +2467,10 @@ mod profile_tests {
             None,
             None,
             "libx264",
-            None,
-            None,
+            SizeContext { source_bytes: None, audio_kbps: None, clip_s: None },
         );
         assert!(res.bitrate_kbps.is_none());
-        assert!(res.summary.contains("tetto non applicabile"));
+        assert!(res.warning.is_some_and(|w| w.contains("Limite di dimensione ignorato")));
 
         // Con la dimensione sorgente il tetto (70 MB) è largo per la qualità piena:
         // resta il CRF, con maxrate/bufsize come rete di sicurezza.
@@ -2409,8 +2480,7 @@ mod profile_tests {
             None,
             None,
             "libx264",
-            Some(100 * 1024 * 1024),
-            None,
+            SizeContext { source_bytes: Some(100 * 1024 * 1024), audio_kbps: None, clip_s: None },
         );
         assert!(res.bitrate_kbps.is_none(), "{}", res.summary);
         assert!(res.cq.is_some());
@@ -2447,9 +2517,8 @@ mod profile_tests {
                 None,
                 None,
                 "libx264",
-                None,
-                None,
-            )
+            SizeContext { source_bytes: None, audio_kbps: None, clip_s: None },
+        )
             .cq
             .unwrap()
         };
@@ -2466,7 +2535,7 @@ mod profile_tests {
 
     #[test]
     fn test_resolve_quality_manual_is_noop() {
-        let res = resolve_quality(&QualityMode::Manual, None, None, None, "libx264", None, None);
+        let res = resolve_quality(&QualityMode::Manual, None, None, None, "libx264", SizeContext::default());
         assert!(res.extra_params.is_empty());
     }
 
@@ -2572,8 +2641,7 @@ mod profile_tests {
             Some(1920),
             Some(1080),
             "libx264",
-            Some(100 * 1024 * 1024),
-            None,
+            SizeContext { source_bytes: Some(100 * 1024 * 1024), audio_kbps: None, clip_s: None },
         );
 
         assert!(res.bitrate_kbps.is_some());
@@ -2582,6 +2650,90 @@ mod profile_tests {
         // / 60 / 1000 = ~6798 kbps.
         assert!(kbps > 6000 && kbps < 7500);
         assert!(res.summary.contains("AUTO bitrate"));
+    }
+
+    /// 60 secondi di Full HD a 30 fps, con le tracce audio indicate (kbit/s).
+    fn full_hd_probe(audio_kbps: &[u64]) -> crate::probe::ProbeResult {
+        use crate::model::StreamKind;
+        use crate::probe::MediaStream;
+        let video = MediaStream {
+            kind: StreamKind::Video,
+            codec_name: Some("prores".into()),
+            width: Some(1920),
+            height: Some(1080),
+            fps: Some(30.0),
+            bit_rate: Some(120_000_000),
+            ..Default::default()
+        };
+        let audio = audio_kbps.iter().enumerate().map(|(i, k)| MediaStream {
+            index: i + 1,
+            kind: StreamKind::Audio,
+            codec_name: Some("ac3".into()),
+            channels: Some(6),
+            bit_rate: Some(k * 1000),
+            ..Default::default()
+        });
+        crate::probe::ProbeResult {
+            file: PathBuf::from("video.mov"),
+            duration_s: Some(60.0),
+            format_name: None,
+            bit_rate: None,
+            size_bytes: None,
+            streams: std::iter::once(video).chain(audio).collect(),
+        }
+    }
+
+    /// Bitrate video scelto e avvisi, con un limite in MB e l'audio copiato.
+    fn limited(probe: &crate::probe::ProbeResult, codec: &str, mb: f64, edit: impl Fn(&mut Job)) -> (Option<u32>, Vec<String>) {
+        use crate::model::{OutStream, StreamKind};
+        let mut job = Job::new("video.mov", "out.mkv");
+        for s in &probe.streams {
+            job.output.streams.push(match s.kind {
+                StreamKind::Video => OutStream::new_encode(s.kind, s.index, codec, HashMap::new()),
+                _ => OutStream::new_copy(s.kind, s.index),
+            });
+        }
+        edit(&mut job);
+        let mode = QualityMode::Auto(AutoOptions { size_cap: Some(SizeCap::Megabytes(mb)), use_bpp_probe: true });
+        apply_quality_to_job(&mut job, &mode, &AudioQualityMode::Auto, Some(probe), None);
+        let issues = crate::validate::validate_job(&job, &Catalog::load_default(false));
+        assert!(!issues.iter().any(|i| i.message.contains("sconosciuto")), "avvisi senza senso: {:?}", issues);
+        let CodecConfig::Encode { params, .. } = &job.output.streams[0].codec else { panic!() };
+        let b_v = params.get("b_v").and_then(|v| v.as_str()).and_then(|s| s.trim_end_matches('k').parse().ok());
+        (b_v, job.alerts)
+    }
+
+    #[test]
+    fn size_limit_is_respected_even_when_tight() {
+        let probe = full_hd_probe(&[192]);
+        // 10 MB in 60 s sono 1398 kbit/s: tolti audio e contenitore ne restano circa 1168
+        let (kbps, warnings) = limited(&probe, "libx264", 10.0, |_| {});
+        assert!((1100..1200).contains(&kbps.unwrap()), "{:?}", kbps);
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("limite di 10 MB") && warnings[0].contains("~15 MB") && warnings[0].contains("720p"), "{}", warnings[0]);
+        // limite comodo: nessun avviso
+        let (_, warnings) = limited(&probe, "libx264", 40.0, |_| {});
+        assert!(warnings.is_empty(), "{:?}", warnings);
+    }
+
+    #[test]
+    fn size_limit_counts_every_audio_track_and_the_cut() {
+        let one = limited(&full_hd_probe(&[448]), "libx265", 20.0, |_| {}).0.unwrap();
+        let two = limited(&full_hd_probe(&[448, 448]), "libx265", 20.0, |_| {}).0.unwrap();
+        assert!((one - two).abs_diff(448) <= 1, "{} e {}", one, two);
+        // Un taglio di 15 s ha a disposizione tutto lo spazio: quattro volte i bit al secondo.
+        let probe = full_hd_probe(&[]);
+        let whole = limited(&probe, "libx265", 8.0, |_| {}).0.unwrap();
+        let cut = limited(&probe, "libx265", 8.0, |j| (j.input.start_time, j.input.duration) = (Some(10.0), Some(15.0))).0.unwrap();
+        assert!((3.8..4.2).contains(&(cut as f64 / whole as f64)), "{} contro {}", cut, whole);
+    }
+
+    #[test]
+    fn size_limit_smaller_than_the_audio_is_explained() {
+        let (_, warnings) = limited(&full_hd_probe(&[640, 640]), "hevc_nvenc", 5.0, |_| {});
+        assert!(warnings[0].contains("il solo audio occupa ~9,2 MB"), "{:?}", warnings);
+        let (_, warnings) = limited(&full_hd_probe(&[]), "prores_ks", 5.0, |_| {});
+        assert!(warnings[0].contains("H.264 o HEVC"), "{:?}", warnings);
     }
 
     #[test]
@@ -3140,14 +3292,14 @@ mod auto_batch_tests {
             "-c:v", "libx264", "-pix_fmt", "yuv420p", src.to_str().unwrap(),
         ]));
         let probe = crate::probe::probe_file(&src).unwrap();
-        let auto = resolve_quality(&QualityMode::auto_default(), Some(&probe), None, None, "prores_ks", None, None);
+        let auto = resolve_quality(&QualityMode::auto_default(), Some(&probe), None, None, "prores_ks", SizeContext::default());
         assert_eq!(auto.extra_params.get("profile"), Some(&serde_json::json!("standard")), "{}", auto.summary);
         // 640x360@25: standard ≈ 17 Mbps → 2 s ≈ 4 MB. Con un tetto di 2 MB serve LT o Proxy.
         let capped = QualityMode::Auto(AutoOptions { size_cap: Some(SizeCap::Megabytes(2.0)), use_bpp_probe: true });
-        let r = resolve_quality(&capped, Some(&probe), None, None, "prores_ks", None, None);
+        let r = resolve_quality(&capped, Some(&probe), None, None, "prores_ks", SizeContext::default());
         let prof = r.extra_params.get("profile").and_then(|v| v.as_str()).unwrap().to_string();
         assert!(prof == "lt" || prof == "proxy", "{}", r.summary);
-        let dnx = resolve_quality(&QualityMode::Preset(QualityTier::High), Some(&probe), None, None, "dnxhr", None, None);
+        let dnx = resolve_quality(&QualityMode::Preset(QualityTier::High), Some(&probe), None, None, "dnxhr", SizeContext::default());
         assert_eq!(dnx.extra_params.get("profile"), Some(&serde_json::json!("dnxhr_hq")));
         assert_eq!(dnx.extra_params.get("pix_fmt"), Some(&serde_json::json!("yuv422p")));
 

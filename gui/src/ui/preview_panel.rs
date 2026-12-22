@@ -198,14 +198,25 @@ pub fn size_estimate(app: &FfGuiApp) -> Option<EstimatedSize> {
     compute_size_estimate(app).filter(|e| e.total.bytes > 0)
 }
 
-/// Problemi che bloccherebbero l'avvio (errori) o meritano attenzione (avvisi).
-pub fn issues(app: &FfGuiApp) -> Vec<(bool, String)> {
-    app.build_current_job()
-        .map(|job| {
-            validate_job(&job, &app.catalog)
-                .into_iter()
-                .map(|i| (i.is_error(), i.message.to_string()))
-                .collect()
-        })
-        .unwrap_or_default()
+/// Che cosa dire all'utente prima di avviare.
+#[derive(Default)]
+pub struct Review {
+    /// Problemi che bloccano l'avvio.
+    pub errors: Vec<String>,
+    /// Il lavoro parte, ma qualcosa andrà perso o non sarà come chiesto.
+    pub alerts: Vec<String>,
+    /// Scelte fatte in automatico (HDR, sottotitoli convertiti...).
+    pub notes: Vec<String>,
+}
+
+pub fn review(app: &FfGuiApp) -> Review {
+    let Some(job) = app.build_current_job() else {
+        return Review::default();
+    };
+    let (errors, warnings): (Vec<_>, Vec<_>) = validate_job(&job, &app.catalog).into_iter().partition(|i| i.is_error());
+    Review {
+        errors: errors.into_iter().map(|i| i.message).collect(),
+        alerts: job.alerts.into_iter().chain(warnings.into_iter().map(|i| i.message)).collect(),
+        notes: job.warnings,
+    }
 }

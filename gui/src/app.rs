@@ -743,6 +743,7 @@ impl FfGuiApp {
         job.input.start_time = self.start_time;
         job.input.duration = self.duration;
 
+        let mut lost_subtitles = Vec::new();
         for ctrl in &self.stream_controls {
             if !ctrl.enabled {
                 continue;
@@ -797,7 +798,7 @@ impl FfGuiApp {
                         job.warnings.push(format!("Sottotitoli #{} convertiti da {} a {}", ctrl.source_index, src_codec, id));
                     }
                     ffgui_core::model::SubtitlePlan::Skip(reason) => {
-                        job.warnings.push(format!("Sottotitoli #{} saltati: {}", ctrl.source_index, reason));
+                        lost_subtitles.push(reason);
                         continue;
                     }
                 }
@@ -836,6 +837,13 @@ impl FfGuiApp {
             job.output.streams.push(out_stream);
         }
 
+        // Un avviso solo, anche se le tracce sono molte (nei Blu-ray decine)
+        match lost_subtitles.as_slice() {
+            [] => {}
+            [reason] => job.alerts.push(format!("Una traccia di sottotitoli andrà persa: {}", reason)),
+            [reason, ..] => job.alerts.push(format!("{} tracce di sottotitoli andranno perse: {}", lost_subtitles.len(), reason)),
+        }
+
         if let Some(probe) = self.probe_result.as_ref() {
             let out_ext = output_path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
             ffgui_core::model::apply_metadata_options(&mut job, &probe.streams, &out_ext, &self.settings.processing);
@@ -853,7 +861,7 @@ impl FfGuiApp {
             );
         }
 
-        quality_summaries.extend(job.warnings.iter().map(|w| format!("⚠ {}", w)));
+        quality_summaries.extend(job.all_notes().map(|w| format!("⚠ {}", w)));
         Some((job, quality_summaries))
     }
 
@@ -1315,7 +1323,7 @@ impl FfGuiApp {
                         src_size,
                     );
                     record.details.extend(quality_lines.iter().cloned());
-                    record.warnings.extend(job.warnings.iter().cloned());
+                    record.warnings.extend(job.all_notes().cloned());
                     record.duration_s = probe.duration_s;
                     // Stima "grezza" (senza taratura) per aggiornare la taratura a fine lavoro
                     let estimate_raw = ffgui_core::size_estimator::estimate_job_size_raw(&job, &catalog, Some(&probe));
@@ -1323,7 +1331,7 @@ impl FfGuiApp {
                         * ffgui_core::calibration::main_encoder(&job)
                             .map(|e| ffgui_core::calibration::factor(&e))
                             .unwrap_or(1.0)) as u64);
-                    for line in quality_lines.into_iter().chain(job.warnings.iter().map(|w| format!("⚠ {}", w))) {
+                    for line in quality_lines.into_iter().chain(job.all_notes().map(|w| format!("⚠ {}", w))) {
                         if let Some(ref l) = blog {
                             l.log(&line);
                         }

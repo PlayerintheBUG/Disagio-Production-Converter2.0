@@ -22,10 +22,7 @@ pub enum QualityCheck {
 
 /// Durata attesa dell'uscita (considera il taglio).
 fn expected_duration(job: &Job, src: &ProbeResult) -> Option<f64> {
-    let d = src.duration_s?;
-    let start = job.input.start_time.unwrap_or(0.0);
-    let avail = (d - start).max(0.0);
-    Some(job.input.duration.map(|t| t.min(avail)).unwrap_or(avail))
+    job.clip_seconds(Some(src)).filter(|_| src.duration_s.is_some()).or(src.duration_s)
 }
 
 /// Verifica che il file prodotto sia integro. `Ok` con una descrizione, `Err` con il motivo.

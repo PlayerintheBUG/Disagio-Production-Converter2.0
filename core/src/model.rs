@@ -192,9 +192,12 @@ impl Output {
 pub struct Job {
     pub input: Input,
     pub output: Output,
-    /// Avvisi nati preparando il lavoro (tracce saltate, conversioni automatiche...).
+    /// Annotazioni nate preparando il lavoro (conversioni automatiche, HDR...).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    /// Cose da sapere prima di avviare: qualcosa andrà perso o non sarà come chiesto.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alerts: Vec<String>,
 }
 
 impl Job {
@@ -203,6 +206,25 @@ impl Job {
             input: Input::new(input_path),
             output: Output::new(output_path),
             warnings: Vec::new(),
+            alerts: Vec::new(),
+        }
+    }
+
+    /// Avvisi e annotazioni insieme, per il log.
+    pub fn all_notes(&self) -> impl Iterator<Item = &String> {
+        self.alerts.iter().chain(&self.warnings)
+    }
+
+    /// Durata del pezzo da convertire, se è impostato un taglio (`None` = tutto il file).
+    pub fn clip_seconds(&self, probe: Option<&crate::probe::ProbeResult>) -> Option<f64> {
+        let (start, length) = (self.input.start_time, self.input.duration);
+        if start.is_none() && length.is_none() {
+            return None;
+        }
+        let rest = probe.and_then(|p| p.duration_s).map(|d| (d - start.unwrap_or(0.0)).max(0.0));
+        match (length, rest) {
+            (Some(l), Some(r)) => Some(l.min(r)),
+            (l, r) => l.or(r),
         }
     }
 }
@@ -229,10 +251,7 @@ pub fn subtitle_plan(src_codec: &str, out_ext: &str) -> SubtitlePlan {
         if copy_if.contains(&src_codec) {
             SubtitlePlan::Copy
         } else if bitmap {
-            SubtitlePlan::Skip(format!(
-                "sottotitoli a immagini ({}) non convertibili per .{}: usa MKV per conservarli",
-                src_codec, out_ext
-            ))
+            SubtitlePlan::Skip(format!("sono immagini, non testo, e .{} non le accetta. Con MKV si conservano.", out_ext))
         } else {
             SubtitlePlan::Encode(enc)
         }

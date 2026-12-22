@@ -292,6 +292,10 @@ pub fn validate_job(job: &Job, catalog: &Catalog) -> Vec<ValidationIssue> {
                     sorted_params.sort_by_key(|(k, _)| (*k).clone());
 
                     for (param_name, param_val) in sorted_params {
+                        // Null = parametro spento di proposito (es. il CRF quando si lavora a bitrate)
+                        if param_val.is_null() {
+                            continue;
+                        }
                         if let Some(param_def) = codec_def.get_param(param_name) {
                             if !param_def.is_active(params, &codec_def.params) {
                                 continue;
