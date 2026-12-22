@@ -18,7 +18,7 @@ use crate::components::Component;
 use crate::model::{subtitle_plan, StreamKind, SubtitlePlan};
 use crate::nvvsr::{self, Matrix, VsrJob};
 use crate::probe::{MediaStream, ProbeResult};
-use crate::quality::{base_quality, Tier};
+use crate::quality::{base_quality, nvenc_max_rate_kbps, Tier};
 use crate::runner::{Event, ProcessController, ProgressParser, Runner};
 use crate::upscaler::{encoder_family, encoder_presets, quality_range, split_args, EncoderFamily};
 
@@ -409,15 +409,6 @@ impl EngineJob<'_> {
         }
     }
 
-    /// Tetto di bitrate per H.265 su NVIDIA: 0,4 bit per pixel, entro la fascia
-    /// alta del livello che la scheda sceglie per quella risoluzione.
-    fn hevc_max_rate(&self) -> String {
-        let (w, h) = self.source.output_size(self.options.scale);
-        let fps = self.source.fps.0 as f64 / self.source.fps.1.max(1) as f64;
-        let mbit = (w as f64 * h as f64 * fps * 0.4 / 1e6).clamp(20.0, 480.0);
-        format!("{:.0}M", mbit)
-    }
-
     /// Opzioni dell'encoder video.
     fn video_encoder_args(&self) -> Vec<String> {
         let c = self.codec.as_str();
@@ -429,11 +420,11 @@ impl EngineJob<'_> {
             }
             EncoderFamily::Nvenc => {
                 a.extend(strings(&["-rc", "vbr", "-cq", &q, "-b:v", "0"]));
-                if c.starts_with("hevc") {
-                    // Senza un tetto esplicito la scheda si ferma a quello del
-                    // livello HEVC di base (circa 20 Mbit/s in 4K, 10 in Full
-                    // HD) qualunque qualità si chieda.
-                    let max = self.hevc_max_rate();
+                // Senza un tetto esplicito la scheda si limita da sola.
+                let (w, h) = self.source.output_size(self.options.scale);
+                let fps = self.source.fps.0 as f64 / self.source.fps.1.max(1) as f64;
+                if let Some(kbps) = nvenc_max_rate_kbps(c, w, h, fps) {
+                    let max = format!("{}k", kbps);
                     a.extend(strings(&["-maxrate", &max, "-bufsize", &max]));
                 }
             }
@@ -956,7 +947,7 @@ mod tests {
     fn test_hevc_nvenc_quality_is_not_capped() {
         let p = probe_1080p();
         let a = job(&p, "/v/out.mkv", "hevc_nvenc").video_encoder_args().join(" ");
-        assert!(a.contains("-cq 25 -b:v 0 -maxrate 80M -bufsize 80M -preset p3"), "{}", a);
+        assert!(a.contains("-cq 25 -b:v 0 -maxrate 160000k -bufsize 160000k -preset p3"), "{}", a);
         assert!(!job(&p, "/v/out.mkv", "h264_nvenc").video_encoder_args().join(" ").contains("maxrate"));
         let mut j = job(&p, "/v/out.mp4", "hevc_nvenc");
         j.options.quality_tier = None;

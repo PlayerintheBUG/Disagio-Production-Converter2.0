@@ -298,7 +298,18 @@ Il modulo più corposo (1975 righe). Quattro aree:
   2. corregge per risoluzione di uscita (≥2160 +2, 1440 +1, 1080 0, 720 −1, ≤576 −2) e fps (>50 +1); la profondità non conta;
   3. con l'analisi del sorgente attiva: qualità del sorgente in "bpp H.264" (<0.03 +4, <0.06 +2, <0.12 +1, <0.30 0, oltre −1). Somma dei correttivi limitata a [−4, +6];
   4. **mai più bit dell'equivalente del sorgente** nel nuovo codec (`sorgente · eff_src/eff_dst`, ridotto se si scala): il CRF sale fino a +8;
-  5. **tetto di dimensione = massimo**: target `cap·0.97/durata − audio`; se il bitrate atteso sta sotto il 90% del tetto resta il CRF (+`maxrate`/`bufsize` per x264/x265), altrimenti bitrate (`b_v`, `rc=cbr` per nvenc/amf) non sotto i bpp minimi (x264 0.03, HEVC 0.02, AV1 0.015); se non basta, avviso "tetto non raggiungibile" con i MB necessari.
+  5. **tetto di dimensione = massimo**: target `cap·0.97/durata − audio`; se il bitrate atteso sta sotto il 90% del tetto resta il CRF (+`maxrate`/`bufsize` per x264/x265/VP9 e per H.264/H.265 NVENC), altrimenti bitrate (`b_v`, `rc=cbr` per nvenc/amf) non sotto i bpp minimi (x264 0.03, HEVC 0.02, AV1 0.015); se non basta, avviso "tetto non raggiungibile" con i MB necessari.
+- **Tetto NVENC** (`lift_nvenc_ceiling` → `quality::nvenc_max_rate_kbps`), in **tutte** le modalità a qualità costante, Manuale compresa. Con `rc=vbr` e `-cq`, se non si dichiara un `-maxrate` la scheda sceglie il livello più basso adatto alla risoluzione e si ferma al suo bitrate massimo, qualunque qualità si chieda: in H.265 11 Mbit/s in 1080p30 e 22 in 2160p30, in H.264 20 in 1080p30 (misurati). In 4K «Alta» e «Media» davano lo stesso file. Si dichiara il massimo del livello che i dispositivi di quella classe sanno leggere:
+
+  | Uscita | H.265 | H.264 |
+  |---|---|---|
+  | fino a 1080p30 | 50 Mbit/s (4.1 fascia alta) | 62,5 Mbit/s (4.1) |
+  | 1080p60 | 50 Mbit/s (4.1 fascia alta) | nessuno: il livello naturale basta |
+  | fino a 2160p60 | 160 Mbit/s (5.1 fascia alta, come i Blu-ray 4K) | nessuno |
+  | oltre | 240, 480 o 800 Mbit/s (5.2, 6.1, 6.2) | nessuno |
+
+  È un massimo, non un obiettivo: i file crescono solo dove la qualità chiesta lo richiede. Restano com'erano QP fisso, bitrate fisso e senza perdita, che non hanno il problema, e AV1, che si ferma solo intorno ai 130 Mbit/s in 4K. I valori scritti a mano in «Bitrate massimo» e «Buffer» (parametri `maxrate` e `bufsize` dei TOML) non vengono toccati. Test con la scheda vera: `cargo test -p ffgui-core -- --ignored`.
+- **Stime NVENC** (`quality::estimate_correction`): a parità di CQ i file NVIDIA pesano più di quanto dica il modello (H.265 ×1,4, H.264 ×1,7, AV1 ×1,25, su sei video reali). La correzione vale solo per le stime mostrate, non per la scelta della qualità.
 - **`apply_quality_to_job`** in Auto: stesso codec video e nessuna scala → **copia** del flusso (qualità identica); audio con `quality::auto_audio` (stesso formato → copia; da senza perdita → bitrate trasparente: Opus 160k, AAC 256k, MP3 V0; da formato con perdita → bitrate equivalente ×1.1 fra un minimo e il trasparente, arrotondato alle scelte del TOML; frequenza di campionamento del sorgente conservata); immagini con `quality::auto_image` (da senza perdita → WebP lossless, da JPEG → WebP 90, JPEG q 2, PNG livello 9).
 
 **Profili** (`BatchProfile`, tutti in **Auto** di default): `archive_video` (HEVC/MKV + Opus), `compatible_video` (H.264/MP4 + AAC), `default_video_with(gpu_codec)` usa l'encoder GPU **realmente rilevato**, `audio_profile(opus|m4a|mp3|flac)`, `image_profile(webp|jpg|png)` (codec `libwebp`, `mjpeg`, `png`; l'uscita immagine diventa uno stream `Image` → `-frames:v 1`). `describe()` produce righe leggibili + warning di compatibilità.
@@ -418,7 +429,7 @@ Punti chiave del ciclo di vita:
 
 **Font**: Inter (testo; Inter Medium come famiglia `"medium"` per titoli e pulsanti) e JetBrains Mono (comando e log), sottoinsiemi in `gui/assets/fonts/` con le licenze OFL, caricati da `theme::install_fonts` prima dei font predefiniti di egui, che restano come riserva per simboli ed emoji.
 
-**Screenshot di prova** (solo sviluppo): `FFGUI_SCREENSHOT=out.png` salva la finestra dopo 90 frame e chiude; con `FFGUI_TAB`, `FFGUI_OPEN`, `FFGUI_GOAL`, `FFGUI_THEME`, `FFGUI_CUSTOMIZE`, `FFGUI_SETTINGS`, `FFGUI_NODOCK`, `FFGUI_COLLAPSED`, `FFGUI_ENGINE`, `FFGUI_EXPAND`, `FFGUI_ACTION` (`install`, `upscale`) e `FFGUI_FRAME` si sceglie cosa mostrare e quando. Conviene puntare `XDG_CONFIG_HOME`/`XDG_DATA_HOME` su una cartella temporanea per non toccare le impostazioni reali.
+**Screenshot di prova** (solo sviluppo): `FFGUI_SCREENSHOT=out.png` salva la finestra dopo 90 frame e chiude; con `FFGUI_TAB`, `FFGUI_OPEN`, `FFGUI_GOAL`, `FFGUI_THEME`, `FFGUI_CUSTOMIZE`, `FFGUI_SETTINGS`, `FFGUI_NODOCK`, `FFGUI_COLLAPSED`, `FFGUI_ENGINE`, `FFGUI_EXPAND`, `FFGUI_ACTION` (`install`, `upscale`, `convert`, `batch`), `FFGUI_BATCH_DIR`, `FFGUI_GOAL_FRAME`, `FFGUI_ACTION_FRAME` e `FFGUI_FRAME` si sceglie cosa mostrare e quando. Conviene puntare `XDG_CONFIG_HOME`/`XDG_DATA_HOME` su una cartella temporanea per non toccare le impostazioni reali.
 
 | Pannello | File | Cosa fa |
 |---|---|---|
@@ -468,7 +479,7 @@ Misure su RTX 4070 SUPER, 1080p → 4K, H.265 NVENC `p3`: ArtCNN Veloce 159 fps,
 - **Tracce** (`track_args`): audio copiato se il contenitore lo ammette, altrimenti AAC; sottotitoli secondo `model::subtitle_plan`; font allegati nei MKV; capitoli e metadati. Ciò che non si può conservare compare come nota nella pagina.
 - **Colori**: se il sorgente non dichiara la matrice, si scrive quella che i lettori avrebbero usato alla sua risoluzione. Senza, un video in definizione standard ingrandito cambierebbe tinta.
 - **Codifica automatica** (`resolve_codec`): `hevc_nvenc`, `hevc_qsv`, `hevc_amf`, altrimenti `libx264`. Qualità Alta/Media/Bassa da `quality::base_quality`.
-- **Tetto HEVC NVENC** (`hevc_max_rate`): senza `-maxrate` la scheda si ferma al limite del livello HEVC di base, circa 20 Mbit/s in 4K e 10 in Full HD, qualunque `-cq` si chieda. Con un tetto di 0,4 bit per pixel sceglie la fascia alta dello stesso livello.
+- **Tetto NVENC**: `-maxrate`/`-bufsize` da `quality::nvenc_max_rate_kbps`, come nelle conversioni normali (vedi §5.7).
 - I percorsi degli shader nel filtro passano da `filter_value`, che applica le due riscritture richieste da ffmpeg (nomi con apostrofi, parentesi, due punti).
 
 ### 7.2 Il processo NVIDIA (`nvvsr.rs`)

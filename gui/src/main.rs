@@ -171,7 +171,17 @@ fn debug_screenshot(ctx: &egui::Context, app: &mut FfGuiApp) {
             ui::theme::apply_theme(ctx, &t);
         }
     }
-    if frame == 40 {
+    let env_frame = |name: &str, default: u64| std::env::var(name).ok().and_then(|f| f.parse().ok()).unwrap_or(default);
+    if frame == 2 {
+        // Batch di una cartella con H.265 sulla scheda NVIDIA.
+        if let Ok(dir) = std::env::var("FFGUI_BATCH_DIR") {
+            use ffgui_core::batch::{BatchProfile, MediaKind};
+            app.batch_settings.source.folder = dir.into();
+            app.batch_settings.profiles.insert(MediaKind::Video, BatchProfile::default_video_with(Some("hevc_nvenc")));
+            app.trigger_batch_scan();
+        }
+    }
+    if frame == env_frame("FFGUI_GOAL_FRAME", 40) {
         if let Ok(g) = std::env::var("FFGUI_GOAL") {
             use ui::convert_page::Goal;
             let goal = match g.as_str() {
@@ -184,16 +194,17 @@ fn debug_screenshot(ctx: &egui::Context, app: &mut FfGuiApp) {
             ui::convert_page::apply_goal(app, goal);
         }
     }
-    if frame == 80 {
+    if frame == env_frame("FFGUI_ACTION_FRAME", 80) {
         match std::env::var("FFGUI_ACTION").as_deref() {
+            Ok("convert") => app.start_current_job(),
+            Ok("batch") => app.enqueue_batch_plan_v2(true),
             Ok("upscale") => ui::upscale_panel::start(app),
             Ok("install") => ui::upscale_engines::start_install(app),
             _ => {}
         }
     }
     ctx.request_repaint();
-    let shot_frame = std::env::var("FFGUI_FRAME").ok().and_then(|f| f.parse().ok()).unwrap_or(90);
-    if frame == shot_frame {
+    if frame == env_frame("FFGUI_FRAME", 90) {
         ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
     }
     let shot = ctx.input(|i| {

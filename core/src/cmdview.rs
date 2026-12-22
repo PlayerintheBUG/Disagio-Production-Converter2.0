@@ -157,7 +157,8 @@ pub fn shell_quote(arg: &str) -> String {
 /// Opzioni generiche di codec che valgono per qualunque encoder: se si toglie la lettera
 /// del tipo (`-b:v` -> `-b`) finirebbero anche sull'altro encoder (per esempio `-profile`
 /// esiste sia in x264 sia in aac). Qui la lettera resta sempre.
-const KEEP_TYPE_LETTER: &[&str] = &["b", "profile", "level", "tag", "q", "qscale", "flags", "strict"];
+/// (Anche `-maxrate` e `-bufsize` valgono per l'audio: libvorbis li userebbe.)
+const KEEP_TYPE_LETTER: &[&str] = &["b", "maxrate", "bufsize", "profile", "level", "tag", "q", "qscale", "flags", "strict"];
 
 /// Opzioni senza valore (le altre ne hanno uno).
 const NO_VALUE_FLAGS: &[&str] = &["-hide_banner", "-y", "-n", "-nostdin", "-nostats", "-stats"];

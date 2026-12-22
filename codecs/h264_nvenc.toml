@@ -81,6 +81,22 @@ choices = ["yuv420p", "yuv444p"]
 default = "yuv420p"
 hint = "yuv420p (massima compatibilità)"
 
+[[param]]
+id = "maxrate"
+label = "Bitrate massimo (es. 50M, vuoto = automatico)"
+flag = "-maxrate"
+type = "string"
+only_if = { param = "rc", in = ["vbr"] }
+hint = "Tetto per le scene più complesse. Vuoto: il massimo adatto alla risoluzione, altrimenti la scheda si limita da sola e la qualità cala"
+
+[[param]]
+id = "bufsize"
+label = "Buffer (es. 50M, vuoto = automatico)"
+flag = "-bufsize"
+type = "string"
+only_if = { param = "rc", in = ["vbr"] }
+hint = "Di solito uguale al bitrate massimo"
+
 # --- Preset ---
 
 [[preset]]
