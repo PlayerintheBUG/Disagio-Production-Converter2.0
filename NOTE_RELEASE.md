@@ -1,4 +1,4 @@
-# DPC 2.0 — prossima versione · upscaling più veloce
+# DPC 2.0 — v1.6.0 (22/12/2026) · upscaling più veloce
 
 > Installazione su Linux e Windows: **GUIDA_UPSCALING.md**. Dettagli tecnici: **DOCUMENTAZIONE.md** §7.
 
