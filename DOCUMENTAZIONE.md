@@ -435,7 +435,8 @@ Punti chiave del ciclo di vita:
 - `FfGuiApp::new` (`app.rs:254`): carica settings, applica lo stile globale e **il tema salvato** (`theme::apply_theme`), carica catalogo + preset, lancia in background il check Whisper e la **GPU detection**;
 - `StreamControlState::new_default` (`app.rs`): video → codec default con **preset pre-applicato**; audio/sottotitoli → `copy` (mai ricodificare senza richiesta). Ogni modifica manuale **stacca il preset** (`selected_preset = None`);
 - `set_mode` (`app.rs:402`): al cambio modalità ricalcola quali stream sono abilitati e i codec di default;
-- **Output atomico**: ogni conversione scrive su `{stem}.part.{ext}` e rinomina **solo a successo** (`poll_runner_events` in `app.rs`); al fallimento il `.part` viene rimosso — mai file corrotti sul disco.
+- **Output atomico**: ogni conversione scrive su `{stem}.part.{ext}` e rinomina **solo a successo** (`poll_runner_events` in `app.rs`); al fallimento il `.part` viene rimosso — mai file corrotti sul disco;
+- **Chiusura**: con un lavoro in corso `shell::confirm_close` chiede conferma; all'uscita `stop_conversions` ferma subito i processi (`ProcessController::kill_now`) e cancella i `.part`. Prima ffmpeg continuava da solo e il file restava `.part`.
 
 ### 6.3 I pannelli
 
@@ -447,7 +448,7 @@ Punti chiave del ciclo di vita:
 
 **Font**: Inter (testo; Inter Medium come famiglia `"medium"` per titoli e pulsanti) e JetBrains Mono (comando e log), sottoinsiemi in `gui/assets/fonts/` con le licenze OFL, caricati da `theme::install_fonts` prima dei font predefiniti di egui, che restano come riserva per simboli ed emoji.
 
-**Screenshot di prova** (solo sviluppo): `FFGUI_SCREENSHOT=out.png` salva la finestra dopo 90 frame e chiude; con `FFGUI_TAB`, `FFGUI_OPEN`, `FFGUI_GOAL`, `FFGUI_THEME`, `FFGUI_CUSTOMIZE`, `FFGUI_SETTINGS`, `FFGUI_NODOCK`, `FFGUI_COLLAPSED`, `FFGUI_ENGINE`, `FFGUI_EXPAND`, `FFGUI_ACTION` (`install`, `upscale`, `convert`, `batch`, `subtitles`), `FFGUI_BATCH_DIR`, `FFGUI_GOAL_FRAME`, `FFGUI_ACTION_FRAME` e `FFGUI_FRAME` si sceglie cosa mostrare e quando. Conviene puntare `XDG_CONFIG_HOME`/`XDG_DATA_HOME` su una cartella temporanea per non toccare le impostazioni reali.
+**Screenshot di prova** (solo sviluppo): `FFGUI_SCREENSHOT=out.png` salva la finestra dopo 90 frame e chiude; con `FFGUI_TAB`, `FFGUI_OPEN`, `FFGUI_GOAL`, `FFGUI_THEME`, `FFGUI_CUSTOMIZE`, `FFGUI_SETTINGS`, `FFGUI_NODOCK`, `FFGUI_COLLAPSED`, `FFGUI_ENGINE`, `FFGUI_EXPAND`, `FFGUI_ACTION` (`install`, `upscale`, `convert`, `batch`, `subtitles`), `FFGUI_BATCH_DIR`, `FFGUI_GOAL_FRAME`, `FFGUI_ACTION_FRAME`, `FFGUI_CLOSE_FRAME` e `FFGUI_FRAME` si sceglie cosa mostrare e quando. Conviene puntare `XDG_CONFIG_HOME`/`XDG_DATA_HOME` su una cartella temporanea per non toccare le impostazioni reali.
 
 | Pannello | File | Cosa fa |
 |---|---|---|

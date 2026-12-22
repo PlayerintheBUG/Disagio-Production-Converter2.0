@@ -13,6 +13,7 @@
 - **Inglese completo** in tutto il programma.
 - **Sottotitoli che andrebbero persi** (quelli a immagini verso MP4): avviso prima di avviare.
 - **Whisper**: i file temporanei si cancellano da soli, anche quelli rimasti dalle versioni precedenti. Il modello scelto nelle impostazioni viene usato davvero.
+- **Chiusura durante una conversione**: il programma chiede conferma e ferma tutto. Prima ffmpeg continuava di nascosto e lasciava un file `.part` inutilizzabile.
 - **Unione di file**: con due unioni in coda la seconda cambiava i file della prima.
 - **«Copia anche i file non multimediali»** nel Batch ora copia davvero; è spenta di partenza.
 - **Guida rapida** riscritta.

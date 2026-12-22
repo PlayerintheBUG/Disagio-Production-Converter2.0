@@ -224,7 +224,7 @@ fn render_existing_file(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                 app.overwrite_ok = Some(wanted.clone());
             }
         } else {
-            ui.label(RichText::new(trf!("«{}» è già in coda.", "“{}” is already in the queue.", file_name(&wanted))).weak());
+            ui.label(RichText::new(trf!("«{}» è già in lavorazione.", "“{}” is already being created.", file_name(&wanted))).weak());
         }
     });
 }

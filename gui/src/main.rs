@@ -141,6 +141,7 @@ impl eframe::App for FfGuiApp {
             ui::shell::render_command_bar(ctx, self);
         }
         ui::shell::render_toast(ctx, self);
+        ui::shell::confirm_close(ctx, self);
         ui::compare_view::render_window(ctx, self);
         ui::settings_dialog::render(ctx, self);
 
@@ -253,6 +254,10 @@ fn debug_screenshot(ctx: &egui::Context, app: &mut FfGuiApp) {
             _ => {}
         }
     }
+    // Come premere la X della finestra
+    if frame == env_frame("FFGUI_CLOSE_FRAME", u64::MAX) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
     ctx.request_repaint();
     if frame == env_frame("FFGUI_FRAME", 90) {
         ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
@@ -277,15 +282,17 @@ fn debug_screenshot(ctx: &egui::Context, app: &mut FfGuiApp) {
                 let _ = wr.write_image_data(&bytes);
             }
         }
+        app.close_confirmed = true;
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 }
 
-/// All'uscita (anche per chiusura finestra) fermiamo l'upscaling: senza
-/// questo video2x e i suoi worker resterebbero processi orfani che
+/// All'uscita (anche per chiusura finestra) fermiamo conversioni e upscaling: senza
+/// questo ffmpeg, video2x e i suoi worker resterebbero processi orfani che
 /// continuano a scrivere il file di output. Salviamo anche le opzioni.
 impl Drop for FfGuiApp {
     fn drop(&mut self) {
+        self.stop_conversions();
         self.upscale.shutdown();
         ui::upscale_panel::flush_settings(self);
     }

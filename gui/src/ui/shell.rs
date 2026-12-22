@@ -329,6 +329,40 @@ fn queue_summary(ui: &mut egui::Ui, app: &FfGuiApp) {
     }
 }
 
+/// Chiudere la finestra con un lavoro in corso lo interrompe: prima si chiede.
+pub fn confirm_close(ctx: &egui::Context, app: &mut FfGuiApp) {
+    if ctx.input(|i| i.viewport().close_requested()) && app.is_working() && !app.close_confirmed {
+        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        app.asking_to_close = true;
+    }
+    if !app.asking_to_close {
+        return;
+    }
+    egui::Modal::new(egui::Id::new("confirm_close")).show(ctx, |ui| {
+        ui.set_width(420.0);
+        ui.label(theme::medium(tr("C'è un lavoro in corso", "A job is still running"), 18.0));
+        ui.add_space(6.0);
+        ui.label(tr(
+            "Se chiudi adesso si interrompe, e il file lasciato a metà viene cancellato.",
+            "If you close now it stops, and the unfinished file is deleted.",
+        ));
+        ui.add_space(14.0);
+        ui.horizontal(|ui| {
+            if crate::ui::widgets::primary_button(ui, tr("Continua a lavorare", "Keep working"), true).clicked() {
+                app.asking_to_close = false;
+            }
+            if ui.button(tr("Interrompi e chiudi", "Stop and close")).clicked() {
+                app.close_confirmed = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        });
+    });
+    // Se intanto il lavoro è finito non c'è più nulla da chiedere
+    if !app.is_working() {
+        app.asking_to_close = false;
+    }
+}
+
 /// Avvisi brevi in basso a destra: entrano scorrendo e svaniscono da soli.
 pub fn render_toast(ctx: &egui::Context, app: &mut FfGuiApp) {
     let Some((msg, time)) = app.toast_message.clone() else {

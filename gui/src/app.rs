@@ -296,6 +296,10 @@ pub struct FfGuiApp {
     pub last_tab: MainTab,
     pub tab_switch_time: f64,
 
+    /// Chiusura della finestra con un lavoro in corso: si chiede conferma.
+    pub asking_to_close: bool,
+    pub close_confirmed: bool,
+
     pub toast_message: Option<(String, std::time::Instant)>,
 
     // User Presets
@@ -424,6 +428,8 @@ impl FfGuiApp {
             dock_height: 190.0,
             last_tab: MainTab::SingleFile,
             tab_switch_time: 0.0,
+            asking_to_close: false,
+            close_confirmed: false,
             toast_message: None,
             user_presets,
             new_preset_name: String::new(),
@@ -1073,6 +1079,26 @@ impl FfGuiApp {
                 self.logs.push((trf!("Errore avvio test campione: {}", "Error starting the test: {}", e), true));
                 self.exit_status = Some(Err(e.to_string()));
             }
+        }
+    }
+
+    /// C'è qualcosa che la chiusura del programma interromperebbe?
+    pub fn is_working(&self) -> bool {
+        self.is_running || self.is_queue_running || self.upscale.running || self.upscale.engines.is_busy()
+    }
+
+    /// Chiusura del programma: nessun ffmpeg deve continuare di nascosto, e un file a metà
+    /// non serve a nessuno.
+    pub fn stop_conversions(&mut self) {
+        self.is_queue_running = false;
+        for task in self.running_tasks.drain(..) {
+            task.controller.kill_now();
+            if let Some((part, _)) = task.part_file {
+                let _ = std::fs::remove_file(part);
+            }
+        }
+        if let Some(c) = self.runner_controller.take() {
+            c.kill_now();
         }
     }
 
