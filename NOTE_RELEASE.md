@@ -1,3 +1,16 @@
+# DPC 2.0 — prossima versione · upscaling più veloce
+
+> Installazione su Linux e Windows: **GUIDA_UPSCALING.md**. Dettagli tecnici: **DOCUMENTAZIONE.md** §7.
+
+## ✨ Due nuovi motori di upscaling, facoltativi
+- **ArtCNN**: reti neurali leggere che lavorano dentro ffmpeg, su schede NVIDIA, AMD e Intel. Si installa con un clic (2,9 MB).
+- **NVIDIA RTX Video Super Resolution**: per schede RTX, toglie anche i difetti di compressione. Si installa con un clic (114 MB), senza Python.
+- Da Full HD a 4K circa **160 fotogrammi al secondo** con una RTX 4070 SUPER.
+- Ingrandimento 2×, 3× e 4×. Audio, sottotitoli, capitoli e 10 bit restano; l'HDR resta completo con ArtCNN. I video interlacciati si sistemano da soli. Ciò che non si può conservare viene elencato prima di iniziare.
+- Pagina Upscaling riorganizzata: si sceglie il motore da tre tessere, Video2X resta disponibile.
+
+---
+
 # DPC 2.0 — v1.5.1 (18/12/2026) · avvio senza OpenGL
 
 ## 🛠 Correzioni

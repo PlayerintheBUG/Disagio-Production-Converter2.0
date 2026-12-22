@@ -13,7 +13,8 @@ Non nasconde FFmpeg: genera i comandi in tempo reale, mostra sempre la riga di c
 3. **Controllo completo**: Tutti i parametri dei codec (CRF/CQ, preset di velocità, formato colore/pixel, bitrate, ecc.) sono esposti tramite controlli dinamici.
 4. **Accelerazione Hardware GPU**: Rilevamento automatico hardware NVENC (NVIDIA), VAAPI (Intel/AMD), QSV (Intel) e AMF (AMD), con supporto completo a codifica AV1 hardware (`av1_nvenc`, `av1_vaapi`, `av1_qsv`, `av1_amf`), commutazione rapida CPU ↔ GPU e decodifica hardware (`-hwaccel auto/cuda/vaapi/qsv`).
 5. **Dati al posto del codice (Catalogo TOML)**: I codec vivono in file `.toml` all'interno della cartella `codecs/` (e in `~/.config/ffgui/codecs/`). Aggiungere o modificare un codec o i suoi preset non richiede alcuna ricompilazione!
-6. **Architettura a due strati**:
+6. **Upscaling con IA, facoltativo**: ArtCNN (qualsiasi scheda), NVIDIA RTX Video Super Resolution e Video2X, installabili con un clic. Vedi [GUIDA_UPSCALING.md](GUIDA_UPSCALING.md).
+7. **Architettura a due strati**:
    - `ffgui-core`: libreria autonoma (catalog, probe, validate, builder, runner, queue, batch, storage). Testabile al 100% senza aprire alcuna finestra.
    - `ffgui`: applicazione grafica sottile costruita con `egui` / `eframe`.
 
