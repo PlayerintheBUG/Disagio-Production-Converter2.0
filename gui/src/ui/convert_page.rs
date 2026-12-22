@@ -5,7 +5,9 @@ use crate::app::{AppMode, FfGuiApp};
 use crate::ui::{theme, widgets};
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke};
 use ffgui_core::batch::{AudioQualityMode, QualityMode, QualityTier};
+use ffgui_core::i18n::tr;
 use ffgui_core::model::StreamKind;
+use ffgui_core::trf;
 
 /// Obiettivi proposti come tessere. Ognuno imposta codec, qualità e formato.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -28,35 +30,35 @@ pub enum Goal {
 impl Goal {
     fn title(self) -> &'static str {
         match self {
-            Goal::SameQuality => "Stessa qualità",
-            Goal::Share => "Da condividere",
-            Goal::Web => "Per il web",
-            Goal::Edit => "Per il montaggio",
-            Goal::AudioOnly => "Solo l'audio",
-            Goal::AudioSame => "Stessa qualità",
-            Goal::AudioSmall => "Più piccolo",
-            Goal::AudioCompatible => "Va ovunque",
-            Goal::AudioLossless => "Senza perdita",
-            Goal::ImageWeb => "Per il web",
-            Goal::ImagePhoto => "Foto JPEG",
-            Goal::ImageLossless => "Senza perdita",
-            Goal::ImageModern => "Più leggera",
+            Goal::SameQuality => tr("Stessa qualità", "Same quality"),
+            Goal::Share => tr("Da condividere", "For sharing"),
+            Goal::Web => tr("Per il web", "For the web"),
+            Goal::Edit => tr("Per il montaggio", "For editing"),
+            Goal::AudioOnly => tr("Solo l'audio", "Audio only"),
+            Goal::AudioSame => tr("Stessa qualità", "Same quality"),
+            Goal::AudioSmall => tr("Più piccolo", "Smaller"),
+            Goal::AudioCompatible => tr("Va ovunque", "Works everywhere"),
+            Goal::AudioLossless => tr("Senza perdita", "Lossless"),
+            Goal::ImageWeb => tr("Per il web", "For the web"),
+            Goal::ImagePhoto => tr("Foto JPEG", "JPEG photo"),
+            Goal::ImageLossless => tr("Senza perdita", "Lossless"),
+            Goal::ImageModern => tr("Più leggera", "Smaller"),
         }
     }
 
     fn subtitle(self) -> &'static str {
         match self {
-            Goal::SameQuality => "più leggero, HEVC",
+            Goal::SameQuality => tr("più leggero, HEVC", "smaller, HEVC"),
             Goal::Share => "WhatsApp, mail, MP4",
-            Goal::Web => "YouTube, siti, MP4",
-            Goal::Edit => "ProRes, file grandi",
-            Goal::AudioOnly => "MP3 dalla traccia",
+            Goal::Web => tr("YouTube, siti, MP4", "YouTube, websites, MP4"),
+            Goal::Edit => tr("ProRes, file grandi", "ProRes, large files"),
+            Goal::AudioOnly => tr("MP3 dalla traccia", "MP3 of the audio track"),
             Goal::AudioSame => "AAC in M4A",
-            Goal::AudioSmall => "Opus, voce e musica",
+            Goal::AudioSmall => tr("Opus, voce e musica", "Opus, voice and music"),
             Goal::AudioCompatible => "MP3",
             Goal::AudioLossless => "FLAC",
             Goal::ImageWeb => "WebP",
-            Goal::ImagePhoto => "per ogni programma",
+            Goal::ImagePhoto => tr("per ogni programma", "opens anywhere"),
             Goal::ImageLossless => "PNG",
             Goal::ImageModern => "AVIF",
         }
@@ -77,19 +79,19 @@ impl Goal {
 
     fn help(self) -> &'static str {
         match self {
-            Goal::SameQuality => "Mantiene la qualità del file con un codec più efficiente (HEVC): stesso aspetto, meno spazio. Audio e sottotitoli copiati senza perdita.",
-            Goal::Share => "H.264 in MP4, si apre su qualsiasi telefono e computer. Riduce a 1080p i video più grandi.",
-            Goal::Web => "H.264 di alta qualità in MP4, adatto al caricamento su YouTube o su un sito.",
-            Goal::Edit => "ProRes in MOV con audio non compresso: file grandi ma fluidi nei programmi di montaggio.",
-            Goal::AudioOnly => "Salva solo l'audio in MP3, con la qualità scelta in base al sorgente.",
-            Goal::AudioSame => "AAC con la qualità del sorgente: suona uguale e occupa meno.",
-            Goal::AudioSmall => "Opus: il formato più efficiente, ottimo per voce e podcast.",
-            Goal::AudioCompatible => "MP3: si apre su qualsiasi lettore, anche vecchio.",
-            Goal::AudioLossless => "FLAC: identico all'originale, compresso senza perdere nulla.",
-            Goal::ImageWeb => "WebP: leggera e con trasparenza, perfetta per siti e chat.",
-            Goal::ImagePhoto => "JPEG: il formato universale per le foto.",
-            Goal::ImageLossless => "PNG: nessuna perdita di qualità, mantiene la trasparenza.",
-            Goal::ImageModern => "AVIF: la più leggera a parità di qualità, supportata dai browser moderni.",
+            Goal::SameQuality => tr("Mantiene la qualità del file con un codec più efficiente (HEVC): stesso aspetto, meno spazio. Audio e sottotitoli copiati senza perdita.", "Keeps the file quality with a more efficient codec (HEVC): same look, less space. Audio and subtitles copied losslessly."),
+            Goal::Share => tr("H.264 in MP4, si apre su qualsiasi telefono e computer. Riduce a 1080p i video più grandi.", "H.264 in MP4, opens on any phone or computer. Larger videos are reduced to 1080p."),
+            Goal::Web => tr("H.264 di alta qualità in MP4, adatto al caricamento su YouTube o su un sito.", "High-quality H.264 in MP4, ready to upload to YouTube or a website."),
+            Goal::Edit => tr("ProRes in MOV con audio non compresso: file grandi ma fluidi nei programmi di montaggio.", "ProRes in MOV with uncompressed audio: large files but smooth in editing apps."),
+            Goal::AudioOnly => tr("Salva solo l'audio in MP3, con la qualità scelta in base al sorgente.", "Saves only the audio as MP3, with the quality chosen from the source."),
+            Goal::AudioSame => tr("AAC con la qualità del sorgente: suona uguale e occupa meno.", "AAC with source quality: sounds the same and takes less space."),
+            Goal::AudioSmall => tr("Opus: il formato più efficiente, ottimo per voce e podcast.", "Opus: the most efficient format, great for voice and podcasts."),
+            Goal::AudioCompatible => tr("MP3: si apre su qualsiasi lettore, anche vecchio.", "MP3: opens on any player, even old ones."),
+            Goal::AudioLossless => tr("FLAC: identico all'originale, compresso senza perdere nulla.", "FLAC: identical to the original, compressed without losing anything."),
+            Goal::ImageWeb => tr("WebP: leggera e con trasparenza, perfetta per siti e chat.", "WebP: small and with transparency, perfect for websites and chats."),
+            Goal::ImagePhoto => tr("JPEG: il formato universale per le foto.", "JPEG: the universal format for photos."),
+            Goal::ImageLossless => tr("PNG: nessuna perdita di qualità, mantiene la trasparenza.", "PNG: no quality loss, keeps transparency."),
+            Goal::ImageModern => tr("AVIF: la più leggera a parità di qualità, supportata dai browser moderni.", "AVIF: the smallest at the same quality, supported by modern browsers."),
         }
     }
 }
@@ -195,7 +197,7 @@ pub fn apply_goal(app: &mut FfGuiApp, goal: Goal) {
                 _ => ("avif", "avif"),
             };
             if !app.catalog.is_available(codec) {
-                app.set_toast(format!("Il tuo ffmpeg non ha l'encoder {}", codec));
+                app.set_toast(trf!("Il tuo ffmpeg non ha l'encoder {}", "Your ffmpeg does not have the {} encoder", codec));
                 return;
             }
             set_codec(app, &[StreamKind::Video, StreamKind::Image], codec);
@@ -250,14 +252,14 @@ fn render_empty(ui: &mut egui::Ui, app: &mut FfGuiApp) {
     painter.text(
         c,
         egui::Align2::CENTER_CENTER,
-        "Trascina qui un video, un audio o un'immagine",
+        tr("Trascina qui un video, un audio o un'immagine", "Drag a video, audio or image file here"),
         egui::FontId::new(21.0, egui::FontFamily::Name(theme::MEDIUM.into())),
         ui.visuals().text_color(),
     );
     painter.text(
         c + egui::vec2(0.0, 30.0),
         egui::Align2::CENTER_CENTER,
-        "oppure fai clic per sceglierlo. Una cartella intera va nella pagina Batch.",
+        tr("oppure fai clic per sceglierlo. Una cartella intera va nella pagina Batch.", "or click to choose one. Whole folders go in the Batch page."),
         egui::FontId::proportional(14.0),
         theme::muted(ui),
     );
@@ -350,7 +352,7 @@ fn render_file_header(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                 if app.is_probing {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label(RichText::new("Analisi del file…").weak());
+                        ui.label(RichText::new(tr("Analisi del file…", "Analyzing file…")).weak());
                     });
                 } else if let Some(err) = &app.probe_error {
                     ui.label(RichText::new(err).color(widgets::ERR));
@@ -359,15 +361,15 @@ fn render_file_header(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                 }
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Cambia file").clicked() {
+                if ui.button(tr("Cambia file", "Change file")).clicked() {
                     if let Some(file) = rfd::FileDialog::new().pick_file() {
                         app.open_file(file);
                         app.goal = None;
                     }
                 }
                 if tracks_n > 0 {
-                    let lbl = if app.show_tracks { format!("Tracce ({}) ⏶", tracks_n) } else { format!("Tracce ({}) ⏷", tracks_n) };
-                    if ui.add(egui::Button::new(lbl).selected(app.show_tracks)).on_hover_text("Scegli quali tracce video, audio e sottotitoli tenere").clicked() {
+                    let lbl = if app.show_tracks { trf!("Tracce ({}) ⏶", "Tracks ({}) ⏶", tracks_n) } else { trf!("Tracce ({}) ⏷", "Tracks ({}) ⏷", tracks_n) };
+                    if ui.add(egui::Button::new(lbl).selected(app.show_tracks)).on_hover_text(tr("Scegli quali tracce video, audio e sottotitoli tenere", "Choose which video, audio and subtitle tracks to keep")).clicked() {
                         app.show_tracks = !app.show_tracks;
                     }
                 }
@@ -392,9 +394,9 @@ fn render_goals(ui: &mut egui::Ui, app: &mut FfGuiApp) {
     };
     let goals = goals_for(kind);
     ui.horizontal(|ui| {
-        widgets::section_title(ui, "Cosa vuoi ottenere");
+        widgets::section_title(ui, tr("Cosa vuoi ottenere", "What do you want?"));
         if app.goal.is_none() {
-            ui.label(RichText::new("scegli una tessera, oppure imposta tutto a mano in Personalizza").weak());
+            ui.label(RichText::new(tr("scegli una tessera, oppure imposta tutto a mano in Personalizza", "choose a tile, or set everything by hand in Customize")).weak());
         }
     });
     ui.add_space(6.0);
@@ -434,18 +436,18 @@ fn render_goals(ui: &mut egui::Ui, app: &mut FfGuiApp) {
     // Preset utente come etichette cliccabili
     ui.add_space(8.0);
     ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new("I miei preset").weak());
+        ui.label(RichText::new(tr("I miei preset", "My presets")).weak());
         let mut load = None;
         let mut delete = None;
         for (i, p) in app.user_presets.iter().enumerate() {
             let r = ui
                 .add(egui::Button::new(&p.name).corner_radius(CornerRadius::same(14)))
-                .on_hover_text("Clic per applicarlo, clic destro per eliminarlo");
+                .on_hover_text(tr("Clic per applicarlo, clic destro per eliminarlo", "Click to apply it, right-click to delete it"));
             if r.clicked() {
                 load = Some(i);
             }
             r.context_menu(|ui| {
-                if ui.button("🗑 Elimina").clicked() {
+                if ui.button(tr("🗑 Elimina", "🗑 Delete")).clicked() {
                     delete = Some(p.name.clone());
                     ui.close_menu();
                 }
@@ -459,7 +461,7 @@ fn render_goals(ui: &mut egui::Ui, app: &mut FfGuiApp) {
             crate::ui::queue_panel::delete_preset(app, &n);
         }
         if app.saving_preset {
-            let r = ui.add(egui::TextEdit::singleline(&mut app.new_preset_name).hint_text("Nome del preset").desired_width(160.0));
+            let r = ui.add(egui::TextEdit::singleline(&mut app.new_preset_name).hint_text(tr("Nome del preset", "Preset name")).desired_width(160.0));
             if !r.has_focus() && r.lost_focus() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 let name = app.new_preset_name.clone();
                 crate::ui::queue_panel::save_preset(app, &name);
@@ -467,11 +469,11 @@ fn render_goals(ui: &mut egui::Ui, app: &mut FfGuiApp) {
             } else {
                 r.request_focus();
             }
-            if ui.button("Annulla").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if ui.button(tr("Annulla", "Cancel")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                 app.saving_preset = false;
                 app.new_preset_name.clear();
             }
-        } else if ui.add(egui::Button::new(RichText::new("+ Salva le impostazioni come preset").weak()).frame(false)).clicked() {
+        } else if ui.add(egui::Button::new(RichText::new(tr("+ Salva le impostazioni come preset", "+ Save settings as preset")).weak()).frame(false)).clicked() {
             app.saving_preset = true;
         }
     });
@@ -480,21 +482,21 @@ fn render_goals(ui: &mut egui::Ui, app: &mut FfGuiApp) {
 /// Breve descrizione delle impostazioni attuali, mostrata a sezione chiusa.
 fn settings_summary(app: &FfGuiApp) -> String {
     let mut parts: Vec<String> = Vec::new();
-    let label = |id: &str| app.catalog.get_codec(id).map(|c| c.label.clone()).unwrap_or_else(|| if id == "copy" { "copia".into() } else { id.to_string() });
+    let label = |id: &str| app.catalog.get_codec(id).map(|c| c.label.clone()).unwrap_or_else(|| if id == "copy" { tr("copia", "copy").into() } else { id.to_string() });
     let first = |k: StreamKind| app.stream_controls.iter().find(|c| c.enabled && c.kind == k);
     match app.mode {
         AppMode::Video => {
             if let Some(v) = first(StreamKind::Video) {
                 parts.push(label(&v.codec_id));
                 parts.push(match &app.settings.video_quality {
-                    QualityMode::Auto(_) => "qualità Auto".into(),
-                    QualityMode::Preset(QualityTier::High) => "qualità alta".into(),
-                    QualityMode::Preset(QualityTier::Medium) => "qualità media".into(),
-                    QualityMode::Preset(QualityTier::Low) => "qualità bassa".into(),
-                    _ => "parametri manuali".into(),
+                    QualityMode::Auto(_) => tr("qualità Auto", "Auto quality").into(),
+                    QualityMode::Preset(QualityTier::High) => tr("qualità alta", "high quality").into(),
+                    QualityMode::Preset(QualityTier::Medium) => tr("qualità media", "medium quality").into(),
+                    QualityMode::Preset(QualityTier::Low) => tr("qualità bassa", "low quality").into(),
+                    _ => tr("parametri manuali", "manual settings").into(),
                 });
                 if v.scale_preset != "Originale" {
-                    parts.push(v.scale_preset.clone());
+                    parts.push(ffgui_core::i18n::lookup(&v.scale_preset).to_string());
                 }
             }
             if let Some(a) = first(StreamKind::Audio) {
@@ -511,7 +513,7 @@ fn settings_summary(app: &FfGuiApp) -> String {
                 parts.push(label(&v.codec_id));
             }
         }
-        AppMode::Subtitles => parts.push("sottotitoli".into()),
+        AppMode::Subtitles => parts.push(tr("sottotitoli", "subtitles").into()),
     }
     if let Some(ext) = app.output_path.as_ref().and_then(|p| p.extension()) {
         parts.push(ext.to_string_lossy().to_uppercase());
@@ -525,11 +527,11 @@ fn render_customize(ui: &mut egui::Ui, app: &mut FfGuiApp) {
         let header = ui.horizontal(|ui| {
             let arrow = if app.settings.ui_customize_open { "⏷" } else { "⏵" };
             ui.label(RichText::new(arrow).weak());
-            ui.label(theme::medium("Personalizza", 15.5));
+            ui.label(theme::medium(tr("Personalizza", "Customize"), 15.5));
             ui.label(RichText::new(settings_summary(app)).weak());
         });
         let resp = ui.interact(header.response.rect, egui::Id::new("customize_hdr"), egui::Sense::click());
-        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Codec, qualità, risoluzione, tracce e opzioni avanzate").clicked() {
+        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr("Codec, qualità, risoluzione, tracce e opzioni avanzate", "Codec, quality, resolution, tracks and advanced options")).clicked() {
             app.settings.ui_customize_open = !app.settings.ui_customize_open;
             let _ = ffgui_core::storage::Storage::save_settings(&app.settings);
         }
@@ -578,7 +580,7 @@ fn render_summary(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                 if let Some(est) = crate::ui::preview_panel::size_estimate(app) {
                     let src = app.input_path.as_ref().and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len()).unwrap_or(0);
                     ui.vertical(|ui| {
-                        ui.label(RichText::new("Dimensione stimata").small().weak());
+                        ui.label(RichText::new(tr("Dimensione stimata", "Estimated size")).small().weak());
                         ui.horizontal(|ui| {
                             ui.label(theme::medium(format!("~{}", est.total.format_short()), 17.0));
                             if src > 0 {
@@ -599,20 +601,20 @@ fn render_summary(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let can_start = app.input_path.is_some() && app.output_path.is_some() && !has_errors;
                     if app.is_running {
-                        if widgets::danger_button(ui, "⏹ Interrompi").clicked() {
+                        if widgets::danger_button(ui, tr("⏹ Interrompi", "⏹ Stop")).clicked() {
                             app.cancel_current_job();
                         }
                     } else {
-                        if widgets::primary_button(ui, "▶  Converti", can_start).clicked() {
+                        if widgets::primary_button(ui, tr("▶  Converti", "▶  Convert"), can_start).clicked() {
                             app.start_current_job();
                             app.dock_tab = crate::app::DockTab::Log;
                         }
-                        if ui.add_enabled(can_start, egui::Button::new("Accoda").min_size(egui::vec2(0.0, 38.0))).on_hover_text("Aggiungi alla coda e prepara altre conversioni").clicked() {
+                        if ui.add_enabled(can_start, egui::Button::new(tr("Accoda", "Add to queue")).min_size(egui::vec2(0.0, 38.0))).on_hover_text(tr("Aggiungi alla coda e prepara altre conversioni", "Add to queue and prepare other conversions")).clicked() {
                             crate::ui::queue_panel::enqueue_current(app);
                         }
                         if ui
-                            .add_enabled(can_start, egui::Button::new("⏱ Prova 10 s").min_size(egui::vec2(0.0, 38.0)))
-                            .on_hover_text("Converte solo 10 secondi per controllare qualità e velocità")
+                            .add_enabled(can_start, egui::Button::new(tr("⏱ Prova 10 s", "⏱ Test 10 s")).min_size(egui::vec2(0.0, 38.0)))
+                            .on_hover_text(tr("Converte solo 10 secondi per controllare qualità e velocità", "Converts only 10 seconds to check quality and speed"))
                             .clicked()
                         {
                             app.start_sample_test_job(10.0);

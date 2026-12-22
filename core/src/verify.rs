@@ -5,9 +5,21 @@ use crate::model::{Job, StreamKind};
 use crate::probe::ProbeResult;
 use std::path::Path;
 use std::process::Command;
+use crate::i18n::tr;
+use crate::trf;
 
-/// Prefisso del motivo di errore quando la verifica fallisce: il file resta come `.part`.
-pub const VERIFY_FAIL_PREFIX: &str = "Verifica non superata: ";
+/// Come comincia il motivo dell'errore quando la verifica fallisce, nelle due lingue.
+const FAIL_PREFIXES: [&str; 2] = ["Verifica non superata: ", "Check failed: "];
+
+/// Motivo dell'errore quando la verifica fallisce: il file resta come `.part`.
+pub fn failure_reason(why: &str) -> String {
+    format!("{}{}", crate::i18n::tr(FAIL_PREFIXES[0], FAIL_PREFIXES[1]), why)
+}
+
+/// L'errore viene dalla verifica del file prodotto (e non dalla conversione)?
+pub fn is_verify_failure(reason: &str) -> bool {
+    FAIL_PREFIXES.iter().any(|p| reason.starts_with(p))
+}
 
 /// Che controllo di qualità eseguire dopo la conversione.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, Default)]
@@ -27,11 +39,11 @@ fn expected_duration(job: &Job, src: &ProbeResult) -> Option<f64> {
 
 /// Verifica che il file prodotto sia integro. `Ok` con una descrizione, `Err` con il motivo.
 pub fn verify_output(ffmpeg: &Path, ffprobe: &Path, out: &Path, job: &Job, src: &ProbeResult) -> Result<String, String> {
-    let meta = std::fs::metadata(out).map_err(|e| format!("file di uscita mancante ({})", e))?;
+    let meta = std::fs::metadata(out).map_err(|e| trf!("file di uscita mancante ({})", "missing output file ({})", e))?;
     if meta.len() == 0 {
-        return Err("file di uscita vuoto".to_string());
+        return Err(tr("file di uscita vuoto", "empty output file").to_string());
     }
-    let probe = crate::probe::probe_file_with_program(ffprobe, out).map_err(|e| format!("file non leggibile: {}", e))?;
+    let probe = crate::probe::probe_file_with_program(ffprobe, out).map_err(|e| trf!("file non leggibile: {}", "unreadable file: {}", e))?;
 
     // Tracce: almeno quelle video/audio pianificate (le copertine non contano).
     let planned = |k: StreamKind| job.output.streams.iter().filter(|s| s.kind == k).count();
@@ -40,22 +52,23 @@ pub fn verify_output(ffmpeg: &Path, ffprobe: &Path, out: &Path, job: &Job, src: 
     let want_v = planned(StreamKind::Video);
     let want_a = planned(StreamKind::Audio);
     if have_v < want_v || have_a < want_a {
-        return Err(format!(
+        return Err(trf!(
             "tracce mancanti (video {}/{}, audio {}/{})",
+            "missing tracks (video {}/{}, audio {}/{})",
             have_v, want_v, have_a, want_a
         ));
     }
 
     let image_out = job.output.streams.iter().any(|s| s.kind == StreamKind::Image);
-    let mut desc = vec![format!("{} tracce video, {} audio", have_v, have_a)];
+    let mut desc = vec![trf!("{} tracce video, {} audio", "{} video tracks, {} audio", have_v, have_a)];
     if !image_out {
         if let (Some(exp), Some(got)) = (expected_duration(job, src), probe.duration_s) {
             if exp > 1.0 {
                 let tol = (exp * 0.02).max(1.0);
                 if (got - exp).abs() > tol {
-                    return Err(format!("durata {:.1} s invece di {:.1} s (file troncato?)", got, exp));
+                    return Err(trf!("durata {:.1} s invece di {:.1} s (file troncato?)", "duration {:.1} s instead of {:.1} s (truncated file?)", got, exp));
                 }
-                desc.push(format!("durata {:.1} s corretta", got));
+                desc.push(trf!("durata {:.1} s corretta", "duration {:.1} s correct", got));
             }
         }
         // Decodifica degli ultimi secondi: un file troncato o corrotto in coda fallisce qui.
@@ -73,16 +86,16 @@ pub fn verify_output(ffmpeg: &Path, ffprobe: &Path, out: &Path, job: &Job, src: 
                 .count();
             let low = err.to_lowercase();
             if low.contains("ended prematurely") || low.contains("truncat") {
-                return Err("il file finisce prima del previsto (troncato)".to_string());
+                return Err(tr("il file finisce prima del previsto (troncato)", "the file ends before expected (truncated)").to_string());
             }
             if !o.status.success() {
-                return Err(format!("la coda del file non si decodifica: {}", err.lines().next().unwrap_or("")));
+                return Err(trf!("la coda del file non si decodifica: {}", "the end of the file does not decode: {}", err.lines().next().unwrap_or("")));
             }
             if serious > 10 {
-                return Err(format!("{} errori di decodifica in coda al file", serious));
+                return Err(trf!("{} errori di decodifica in coda al file", "{} decode errors at the end of the file", serious));
             }
         }
-        desc.push("coda decodificabile".to_string());
+        desc.push(tr("coda decodificabile", "end of file decodes correctly").to_string());
     }
     Ok(desc.join(", "))
 }
@@ -95,7 +108,7 @@ pub fn measure_quality(ffmpeg: &Path, out: &Path, job: &Job, src: &ProbeResult, 
     }
     let v_out = job.output.streams.iter().find(|s| s.kind == StreamKind::Video)?;
     if matches!(v_out.codec, crate::model::CodecConfig::Copy) {
-        return Some("video copiato senza ricodifica: identico al sorgente".to_string());
+        return Some(tr("video copiato senza ricodifica: identico al sorgente", "video copied without re-encoding: identical to the source").to_string());
     }
     let sv = src.stream_by_index(v_out.source_index)?;
     let (w, h) = (sv.width?, sv.height?);
@@ -130,10 +143,10 @@ pub fn measure_quality(ffmpeg: &Path, out: &Path, job: &Job, src: &ProbeResult, 
             .find_map(|l| l.split("VMAF score:").nth(1))
             .and_then(|v| v.trim().parse::<f64>().ok())?;
         let verdict = match score {
-            s if s >= 93.0 => "indistinguibile dal sorgente",
-            s if s >= 85.0 => "ottima",
-            s if s >= 70.0 => "buona, differenze visibili a un occhio attento",
-            _ => "differenze evidenti",
+            s if s >= 93.0 => tr("indistinguibile dal sorgente", "indistinguishable from the source"),
+            s if s >= 85.0 => tr("ottima", "excellent"),
+            s if s >= 70.0 => tr("buona, differenze visibili a un occhio attento", "good, differences visible to a careful eye"),
+            _ => tr("differenze evidenti", "clear differences"),
         };
         Some(format!("VMAF {:.1}/100 ({})", score, verdict))
     } else {
@@ -144,12 +157,12 @@ pub fn measure_quality(ffmpeg: &Path, out: &Path, job: &Job, src: &ProbeResult, 
             .and_then(|v| v.split_whitespace().next())
             .and_then(|v| v.parse::<f64>().ok())?;
         let verdict = match all {
-            s if s >= 0.98 => "indistinguibile dal sorgente",
-            s if s >= 0.95 => "ottima",
-            s if s >= 0.90 => "buona",
-            _ => "differenze evidenti",
+            s if s >= 0.98 => tr("indistinguibile dal sorgente", "indistinguishable from the source"),
+            s if s >= 0.95 => tr("ottima", "excellent"),
+            s if s >= 0.90 => tr("buona", "good"),
+            _ => tr("differenze evidenti", "clear differences"),
         };
-        let note = if check == QualityCheck::Vmaf { " (libvmaf non disponibile: usato SSIM)" } else { "" };
+        let note = if check == QualityCheck::Vmaf { tr(" (libvmaf non disponibile: usato SSIM)", " (libvmaf not available: SSIM used)") } else { "" };
         Some(format!("SSIM {:.4} ({}){}", all, verdict, note))
     }
 }

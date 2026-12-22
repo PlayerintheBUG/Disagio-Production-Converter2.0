@@ -2,7 +2,9 @@
 
 use crate::app::FfGuiApp;
 use eframe::egui::{self, Color32, RichText};
+use ffgui_core::i18n::tr;
 use ffgui_core::preview::{Comparison, RgbaFrame, SampleEstimate};
+use ffgui_core::trf;
 use std::sync::mpsc::{channel, Receiver};
 
 #[derive(Default)]
@@ -131,10 +133,10 @@ pub fn render_buttons(ui: &mut egui::Ui, app: &mut FfGuiApp) {
         let sampling = app.preview_tools.sample_rx.is_some();
         if sampling {
             ui.spinner();
-            ui.label(RichText::new("Codifica di 3 campioni da 8 s...").small());
+            ui.label(RichText::new(tr("Codifica di 3 campioni da 8 s...", "Encoding 3 samples of 8 s...")).small());
         } else if ui
-            .button("Stima precisa")
-            .on_hover_text("Codifica 3 spezzoni da 8 secondi con questi parametri e proietta dimensione e tempo sull'intero file")
+            .button(tr("Stima precisa", "Accurate estimate"))
+            .on_hover_text(tr("Codifica 3 spezzoni da 8 secondi con questi parametri e proietta dimensione e tempo sull'intero file", "Encodes 3 clips of 8 seconds with these parameters and projects size and time over the whole file"))
             .clicked()
         {
             start_sample(app);
@@ -148,13 +150,13 @@ pub fn render_buttons(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                         fmt_bytes(e.bytes),
                         fmt_time(e.encode_time_s),
                         e.speed_x,
-                        if stale { " · impostazioni cambiate: ripeti" } else { "" }
+                        if stale { tr(" · impostazioni cambiate: ripeti", " · settings changed: run it again") } else { "" }
                     );
                     let color = if stale { Color32::GRAY } else { Color32::from_rgb(140, 230, 160) };
                     ui.colored_label(color, RichText::new(txt).monospace());
                 }
                 Err(e) => {
-                    ui.colored_label(Color32::from_rgb(255, 140, 120), format!("Stima non riuscita: {}", e));
+                    ui.colored_label(Color32::from_rgb(255, 140, 120), trf!("Stima non riuscita: {}", "Estimate failed: {}", e));
                 }
             }
         }
@@ -162,8 +164,8 @@ pub fn render_buttons(ui: &mut egui::Ui, app: &mut FfGuiApp) {
             ui.separator();
             let busy = app.preview_tools.compare_rx.is_some();
             if ui
-                .add_enabled(!busy, egui::Button::new("🔍 Confronta prima/dopo"))
-                .on_hover_text("Codifica 2 secondi e mostra lo stesso fotogramma prima e dopo, con la mappa delle differenze")
+                .add_enabled(!busy, egui::Button::new(tr("🔍 Confronta prima/dopo", "🔍 Compare before/after")))
+                .on_hover_text(tr("Codifica 2 secondi e mostra lo stesso fotogramma prima e dopo, con la mappa delle differenze", "Encodes 2 seconds and shows the same frame before and after, with the difference map"))
                 .clicked()
             {
                 if app.preview_tools.compare_at <= 0.0 {
@@ -184,7 +186,7 @@ pub fn render_window(ctx: &egui::Context, app: &mut FfGuiApp) {
     let mut open = true;
     let duration = app.probe_result.as_ref().and_then(|p| p.duration_s).unwrap_or(0.0);
     let mut regenerate = false;
-    egui::Window::new("Confronto prima / dopo")
+    egui::Window::new(tr("Confronto prima / dopo", "Before / after comparison"))
         .open(&mut open)
         .default_size([1000.0, 640.0])
         .resizable(true)
@@ -192,41 +194,41 @@ pub fn render_window(ctx: &egui::Context, app: &mut FfGuiApp) {
             let t = &mut app.preview_tools;
             ui.horizontal(|ui| {
                 if duration > 1.0 {
-                    ui.label("Posizione:");
+                    ui.label(tr("Posizione:", "Position:"));
                     ui.add(egui::Slider::new(&mut t.compare_at, 0.0..=(duration - 0.5).max(0.0)).suffix(" s"));
                 }
                 let busy = t.compare_rx.is_some();
-                if ui.add_enabled(!busy, egui::Button::new("Aggiorna")).clicked() {
+                if ui.add_enabled(!busy, egui::Button::new(tr("Aggiorna", "Refresh"))).clicked() {
                     regenerate = true;
                 }
                 if busy {
                     ui.spinner();
-                    ui.label("Codifica in corso...");
+                    ui.label(tr("Codifica in corso...", "Encoding in progress..."));
                 }
             });
             ui.horizontal(|ui| {
-                ui.selectable_value(&mut t.view, 0, "Affiancati");
-                ui.selectable_value(&mut t.view, 1, "Prima");
-                ui.selectable_value(&mut t.view, 2, "Dopo");
-                ui.selectable_value(&mut t.view, 3, "Differenze");
+                ui.selectable_value(&mut t.view, 0, tr("Affiancati", "Side by side"));
+                ui.selectable_value(&mut t.view, 1, tr("Prima", "Before"));
+                ui.selectable_value(&mut t.view, 2, tr("Dopo", "After"));
+                ui.selectable_value(&mut t.view, 3, tr("Differenze", "Differences"));
                 if let Some(p) = t.psnr {
                     let verdict = match p {
-                        p if p >= 45.0 => "praticamente identico",
-                        p if p >= 38.0 => "differenze minime",
-                        p if p >= 32.0 => "differenze visibili da vicino",
-                        _ => "differenze evidenti",
+                        p if p >= 45.0 => tr("praticamente identico", "practically identical"),
+                        p if p >= 38.0 => tr("differenze minime", "minimal differences"),
+                        p if p >= 32.0 => tr("differenze visibili da vicino", "differences visible up close"),
+                        _ => tr("differenze evidenti", "obvious differences"),
                     };
                     ui.separator();
-                    ui.label(RichText::new(format!("PSNR {:.1} dB · {} · a {:.1} s", p, verdict, t.shown_at)).strong());
+                    ui.label(RichText::new(trf!("PSNR {:.1} dB · {} · a {:.1} s", "PSNR {:.1} dB · {} · at {:.1} s", p, verdict, t.shown_at)).strong());
                 }
             });
             ui.label(
-                RichText::new("Mappa delle differenze amplificate 8 volte: blu = identico, giallo/rosso = dove la compressione ha cambiato di più.")
+                RichText::new(tr("Mappa delle differenze amplificate 8 volte: blu = identico, giallo/rosso = dove la compressione ha cambiato di più.", "Difference map amplified 8 times: blue = identical, yellow/red = where compression changed the most."))
                     .small()
                     .color(Color32::GRAY),
             );
             if let Some(e) = &t.compare_error {
-                ui.colored_label(Color32::from_rgb(255, 140, 120), format!("Confronto non riuscito: {}", e));
+                ui.colored_label(Color32::from_rgb(255, 140, 120), trf!("Confronto non riuscito: {}", "Comparison failed: {}", e));
             }
             if let Some(tex) = &t.textures {
                 egui::ScrollArea::both().id_salt("compare_scroll").show(ui, |ui| {
@@ -237,7 +239,7 @@ pub fn render_window(ctx: &egui::Context, app: &mut FfGuiApp) {
                             let w = ((avail - 16.0) / 3.0).max(120.0);
                             let s = egui::vec2(w, w * size.y / size.x);
                             ui.horizontal(|ui| {
-                                for (i, label) in ["Prima (sorgente)", "Dopo (risultato)", "Differenze"].iter().enumerate() {
+                                for (i, label) in [tr("Prima (sorgente)", "Before (source)"), tr("Dopo (risultato)", "After (result)"), tr("Differenze", "Differences")].iter().enumerate() {
                                     ui.vertical(|ui| {
                                         ui.label(RichText::new(*label).strong());
                                         ui.add(egui::Image::new((tex[i].id(), s)));

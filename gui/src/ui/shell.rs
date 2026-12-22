@@ -4,6 +4,8 @@
 use crate::app::{DockTab, FfGuiApp, MainTab};
 use crate::ui::theme;
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke};
+use ffgui_core::i18n::tr;
+use ffgui_core::trf;
 use std::time::Duration;
 
 const RAIL_WIDE: f32 = 184.0;
@@ -104,10 +106,10 @@ pub fn render_nav(ctx: &egui::Context, app: &mut FfGuiApp) {
 
             // In fondo: impostazioni e riduzione della barra
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                let collapse_lbl = if wide { "⏴  Riduci" } else { "⏵" };
+                let collapse_lbl = if wide { tr("⏴  Riduci", "⏴  Collapse") } else { "⏵" };
                 if ui
                     .add(egui::Button::new(RichText::new(collapse_lbl).weak()).frame(false))
-                    .on_hover_text(if wide { "Mostra solo le icone" } else { "Mostra i nomi delle pagine" })
+                    .on_hover_text(if wide { tr("Mostra solo le icone", "Show icons only") } else { tr("Mostra i nomi delle pagine", "Show page names") })
                     .clicked()
                 {
                     app.nav_collapsed = !app.nav_collapsed;
@@ -130,7 +132,7 @@ pub fn render_ffmpeg_missing(ui: &mut egui::Ui, app: &mut FfGuiApp) {
     let Some(status) = app.ffmpeg_status.as_ref().filter(|s| !s.is_ready()) else {
         return;
     };
-    let missing = if status.ffmpeg.is_none() { "FFmpeg" } else { "ffprobe, che fa parte di FFmpeg" };
+    let missing = if status.ffmpeg.is_none() { "FFmpeg" } else { tr("ffprobe, che fa parte di FFmpeg", "ffprobe (part of FFmpeg)") };
     let command = ffgui_core::ffmpeg_status::install_command();
     let color = crate::ui::widgets::ERR;
     egui::Frame::new()
@@ -140,30 +142,30 @@ pub fn render_ffmpeg_missing(ui: &mut egui::Ui, app: &mut FfGuiApp) {
         .inner_margin(Margin::same(16))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(theme::medium(format!("Manca {}", missing), 16.0));
-            ui.label("È il motore che fa le conversioni: senza, il programma non può lavorare.");
+            ui.label(theme::medium(trf!("Manca {}", "{} is missing", missing), 16.0));
+            ui.label(tr("È il motore che fa le conversioni: senza, il programma non può lavorare.", "It is the engine that does the conversions: the program cannot work without it."));
             ui.add_space(6.0);
             if let Some(cmd) = command {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label("Per installarlo:");
+                    ui.label(tr("Per installarlo:", "To install it:"));
                     ui.label(RichText::new(cmd).monospace().strong());
-                    if ui.small_button("📋 Copia").clicked() {
+                    if ui.small_button(tr("📋 Copia", "📋 Copy")).clicked() {
                         ui.ctx().copy_text(cmd.to_string());
-                        app.set_toast("Comando copiato");
+                        app.set_toast(tr("Comando copiato", "Command copied"));
                     }
                 });
             } else {
-                ui.label("Installalo con il gestore dei pacchetti del tuo sistema.");
+                ui.label(tr("Installalo con il gestore dei pacchetti del tuo sistema.", "Install it with your system's package manager."));
             }
             if cfg!(windows) {
-                ui.label(RichText::new("Dopo l'installazione chiudi e riapri il programma.").weak());
+                ui.label(RichText::new(tr("Dopo l'installazione chiudi e riapri il programma.", "After installation, close and reopen the program.")).weak());
             }
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                if ui.button("Ricontrolla").clicked() {
+                if ui.button(tr("Ricontrolla", "Check again")).clicked() {
                     app.check_ffmpeg();
                 }
-                if ui.button("Ce l'ho già: scegli dov'è…").clicked() {
+                if ui.button(tr("Ce l'ho già: scegli dov'è…", "I already have it: choose where it is…")).clicked() {
                     if let Some(file) = rfd::FileDialog::new().pick_file() {
                         app.use_ffmpeg_at(file);
                     }
@@ -205,7 +207,7 @@ pub fn render_dock(ctx: &egui::Context, app: &mut FfGuiApp) {
         }
         ui.horizontal(|ui| {
             let n = app.queue.items.len();
-            let tabs = [(DockTab::Log, "Log".to_string()), (DockTab::Queue, if n > 0 { format!("Coda ({})", n) } else { "Coda".to_string() })];
+            let tabs = [(DockTab::Log, "Log".to_string()), (DockTab::Queue, if n > 0 { trf!("Coda ({})", "Queue ({})", n) } else { tr("Coda", "Queue").to_string() })];
             for (tab, label) in tabs {
                 if ui.selectable_label(app.dock_tab == tab, RichText::new(label).strong()).clicked() {
                     app.dock_tab = tab;
@@ -263,7 +265,7 @@ pub fn render_command_bar(ctx: &egui::Context, app: &mut FfGuiApp) {
                         txt.push_str(&format!("  {:.1}x", s));
                     }
                     ui.label(theme::medium(txt, 14.0));
-                    if app.is_running && ui.button("⏹ Interrompi").clicked() {
+                    if app.is_running && ui.button(tr("⏹ Interrompi", "⏹ Stop")).clicked() {
                         app.cancel_current_job();
                     }
                     ui.add_space(6.0);
@@ -282,7 +284,7 @@ pub fn render_command_bar(ctx: &egui::Context, app: &mut FfGuiApp) {
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let n = app.queue.items.len();
-                    let lbl = if app.show_log_panel { "Log e coda ⏷".to_string() } else if n > 0 { format!("Log e coda ({}) ⏶", n) } else { "Log e coda ⏶".to_string() };
+                    let lbl = if app.show_log_panel { tr("Log e coda ⏷", "Log and queue ⏷").to_string() } else if n > 0 { trf!("Log e coda ({}) ⏶", "Log and queue ({}) ⏶", n) } else { tr("Log e coda ⏶", "Log and queue ⏶").to_string() };
                     if ui.add(egui::Button::new(lbl).selected(app.show_log_panel)).clicked() {
                         app.show_log_panel = !app.show_log_panel;
                     }
@@ -311,19 +313,19 @@ fn queue_summary(ui: &mut egui::Ui, app: &FfGuiApp) {
     use ffgui_core::queue::StepStatus;
     let total = app.queue.items.len();
     if total == 0 {
-        ui.label(RichText::new("Nessun lavoro in coda").weak());
+        ui.label(RichText::new(tr("Nessun lavoro in coda", "No jobs in queue")).weak());
         return;
     }
     let done = app.queue.items.iter().filter(|i| i.status == StepStatus::Finished).count();
     let failed = app.queue.items.iter().filter(|i| i.status == StepStatus::Failed).count();
     let running: Vec<&str> = app.running_tasks.iter().map(|t| t.desc.as_str()).collect();
-    let mut txt = format!("Coda: {} di {} completati", done, total);
+    let mut txt = trf!("Coda: {} di {} completati", "Queue: {} of {} completed", done, total);
     if failed > 0 {
-        txt.push_str(&format!(", {} non riusciti", failed));
+        txt.push_str(&trf!(", {} non riusciti", ", {} failed", failed));
     }
     ui.label(txt);
     if let Some(first) = running.first() {
-        ui.label(RichText::new(format!("in corso: {}", first)).weak().monospace());
+        ui.label(RichText::new(trf!("in corso: {}", "in progress: {}", first)).weak().monospace());
     }
 }
 

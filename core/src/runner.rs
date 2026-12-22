@@ -6,6 +6,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
+use crate::i18n::tr;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
@@ -272,13 +273,13 @@ impl Runner {
                 Ok(status) => {
                     if controller_clone.is_cancelled() {
                         let _ = tx.send(Event::Failed {
-                            reason: "Processo annullato dall'utente".to_string(),
+                            reason: tr("Processo annullato dall'utente", "Process cancelled by the user").to_string(),
                         });
                     } else if let Some(code) = status.code() {
                         let _ = tx.send(Event::Finished { exit_code: code });
                     } else {
                         let _ = tx.send(Event::Failed {
-                            reason: "Processo terminato da un segnale di sistema".to_string(),
+                            reason: tr("Processo terminato da un segnale di sistema", "Process terminated by a system signal").to_string(),
                         });
                     }
                 }

@@ -6,6 +6,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
+use crate::i18n::tr;
+use crate::trf;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum MediaKind {
     Video,
@@ -19,8 +22,8 @@ impl MediaKind {
         match self {
             MediaKind::Video => "Video",
             MediaKind::Audio => "Audio",
-            MediaKind::Image => "Immagine",
-            MediaKind::Other => "Altro",
+            MediaKind::Image => tr("Immagine", "Image"),
+            MediaKind::Other => tr("Altro", "Other"),
         }
     }
 }
@@ -119,15 +122,15 @@ impl QualityMode {
 
     pub fn label(&self) -> String {
         match self {
-            QualityMode::Manual => "Manuale (parametri codec)".to_string(),
-            QualityMode::Preset(QualityTier::High) => "Preset: Alta".to_string(),
-            QualityMode::Preset(QualityTier::Medium) => "Preset: Media".to_string(),
-            QualityMode::Preset(QualityTier::Low) => "Preset: Bassa".to_string(),
-            QualityMode::Fixed { value, .. } => format!("Fissa: {}", value),
+            QualityMode::Manual => tr("Manuale (parametri codec)", "Manual (codec parameters)").to_string(),
+            QualityMode::Preset(QualityTier::High) => tr("Preset: Alta", "Preset: High").to_string(),
+            QualityMode::Preset(QualityTier::Medium) => tr("Preset: Media", "Preset: Medium").to_string(),
+            QualityMode::Preset(QualityTier::Low) => tr("Preset: Bassa", "Preset: Low").to_string(),
+            QualityMode::Fixed { value, .. } => trf!("Fissa: {}", "Fixed: {}", value),
             QualityMode::Auto(opts) => match &opts.size_cap {
                 Some(SizeCap::Megabytes(mb)) => format!("Auto: max {} MB", mb),
                 Some(SizeCap::PercentReduction(pct)) => format!("Auto: -{}%", pct),
-                None => "Auto (stessa qualità del sorgente)".to_string(),
+                None => tr("Auto (stessa qualità del sorgente)", "Auto (same quality as source)").to_string(),
             },
         }
     }
@@ -240,7 +243,12 @@ impl SizeBudget {
 /// `8,5 MB`, `120 MB`
 fn megabytes_text(mb: f64) -> String {
     if mb < 10.0 && (mb - mb.round()).abs() > 0.05 {
-        format!("{:.1} MB", mb).replace('.', ",")
+        let s = format!("{:.1}", mb);
+        if crate::i18n::is_english() {
+            format!("{} MB", s)
+        } else {
+            format!("{} MB", s.replace('.', ","))
+        }
     } else {
         format!("{:.0} MB", mb)
     }
@@ -279,13 +287,13 @@ fn resolve_intra_quality(
     };
     let mut profile = auto_intra_profile(codec_id, &src_codec, deep, alpha, tier);
     let mut note = if tier.is_some() {
-        "livello scelto".to_string()
+        tr("livello scelto", "chosen tier").to_string()
     } else if alpha {
-        "sorgente con trasparenza".to_string()
+        tr("sorgente con trasparenza", "source with transparency").to_string()
     } else if deep {
-        "sorgente 10 bit/HDR".to_string()
+        tr("sorgente 10 bit/HDR", "10-bit/HDR source").to_string()
     } else {
-        format!("sorgente {}: profilo già oltre la sua qualità", if src_codec.is_empty() { "?" } else { &src_codec })
+        trf!("sorgente {}: profilo già oltre la sua qualità", "{} source: profile already above its quality", if src_codec.is_empty() { "?" } else { &src_codec })
     };
 
     // Limite di dimensione: scendi di profilo finché si sta sotto.
@@ -297,14 +305,15 @@ fn resolve_intra_quality(
             let fit = profiles[..=start].iter().rev().find(|(p, _)| bitrate(p) <= budget.video_bps);
             match fit {
                 Some((p, _)) if *p != profile => {
-                    note = format!("{}; profilo ridotto per stare nel limite", note);
+                    note = trf!("{}; profilo ridotto per stare nel limite", "{}; profile reduced to fit the limit", note);
                     profile = p;
                 }
-                Some(_) => note = format!("{}; limite rispettato", note),
+                Some(_) => note = trf!("{}; limite rispettato", "{}; limit respected", note),
                 None => {
                     profile = profiles[0].0;
-                    warning = Some(format!(
+                    warning = Some(trf!(
                         "Il limite di {} non si può rispettare con {}: anche il profilo più leggero occupa ~{}. Per un file piccolo scegli H.264 o HEVC.",
+                        "The limit of {} cannot be met with {}: even the lightest profile takes ~{}. For a small file choose H.264 or HEVC.",
                         budget.limit_text(),
                         codec_id,
                         megabytes_text(budget.megabytes_at(bitrate(profile)))
@@ -329,9 +338,10 @@ fn resolve_intra_quality(
         cq: None,
         bitrate_kbps: kbps,
         extra_params,
-        summary: format!(
+        summary: trf!(
             "{} profilo {} (~{:.0} Mbps{}; {})",
-            if tier.is_some() { "Livello" } else { "AUTO" },
+            "{} profile {} (~{:.0} Mbps{}; {})",
+            if tier.is_some() { tr("Livello", "Tier") } else { "AUTO" },
             profile,
             bps.unwrap_or(0.0) / 1_000_000.0,
             size_txt,
@@ -363,7 +373,7 @@ pub fn resolve_quality(
             cq: None,
             bitrate_kbps: None,
             extra_params,
-            summary: "Manuale".to_string(),
+            summary: tr("Manuale", "Manual").to_string(),
             warning: None,
         },
         QualityMode::Fixed { param_id, value } => {
@@ -382,7 +392,7 @@ pub fn resolve_quality(
                 cq: Some(clamped),
                 bitrate_kbps: None,
                 extra_params,
-                summary: format!("Fissa ({} {})", param_id.to_uppercase(), clamped),
+                summary: trf!("Fissa ({} {})", "Fixed ({} {})", param_id.to_uppercase(), clamped),
                 warning: None,
             }
         }
@@ -396,9 +406,9 @@ pub fn resolve_quality(
             let param_key = insert_quality_param(&mut extra_params, codec_id, cq_val);
 
             let tier_label = match tier {
-                QualityTier::High => "Alta",
-                QualityTier::Medium => "Media",
-                QualityTier::Low => "Bassa",
+                QualityTier::High => tr("Alta", "High"),
+                QualityTier::Medium => tr("Media", "Medium"),
+                QualityTier::Low => tr("Bassa", "Low"),
             };
             ResolvedQuality {
                 cq: Some(cq_val),
@@ -426,7 +436,7 @@ pub fn resolve_quality(
             let expected_txt = decision
                 .expected_bps
                 .map(|b| b * crate::quality::estimate_correction(codec_id))
-                .map(|b| format!(", ~{:.1} Mbps attesi", b / 1_000_000.0))
+                .map(|b| trf!(", ~{:.1} Mbps attesi", ", ~{:.1} Mbps expected", b / 1_000_000.0))
                 .unwrap_or_default();
             let detail = decision.notes.join("; ");
 
@@ -441,8 +451,8 @@ pub fn resolve_quality(
                         cq: Some(crf),
                         bitrate_kbps: None,
                         extra_params,
-                        summary: format!("AUTO stessa qualità del sorgente → {} {}{} ({})", param_key.to_uppercase(), crf, expected_txt, detail),
-                        warning: Some("Limite di dimensione ignorato: non si conosce la durata o la dimensione del file".to_string()),
+                        summary: trf!("AUTO stessa qualità del sorgente → {} {}{} ({})", "AUTO same quality as source → {} {}{} ({})", param_key.to_uppercase(), crf, expected_txt, detail),
+                        warning: Some(tr("Limite di dimensione ignorato: non si conosce la durata o la dimensione del file", "Size limit ignored: the duration or the file size is unknown").to_string()),
                     };
                 };
                 let limit = budget.limit_text();
@@ -459,15 +469,16 @@ pub fn resolve_quality(
                         extra_params.insert("maxrate".to_string(), serde_json::json!(format!("{}k", kbps)));
                         extra_params.insert("bufsize".to_string(), serde_json::json!(format!("{}k", buffer)));
                     }
-                    cap_note = format!("; limite di {} rispettato senza ridurre la qualità", limit);
+                    cap_note = trf!("; limite di {} rispettato senza ridurre la qualità", "; limit of {} met without reducing quality", limit);
                 } else {
                     // Bitrate sotto il quale la qualità non è più accettabile
                     let decent = |w: u32, h: u32| min_bpp(codec_id) * w as f64 * h as f64 * src.fps;
                     let need_bps = decent(dst_w, dst_h);
                     let need = megabytes_text(budget.megabytes_at(need_bps));
                     let video_bps = if budget.video_bps <= 0.0 {
-                        warning = Some(format!(
+                        warning = Some(trf!(
                             "Il limite di {} non si può rispettare: il solo audio occupa ~{}. Scegli un audio più leggero.",
+                            "The limit of {} cannot be met: the audio alone takes ~{}. Choose a smaller audio format.",
                             limit,
                             megabytes_text(budget.megabytes_at(0.0))
                         ));
@@ -477,13 +488,14 @@ pub fn resolve_quality(
                             let scaled = |h: u32| (dst_w as f64 * h as f64 / dst_h as f64) as u32;
                             let smaller: Vec<u32> = [1080, 720, 480].into_iter().filter(|h| *h < dst_h).collect();
                             let better = smaller.iter().find(|h| decent(scaled(**h), **h) <= budget.video_bps).or(smaller.last());
-                            warning = Some(format!(
+                            warning = Some(trf!(
                                 "Con un limite di {} la qualità sarà bassa: a {}×{} servono almeno ~{}.{}",
+                                "With a limit of {} the quality will be low: at {}×{} at least ~{} is needed.{}",
                                 limit,
                                 dst_w,
                                 dst_h,
                                 need,
-                                better.map(|h| format!(" Riducendo la risoluzione a {}p verrà meglio.", h)).unwrap_or_default()
+                                better.map(|h| trf!(" Riducendo la risoluzione a {}p verrà meglio.", " Reducing the resolution to {}p will help.", h)).unwrap_or_default()
                             ));
                         }
                         budget.video_bps
@@ -509,8 +521,9 @@ pub fn resolve_quality(
                         cq: None,
                         bitrate_kbps: Some(kbps),
                         extra_params,
-                        summary: format!(
+                        summary: trf!(
                             "AUTO bitrate {} kbps (qualità ridotta per il limite di {}; a qualità piena sarebbe CRF {}{})",
+                            "AUTO bitrate {} kbps (quality reduced to meet the limit of {}; at full quality it would be CRF {}{})",
                             kbps, limit, crf, expected_txt
                         ),
                         warning,
@@ -523,8 +536,9 @@ pub fn resolve_quality(
                 cq: Some(crf),
                 bitrate_kbps: None,
                 extra_params,
-                summary: format!(
+                summary: trf!(
                     "AUTO stessa qualità del sorgente → {} {}{} ({}{})",
+                    "AUTO same quality as source → {} {}{} ({}{})",
                     param_key.to_uppercase(),
                     crf,
                     expected_txt,
@@ -693,7 +707,7 @@ pub fn apply_quality_to_job(
                             for (k, v) in p {
                                 params.insert(k, v);
                             }
-                            summaries.push(format!("Audio → AUTO stessa qualità: {}", summary));
+                            summaries.push(trf!("Audio → AUTO stessa qualità: {}", "Audio → AUTO same quality: {}", summary));
                             expected = expected_kbps;
                         }
                     }
@@ -732,7 +746,7 @@ pub fn apply_quality_to_job(
                 for (k, v) in p {
                     params.insert(k, v);
                 }
-                summaries.push(format!("Immagine → AUTO {}", summary));
+                summaries.push(trf!("Immagine → AUTO {}", "Image → AUTO {}", summary));
             }
             continue;
         }
@@ -750,12 +764,15 @@ pub fn apply_quality_to_job(
             // setparams (metadati HDR) non altera l'immagine: non impedisce la copia.
             let only_metadata_filters = stream.filters.iter().all(|f| f.starts_with("setparams="));
             // H.264 si sceglie perché si legge ovunque, ma a 10 bit o 4:2:2 telefoni e TV non lo
-            // aprono: quello va ricodificato, non copiato.
+            // aprono: quello va ricodificato, a meno che non si sia scelto proprio quel formato.
             let src_pix = src_v.and_then(|s| s.pix_fmt.as_deref()).unwrap_or("yuv420p");
-            let plays_everywhere = crate::quality::codec_family(id) != "h264" || matches!(src_pix, "yuv420p" | "yuvj420p" | "nv12");
+            let plays_everywhere = crate::quality::codec_family(id) != "h264"
+                || matches!(src_pix, "yuv420p" | "yuvj420p" | "nv12")
+                || params.get("pix_fmt").and_then(|v| v.as_str()) == Some(src_pix);
             if same_family && only_metadata_filters && fits_cap && plays_everywhere {
-                summaries.push(format!(
+                summaries.push(trf!(
                     "Video → AUTO sorgente già in {} alla stessa risoluzione: copia senza perdita (nessuna ricodifica)",
+                    "Video → AUTO source already in {} at the same resolution: lossless copy (no re-encode)",
                     src_codec
                 ));
                 stream.codec = CodecConfig::Copy;
@@ -849,6 +866,16 @@ fn lift_nvenc_ceiling(job: &mut Job, probe: Option<&crate::probe::ProbeResult>) 
             params.insert("maxrate".to_string(), value);
         }
     }
+}
+
+/// Nome di un profilo da mostrare. Nei dati (e nei preset salvati) resta quello italiano.
+pub fn profile_display_name(name: &str) -> String {
+    for (it, en) in [("Audio ", "Audio "), ("Immagini ", "Images ")] {
+        if let Some(format) = name.strip_prefix(it) {
+            return format!("{}{}", crate::i18n::tr(it, en), crate::i18n::lookup(format));
+        }
+    }
+    crate::i18n::lookup(name).to_string()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1155,56 +1182,60 @@ impl BatchProfile {
         let caps = crate::containers::container_caps(&self.target_container);
 
         if let Some(ref v) = self.video_rule {
-            let codec_label = catalog.get_codec(&v.codec_id).map(|c| c.label.as_str()).unwrap_or(&v.codec_id);
+            let codec_label = catalog.get_codec(&v.codec_id).map(|c| crate::i18n::lookup(&c.label)).unwrap_or(&v.codec_id);
             let hw_badge = if catalog.get_codec(&v.codec_id).map(|c| c.hw.is_some()).unwrap_or(false) {
                 "⚡ GPU"
             } else {
                 "🖥 CPU"
             };
-            let scale = v.scale_preset.as_deref().unwrap_or("originale");
-            lines.push(format!(
+            let scale = v.scale_preset.as_deref().map(|s| crate::i18n::lookup(s)).unwrap_or(tr("originale", "original"));
+            lines.push(trf!(
                 "Video: {} ({}) · Risoluzione: {} · Contenitore: .{}",
+                "Video: {} ({}) · Resolution: {} · Container: .{}",
                 codec_label, hw_badge, scale, self.target_container
             ));
 
             if !caps.video {
-                warnings.push(format!(
+                warnings.push(trf!(
                     "Il contenitore .{} non supporta flussi video!",
+                    "The .{} container does not support video streams!",
                     self.target_container
                 ));
             }
         } else {
-            lines.push(format!(
+            lines.push(trf!(
                 "Video: Nessuno (solo audio/altri flussi) · Contenitore: .{}",
+                "Video: None (audio/other streams only) · Container: .{}",
                 self.target_container
             ));
         }
 
         match &self.audio_rule {
             AudioRule::CopyAll => {
-                lines.push("Audio: Copia traccia originale".to_string());
+                lines.push(tr("Audio: Copia traccia originale", "Audio: Copy original track").to_string());
             }
             AudioRule::EncodeAll { codec_id, params } => {
-                let codec_label = catalog.get_codec(codec_id).map(|c| c.label.as_str()).unwrap_or(codec_id);
-                let br = params.get("bitrate").and_then(|v| v.as_str()).unwrap_or("predefinito");
+                let codec_label = catalog.get_codec(codec_id).map(|c| crate::i18n::lookup(&c.label)).unwrap_or(codec_id);
+                let br = params.get("bitrate").and_then(|v| v.as_str()).unwrap_or(tr("predefinito", "default"));
                 lines.push(format!("Audio: {} (bitrate {})", codec_label, br));
             }
             AudioRule::EncodeFirstCopyRest { codec_id, params } => {
-                let codec_label = catalog.get_codec(codec_id).map(|c| c.label.as_str()).unwrap_or(codec_id);
-                let br = params.get("bitrate").and_then(|v| v.as_str()).unwrap_or("predefinito");
-                lines.push(format!("Audio: Primo flusso {} ({}), altri in copia", codec_label, br));
+                let codec_label = catalog.get_codec(codec_id).map(|c| crate::i18n::lookup(&c.label)).unwrap_or(codec_id);
+                let br = params.get("bitrate").and_then(|v| v.as_str()).unwrap_or(tr("predefinito", "default"));
+                lines.push(trf!("Audio: Primo flusso {} ({}), altri in copia", "Audio: First stream {} ({}), others copied", codec_label, br));
             }
         }
 
         match self.subtitle_rule {
             SubtitleRule::Ignore => {
-                lines.push("Sottotitoli: Ignora".to_string());
+                lines.push(tr("Sottotitoli: Ignora", "Subtitles: Ignore").to_string());
             }
             SubtitleRule::CopyCompatible => {
-                lines.push("Sottotitoli: Copia compatibili".to_string());
+                lines.push(tr("Sottotitoli: Copia compatibili", "Subtitles: Copy compatible").to_string());
                 if !caps.subtitles {
-                    warnings.push(format!(
+                    warnings.push(trf!(
                         "Il contenitore .{} non supporta tracce di sottotitoli!",
+                        "The .{} container does not support subtitle tracks!",
                         self.target_container
                     ));
                 }
@@ -1212,10 +1243,10 @@ impl BatchProfile {
         }
 
         if self.video_quality != QualityMode::Manual {
-            lines.push(format!("Qualità video: {}", self.video_quality.label()));
+            lines.push(trf!("Qualità video: {}", "Video quality: {}", self.video_quality.label()));
         }
         if self.audio_quality == AudioQualityMode::Auto && !matches!(self.audio_rule, AudioRule::CopyAll) {
-            lines.push("Audio: Auto, stessa qualità del sorgente (copia se il formato è già quello)".to_string());
+            lines.push(tr("Audio: Auto, stessa qualità del sorgente (copia se il formato è già quello)", "Audio: Auto, same quality as source (copy if the format is already the same)").to_string());
         }
 
         ProfileSummary { lines, warnings }
@@ -1285,7 +1316,7 @@ impl Default for DestSettings {
     fn default() -> Self {
         Self {
             folder: None,
-            subfolder_name: "Convertiti".to_string(),
+            subfolder_name: tr("Convertiti", "Converted").to_string(),
             keep_tree: true,
             naming_template: "{nome}".to_string(),
             collision_policy: CollisionPolicy::Rename,
@@ -1358,10 +1389,10 @@ impl BatchScope {
 
     pub fn label(&self) -> &'static str {
         match self {
-            BatchScope::All => "Tutto, regole per tipo",
+            BatchScope::All => tr("Tutto, regole per tipo", "Everything, rules by type"),
             BatchScope::Video => "Video",
-            BatchScope::Audio => "Solo audio",
-            BatchScope::Image => "Immagini",
+            BatchScope::Audio => tr("Solo audio", "Audio only"),
+            BatchScope::Image => tr("Immagini", "Images"),
         }
     }
 }

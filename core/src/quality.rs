@@ -13,6 +13,8 @@
 
 use crate::model::StreamKind;
 use crate::probe::{MediaStream, ProbeResult};
+use crate::i18n::tr;
+use crate::trf;
 
 // ---------------------------------------------------------------------------
 // Famiglie ed efficienza dei codec
@@ -491,7 +493,7 @@ pub fn auto_video_crf(src: &VideoSource, encoder: &str, dst_w: u32, dst_h: u32, 
 
     let delta = (d_res + d_fps + d_src).clamp(-4, 6);
     let mut crf = base + delta;
-    notes.push(format!("base {} · ris {:+} · fps {:+} · sorgente {:+}", base, d_res, d_fps, d_src));
+    notes.push(trf!("base {} · ris {:+} · fps {:+} · sorgente {:+}", "base {} · res {:+} · fps {:+} · source {:+}", base, d_res, d_fps, d_src));
 
     // Mai più bit dell'equivalente del sorgente (al massimo +8 rispetto alla tabella).
     if let Some(eq) = equivalent_bps {
@@ -499,7 +501,7 @@ pub fn auto_video_crf(src: &VideoSource, encoder: &str, dst_w: u32, dst_h: u32, 
             let crf_eq = crf_eq.ceil() as i32;
             if crf_eq > crf {
                 let capped = crf_eq.min(crf + 8);
-                notes.push(format!("limitato all'equivalente del sorgente (~{:.0} kbps)", eq / 1000.0));
+                notes.push(trf!("limitato all'equivalente del sorgente (~{:.0} kbps)", "limited to the source equivalent (~{:.0} kbps)", eq / 1000.0));
                 crf = capped;
             }
         }
@@ -749,7 +751,7 @@ pub fn auto_audio(src: &AudioSource, dst: &str, allow_copy: bool) -> AudioAutoDe
 
     if allow_copy && !src.codec.is_empty() && src_family == dst_family && src_family != "other" {
         return AudioAutoDecision::Copy {
-            summary: format!("stesso formato ({}): copia senza perdita", src.codec),
+            summary: trf!("stesso formato ({}): copia senza perdita", "same format ({}): lossless copy", src.codec),
         };
     }
 
@@ -769,14 +771,14 @@ pub fn auto_audio(src: &AudioSource, dst: &str, allow_copy: bool) -> AudioAutoDe
             params.push(("sample_fmt".to_string(), serde_json::json!(if deep { "s32p" } else { "s16p" })));
         }
         let note = if src_lossless || src.codec.is_empty() {
-            "senza perdita".to_string()
+            tr("senza perdita", "lossless").to_string()
         } else {
-            format!("attenzione: il sorgente {} è già con perdita, il FLAC non recupera qualità", src.codec)
+            trf!("attenzione: il sorgente {} è già con perdita, il FLAC non recupera qualità", "warning: the {} source is already lossy, FLAC cannot recover quality", src.codec)
         };
         return AudioAutoDecision::Encode {
             params,
             expected_kbps: None,
-            summary: format!("{} {} canali, {}", dst, ch, note),
+            summary: trf!("{} {} canali, {}", "{} {} channels, {}", dst, ch, note),
         };
     }
 
@@ -785,23 +787,23 @@ pub fn auto_audio(src: &AudioSource, dst: &str, allow_copy: bool) -> AudioAutoDe
         return AudioAutoDecision::Encode {
             params,
             expected_kbps: None,
-            summary: format!("{}: parametri del codec", dst),
+            summary: trf!("{}: parametri del codec", "{}: codec parameters", dst),
         };
     }
 
     let transparent = audio_transparent_kbps(dst, ch);
     let floor = audio_floor_kbps(dst, ch).min(transparent);
     let (target, why) = if src_lossless || src.codec.is_empty() {
-        (transparent, "sorgente senza perdita → trasparente".to_string())
+        (transparent, tr("sorgente senza perdita → trasparente", "lossless source → transparent").to_string())
     } else {
         match src.bitrate_bps {
             Some(bps) => {
                 let src_kbps = bps / 1000.0;
                 let eq = src_kbps * audio_efficiency(&src.codec) / audio_efficiency(dst) * 1.1;
                 let t = (eq.round() as u32).clamp(floor, transparent);
-                (t, format!("equivalente di {} {:.0}k", src.codec, src_kbps))
+                (t, trf!("equivalente di {} {:.0}k", "equivalent of {} {:.0}k", src.codec, src_kbps))
             }
-            None => (transparent, "bitrate sorgente ignoto → trasparente".to_string()),
+            None => (transparent, tr("bitrate sorgente ignoto → trasparente", "unknown source bitrate → transparent").to_string()),
         }
     };
     // Arrotonda in su al primo valore disponibile.
@@ -814,7 +816,7 @@ pub fn auto_audio(src: &AudioSource, dst: &str, allow_copy: bool) -> AudioAutoDe
         return AudioAutoDecision::Encode {
             params,
             expected_kbps: Some(mp3_vbr_kbps(q)),
-            summary: format!("MP3 VBR V{} (~{}k, {} canali; {})", q, mp3_vbr_kbps(q), ch, why),
+            summary: trf!("MP3 VBR V{} (~{}k, {} canali; {})", "MP3 VBR V{} (~{}k, {} channels; {})", q, mp3_vbr_kbps(q), ch, why),
         };
     }
 
@@ -822,7 +824,7 @@ pub fn auto_audio(src: &AudioSource, dst: &str, allow_copy: bool) -> AudioAutoDe
     AudioAutoDecision::Encode {
         params,
         expected_kbps: Some(kbps),
-        summary: format!("{} {}k ({} canali; {})", dst, kbps, ch, why),
+        summary: trf!("{} {}k ({} canali; {})", "{} {}k ({} channels; {})", dst, kbps, ch, why),
     }
 }
 
@@ -847,7 +849,7 @@ pub fn auto_image(src_codec: &str, dst: &str) -> (Vec<(String, serde_json::Value
             if lossless {
                 (
                     vec![("lossless".to_string(), serde_json::json!(true))],
-                    format!("WebP senza perdita (sorgente {} senza perdita)", src_codec),
+                    trf!("WebP senza perdita (sorgente {} senza perdita)", "Lossless WebP (lossless {} source)", src_codec),
                 )
             } else {
                 (
@@ -855,47 +857,47 @@ pub fn auto_image(src_codec: &str, dst: &str) -> (Vec<(String, serde_json::Value
                         ("lossless".to_string(), serde_json::json!(false)),
                         ("quality".to_string(), serde_json::json!(90)),
                     ],
-                    format!("WebP qualità 90 (sorgente {} con perdita)", src_codec),
+                    trf!("WebP qualità 90 (sorgente {} con perdita)", "WebP quality 90 (lossy {} source)", src_codec),
                 )
             }
         }
         "jpeg" => (
             vec![("qscale".to_string(), serde_json::json!(2))],
-            "JPEG qualità massima pratica (q 2)".to_string(),
+            tr("JPEG qualità massima pratica (q 2)", "JPEG maximum practical quality (q 2)").to_string(),
         ),
         "png" => (
             vec![("compression_level".to_string(), serde_json::json!(9))],
-            "PNG senza perdita, compressione massima".to_string(),
+            tr("PNG senza perdita, compressione massima", "PNG lossless, maximum compression").to_string(),
         ),
         "avif" => {
             if lossless {
                 (
                     vec![("crf".to_string(), serde_json::json!(18)), ("pix_fmt".to_string(), serde_json::json!("yuv444p"))],
-                    format!("AVIF CRF 18 4:4:4 (sorgente {} senza perdita: qualità molto alta)", src_codec),
+                    trf!("AVIF CRF 18 4:4:4 (sorgente {} senza perdita: qualità molto alta)", "AVIF CRF 18 4:4:4 (lossless {} source: very high quality)", src_codec),
                 )
             } else {
                 (
                     vec![("crf".to_string(), serde_json::json!(24)), ("pix_fmt".to_string(), serde_json::json!("yuv444p"))],
-                    format!("AVIF CRF 24 (sorgente {} con perdita)", src_codec),
+                    trf!("AVIF CRF 24 (sorgente {} con perdita)", "AVIF CRF 24 (lossy {} source)", src_codec),
                 )
             }
         }
         "jxl" => {
             if lossless {
-                (vec![("distance".to_string(), serde_json::json!(0.0))], "JPEG XL senza perdita".to_string())
+                (vec![("distance".to_string(), serde_json::json!(0.0))], tr("JPEG XL senza perdita", "JPEG XL lossless").to_string())
             } else {
                 (
                     vec![("distance".to_string(), serde_json::json!(1.0))],
-                    "JPEG XL distanza 1.0 (visivamente identico)".to_string(),
+                    tr("JPEG XL distanza 1.0 (visivamente identico)", "JPEG XL distance 1.0 (visually identical)").to_string(),
                 )
             }
         }
         "tiff" => (
             vec![("compression_algo".to_string(), serde_json::json!("deflate"))],
-            "TIFF senza perdita (deflate)".to_string(),
+            tr("TIFF senza perdita (deflate)", "TIFF lossless (deflate)").to_string(),
         ),
-        "gif" | "apng" | "bmp" => (Vec::new(), format!("{} senza parametri di qualità", dst)),
-        _ => (Vec::new(), format!("{}: parametri del codec", dst)),
+        "gif" | "apng" | "bmp" => (Vec::new(), trf!("{} senza parametri di qualità", "{} has no quality parameters", dst)),
+        _ => (Vec::new(), trf!("{}: parametri del codec", "{}: codec parameters", dst)),
     }
 }
 

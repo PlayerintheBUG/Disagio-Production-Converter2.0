@@ -1,7 +1,9 @@
 use crate::app::FfGuiApp;
 use eframe::egui::{self, Color32, RichText};
 use ffgui_core::batch::{AudioQualityMode, BatchProfile, BatchScope, CollisionPolicy, MediaKind, OnErrorPolicy, PlanState, QualityMode};
+use ffgui_core::i18n::{lookup, tr};
 use ffgui_core::model::{AudioRule, StreamKind};
+use ffgui_core::trf;
 
 fn format_bytes(bytes: u64) -> String {
     const KB: u64 = 1024;
@@ -72,23 +74,27 @@ pub fn render_batch_page(ui: &mut egui::Ui, app: &mut FfGuiApp) {
 // ---------------------------------------------------------------------------
 fn render_scope_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
     crate::ui::widgets::card(ui, |ui| {
-        crate::ui::widgets::step_title(ui, 1, "Cosa vuoi convertire?");
+        crate::ui::widgets::step_title(ui, 1, tr("Cosa vuoi convertire?", "What do you want to convert?"));
         ui.add_space(4.0);
         let changed = crate::ui::widgets::segmented(
             ui,
             &mut app.batch_settings.scope,
             &[
-                (BatchScope::Video, "🎬 Video"),
-                (BatchScope::Audio, "🎵 Solo audio"),
-                (BatchScope::Image, "🖼 Immagini"),
-                (BatchScope::All, "📁 Tutto, regole per tipo"),
+                (BatchScope::Video, tr("🎬 Video", "🎬 Video")),
+                (BatchScope::Audio, tr("🎵 Solo audio", "🎵 Audio only")),
+                (BatchScope::Image, tr("🖼 Immagini", "🖼 Images")),
+                (BatchScope::All, tr("📁 Tutto, regole per tipo", "📁 Everything, rules by type")),
             ],
         );
         let text = match app.batch_settings.scope {
-            BatchScope::Video => "Converte solo i file video (con le loro tracce audio e i sottotitoli). Audio e immagini della cartella vengono ignorati.",
-            BatchScope::Audio => "Converte solo i file audio (musica, podcast, registrazioni). Video e immagini vengono ignorati.",
-            BatchScope::Image => "Converte solo le immagini (foto, screenshot, grafica). Video e audio vengono ignorati.",
-            BatchScope::All => "Converte tutto in un colpo solo: i video in un modo, gli audio in un altro, le immagini in un altro ancora.",
+            BatchScope::Video => tr("Converte solo i file video (con le loro tracce audio e i sottotitoli). Audio e immagini della cartella vengono ignorati.",
+                "Converts only video files (with their audio tracks and subtitles). Audio and images in the folder are ignored."),
+            BatchScope::Audio => tr("Converte solo i file audio (musica, podcast, registrazioni). Video e immagini vengono ignorati.",
+                "Converts only audio files (music, podcasts, recordings). Video and images are ignored."),
+            BatchScope::Image => tr("Converte solo le immagini (foto, screenshot, grafica). Video e audio vengono ignorati.",
+                "Converts only images (photos, screenshots, graphics). Video and audio are ignored."),
+            BatchScope::All => tr("Converte tutto in un colpo solo: i video in un modo, gli audio in un altro, le immagini in un altro ancora.",
+                "Converts everything in one go, with separate rules for videos, audio and images."),
         };
         crate::ui::widgets::hint(ui, text);
         if changed {
@@ -103,24 +109,24 @@ fn render_scope_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
 fn render_source_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
     crate::ui::widgets::card(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
-            crate::ui::widgets::step_title(ui, 2, "Sorgente");
+            crate::ui::widgets::step_title(ui, 2, tr("Sorgente", "Source"));
             if app.is_batch_scanning {
                 ui.spinner();
-                ui.colored_label(Color32::from_rgb(100, 200, 255), "Scansione...");
+                ui.colored_label(Color32::from_rgb(100, 200, 255), tr("Scansione...", "Scanning..."));
             }
         });
         ui.add_space(4.0);
 
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Cartella:").strong());
+            ui.label(RichText::new(tr("Cartella:", "Folder:")).strong());
             let path_str = if app.batch_settings.source.folder.as_os_str().is_empty() {
-                "Nessuna cartella selezionata".to_string()
+                tr("Nessuna cartella selezionata", "No folder selected").to_string()
             } else {
                 app.batch_settings.source.folder.to_string_lossy().to_string()
             };
             ui.label(RichText::new(path_str).monospace());
 
-            if ui.button("📂 Sfoglia...").clicked() {
+            if ui.button(tr("📂 Sfoglia...", "📂 Browse...")).clicked() {
                 if let Some(folder) = rfd::FileDialog::new().pick_folder() {
                     app.batch_settings.source.folder = folder;
                     app.trigger_batch_scan();
@@ -129,7 +135,7 @@ fn render_source_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
         });
 
         ui.add_space(2.0);
-        if ui.checkbox(&mut app.batch_settings.source.recursive, "Includi sottocartelle (scansione ricorsiva)").changed() {
+        if ui.checkbox(&mut app.batch_settings.source.recursive, tr("Includi sottocartelle (scansione ricorsiva)", "Include subfolders (recursive scan)")).changed() {
             app.trigger_batch_scan();
         }
 
@@ -137,8 +143,9 @@ fn render_source_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
             ui.add_space(4.0);
             ui.colored_label(
                 Color32::from_rgb(160, 215, 255),
-                format!(
+                trf!(
                     "Rilevati: {} video · {} audio · {} immagini · {} altri",
+                    "Found: {} video · {} audio · {} images · {} other",
                     plan.video_count, plan.audio_count, plan.image_count, plan.other_count
                 ),
             );
@@ -150,14 +157,14 @@ fn render_source_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
             let mut re_scan = false;
             let discovered = app.batch_discovered_exts.clone();
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Estensioni trovate (clicca per attivare/disattivare):").small().strong());
-                if ui.small_button("Tutte").clicked() {
+                ui.label(RichText::new(tr("Estensioni trovate (clicca per attivare/disattivare):", "Extensions found (click to turn on or off):")).small().strong());
+                if ui.small_button(tr("Tutte", "All")).clicked() {
                     for (ext, _) in &discovered {
                         app.batch_settings.source.active_exts.insert(ext.clone());
                     }
                     re_scan = true;
                 }
-                if ui.small_button("Nessuna").clicked() {
+                if ui.small_button(tr("Nessuna", "None")).clicked() {
                     app.batch_settings.source.active_exts.clear();
                     re_scan = true;
                 }
@@ -193,7 +200,10 @@ fn render_source_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
 // ---------------------------------------------------------------------------
 // 3. REGOLE PER TIPO (VIDEO, AUDIO, IMMAGINI) — tutte con modalità Auto
 // ---------------------------------------------------------------------------
-const AUTO_EXPLAINED: &str = "Auto = stessa qualità del sorgente. Se il file è già nel formato scelto viene copiato senza perdita; altrimenti si usano i bit che servono al nuovo codec per eguagliarlo, senza sprecarne.";
+fn auto_explained() -> &'static str {
+    tr("Auto = stessa qualità del sorgente. Se il file è già nel formato scelto viene copiato senza perdita; altrimenti si usano i bit che servono al nuovo codec per eguagliarlo, senza sprecarne.",
+        "Auto = same quality as the source. If the file is already in the chosen format it is copied losslessly; otherwise the bits the new codec needs to match it are used, without wasting any.")
+}
 
 fn render_profiles_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
     let mut trigger_rescan = false;
@@ -201,13 +211,13 @@ fn render_profiles_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
 
     crate::ui::widgets::card(ui, |ui| {
         let title = match scope {
-            BatchScope::Video => "Regole video",
-            BatchScope::Audio => "Regole audio",
-            BatchScope::Image => "Regole immagini",
-            BatchScope::All => "Regole per tipo",
+            BatchScope::Video => tr("Regole video", "Video rules"),
+            BatchScope::Audio => tr("Regole audio", "Audio rules"),
+            BatchScope::Image => tr("Regole immagini", "Image rules"),
+            BatchScope::All => tr("Regole per tipo", "Rules by type"),
         };
         crate::ui::widgets::step_title(ui, 3, title);
-        crate::ui::widgets::hint(ui, AUTO_EXPLAINED);
+        crate::ui::widgets::hint(ui, auto_explained());
         ui.add_space(4.0);
 
         // Preset salvati dall'utente
@@ -230,7 +240,7 @@ fn render_profiles_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
         if ui
             .checkbox(
                 &mut app.batch_settings.dest.copy_other_files,
-                "Copia anche i file non multimediali (.srt, .nfo, .txt…)",
+                tr("Copia anche i file non multimediali (.srt, .nfo, .txt…)", "Also copy non-media files (.srt, .nfo, .txt…)"),
             )
             .changed()
         {
@@ -269,20 +279,20 @@ fn render_video_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
         let mut do_copy_main = false;
 
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("🎬 Video").strong());
+            ui.label(RichText::new(tr("🎬 Video", "🎬 Video")).strong());
             egui::ComboBox::from_id_salt("batch_video_preset_combo")
-                .selected_text(&cur_video_profile_name)
+                .selected_text(ffgui_core::batch::profile_display_name(&cur_video_profile_name))
                 .show_ui(ui, |ui| {
-                    if ui.selectable_label(cur_video_profile_name.contains("Archivio"), "Video Archivio (H.265 / MKV)").clicked() {
+                    if ui.selectable_label(cur_video_profile_name.contains("Archivio"), tr("Video Archivio (H.265 / MKV)", "Archive video (H.265 / MKV)")).clicked() {
                         set_profile = Some(BatchProfile::archive_video(gpu_enc.as_deref()));
                     }
-                    if ui.selectable_label(cur_video_profile_name.contains("Compatibile"), "Video Compatibile (H.264 / MP4)").clicked() {
+                    if ui.selectable_label(cur_video_profile_name.contains("Compatibile"), tr("Video Compatibile (H.264 / MP4)", "Compatible video (H.264 / MP4)")).clicked() {
                         set_profile = Some(BatchProfile::compatible_video(gpu_enc.as_deref()));
                     }
                 });
             if ui
-                .button("📥 Copia da File singolo")
-                .on_hover_text("Copia codec e parametri impostati nella scheda File singolo")
+                .button(tr("📥 Copia da Converti", "📥 Copy from Convert"))
+                .on_hover_text(tr("Copia codec e impostazioni della pagina Converti", "Copies the codec and settings from the Convert page"))
                 .clicked()
             {
                 do_copy_main = true;
@@ -319,18 +329,18 @@ fn render_video_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
             }
 
             ui.horizontal_wrapped(|ui| {
-                ui.label("Audio dei video:");
-                if ui.radio(prof.audio_quality == AudioQualityMode::Auto, "Auto (stessa qualità)").clicked() {
+                ui.label(tr("Audio dei video:", "Video audio:"));
+                if ui.radio(prof.audio_quality == AudioQualityMode::Auto, tr("Auto (stessa qualità)", "Auto (same quality)")).clicked() {
                     prof.audio_quality = AudioQualityMode::Auto;
                 }
-                if ui.radio(prof.audio_quality == AudioQualityMode::Manual, "Manuale (bitrate del profilo)").clicked() {
+                if ui.radio(prof.audio_quality == AudioQualityMode::Manual, tr("Manuale (bitrate del profilo)", "Manual (profile bitrate)")).clicked() {
                     prof.audio_quality = AudioQualityMode::Manual;
                 }
             });
 
-            ui.collapsing("Contenitore, codec e risoluzione…", |ui| {
+            ui.collapsing(tr("Contenitore, codec e risoluzione…", "Container, codec and resolution…"), |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label("Contenitore:");
+                    ui.label(tr("Contenitore:", "Container:"));
                     for c in &["mkv", "mp4", "webm", "mov"] {
                         if ui.selectable_value(&mut prof.target_container, c.to_string(), *c).clicked() {
                             trigger_rescan = true;
@@ -340,12 +350,12 @@ fn render_video_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
 
                 if let Some(ref mut v) = prof.video_rule {
                     ui.horizontal_wrapped(|ui| {
-                        ui.label("Codec video:");
+                        ui.label(tr("Codec video:", "Video codec:"));
                         egui::ComboBox::from_id_salt("batch_v_codec_edit")
                             .selected_text(&v.codec_id)
                             .show_ui(ui, |ui| {
                                 for (cid, clabel) in &video_codecs {
-                                    if ui.selectable_value(&mut v.codec_id, cid.clone(), clabel).clicked() {
+                                    if ui.selectable_value(&mut v.codec_id, cid.clone(), lookup(clabel)).clicked() {
                                         trigger_rescan = true;
                                     }
                                 }
@@ -353,13 +363,13 @@ fn render_video_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
                     });
 
                     ui.horizontal_wrapped(|ui| {
-                        ui.label("Risoluzione massima:");
+                        ui.label(tr("Risoluzione massima:", "Max resolution:"));
                         let cur_scale = v.scale_preset.clone().unwrap_or_else(|| "Originale".to_string());
                         egui::ComboBox::from_id_salt("batch_v_scale_edit")
-                            .selected_text(&cur_scale)
+                            .selected_text(lookup(&cur_scale))
                             .show_ui(ui, |ui| {
                                 for (value, label) in [
-                                    (None, "Originale"),
+                                    (None, tr("Originale", "Original")),
                                     (Some("1080p (altezza 1080)"), "1080p"),
                                     (Some("720p (altezza 720)"), "720p"),
                                     (Some("480p (altezza 480)"), "480p"),
@@ -389,19 +399,19 @@ fn render_audio_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
     let catalog = app.catalog.clone();
 
     crate::ui::widgets::card(ui, |ui| {
-        ui.label(RichText::new("🎵 Audio").strong());
+        ui.label(RichText::new(tr("🎵 Audio", "🎵 Audio")).strong());
         let Some(prof) = app.batch_settings.profiles.get_mut(&MediaKind::Audio) else {
             return;
         };
 
         let cur_codec = prof.audio_codec().unwrap_or("").to_string();
         ui.horizontal_wrapped(|ui| {
-            ui.label("Formato:");
+            ui.label(tr("Formato:", "Format:"));
             for (_, codec, label) in BatchProfile::AUDIO_FORMATS {
                 if !catalog.is_available(codec) {
                     continue; // encoder non presente in questo ffmpeg
                 }
-                if ui.selectable_label(cur_codec == *codec, *label).clicked() && cur_codec != *codec {
+                if ui.selectable_label(cur_codec == *codec, lookup(label)).clicked() && cur_codec != *codec {
                     let q = prof.audio_quality;
                     let opts = prof.options.clone();
                     *prof = BatchProfile::audio_profile(codec);
@@ -413,12 +423,12 @@ fn render_audio_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
         });
 
         ui.horizontal_wrapped(|ui| {
-            ui.label("Qualità:");
-            if ui.radio(prof.audio_quality == AudioQualityMode::Auto, "Auto (stessa qualità del sorgente)").clicked() {
+            ui.label(tr("Qualità:", "Quality:"));
+            if ui.radio(prof.audio_quality == AudioQualityMode::Auto, tr("Auto (stessa qualità del sorgente)", "Auto (same quality as source)")).clicked() {
                 prof.audio_quality = AudioQualityMode::Auto;
                 trigger_rescan = true;
             }
-            if ui.radio(prof.audio_quality == AudioQualityMode::Manual, "Manuale").clicked() {
+            if ui.radio(prof.audio_quality == AudioQualityMode::Manual, tr("Manuale", "Manual")).clicked() {
                 prof.audio_quality = AudioQualityMode::Manual;
                 trigger_rescan = true;
             }
@@ -427,19 +437,25 @@ fn render_audio_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
         let codec = prof.audio_codec().unwrap_or("").to_string();
         if prof.audio_quality == AudioQualityMode::Auto {
             let text = match codec.as_str() {
-                "libopus" => "Da FLAC/WAV: 160k stereo (trasparente). Da MP3/AAC: bitrate equivalente (es. MP3 128k = Opus 96k). Da Opus: copia.",
-                "aac" => "Da FLAC/WAV: 256k stereo. Da MP3/Opus: bitrate equivalente. Da AAC: copia. Frequenza di campionamento conservata.",
-                "libmp3lame" => "Da FLAC/WAV: VBR V0 (~245k). Da AAC/Opus: livello VBR equivalente. Da MP3: copia.",
-                "libvorbis" => "Da FLAC/WAV: 192k stereo (trasparente). Da formati con perdita: bitrate equivalente. Da Vorbis: copia.",
-                "ac3" => "Stereo 224k, 5.1 640k (massimo AC-3). Da AC-3: copia.",
-                _ => "Senza perdita: frequenza conservata, compressione massima. Da FLAC: copia. Da formati con perdita non si recupera qualità.",
+                "libopus" => tr("Da FLAC/WAV: 160k stereo (trasparente). Da MP3/AAC: bitrate equivalente (es. MP3 128k = Opus 96k). Da Opus: copia.",
+                    "From FLAC/WAV: 160k stereo (transparent). From MP3/AAC: equivalent bitrate (e.g. MP3 128k = Opus 96k). From Opus: copy."),
+                "aac" => tr("Da FLAC/WAV: 256k stereo. Da MP3/Opus: bitrate equivalente. Da AAC: copia. Frequenza di campionamento conservata.",
+                    "From FLAC/WAV: 256k stereo. From MP3/Opus: equivalent bitrate. From AAC: copy. Sample rate preserved."),
+                "libmp3lame" => tr("Da FLAC/WAV: VBR V0 (~245k). Da AAC/Opus: livello VBR equivalente. Da MP3: copia.",
+                    "From FLAC/WAV: VBR V0 (~245k). From AAC/Opus: equivalent VBR level. From MP3: copy."),
+                "libvorbis" => tr("Da FLAC/WAV: 192k stereo (trasparente). Da formati con perdita: bitrate equivalente. Da Vorbis: copia.",
+                    "From FLAC/WAV: 192k stereo (transparent). From lossy formats: equivalent bitrate. From Vorbis: copy."),
+                "ac3" => tr("Stereo 224k, 5.1 640k (massimo AC-3). Da AC-3: copia.",
+                    "Stereo 224k, 5.1 640k (max AC-3). From AC-3: copy."),
+                _ => tr("Senza perdita: frequenza conservata, compressione massima. Da FLAC: copia. Da formati con perdita non si recupera qualità.",
+                    "Lossless: sample rate kept, maximum compression. From FLAC: copy. Lossy sources do not regain quality."),
             };
             crate::ui::widgets::hint(ui, text);
         } else if let AudioRule::EncodeAll { params, .. } = &mut prof.audio_rule {
             if codec == "libmp3lame" {
                 let mut q = params.get("qscale").and_then(|v| v.as_i64()).unwrap_or(2) as i32;
                 ui.horizontal_wrapped(|ui| {
-                    ui.label("Qualità VBR (0 = migliore):");
+                    ui.label(tr("Qualità VBR (0 = migliore):", "VBR quality (0 = best):"));
                     if ui.add(egui::Slider::new(&mut q, 0..=9)).changed() {
                         params.insert("rate_control".to_string(), serde_json::json!("vbr"));
                         params.insert("qscale".to_string(), serde_json::json!(q));
@@ -449,7 +465,7 @@ fn render_audio_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
             } else if codec == "flac" {
                 let mut lvl = params.get("compression_level").and_then(|v| v.as_i64()).unwrap_or(5) as i32;
                 ui.horizontal_wrapped(|ui| {
-                    ui.label("Compressione (sempre senza perdita):");
+                    ui.label(tr("Compressione (sempre senza perdita):", "Compression (always lossless):"));
                     if ui.add(egui::Slider::new(&mut lvl, 0..=12)).changed() {
                         params.insert("compression_level".to_string(), serde_json::json!(lvl));
                     }
@@ -489,19 +505,19 @@ fn render_image_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
     let mut trigger_rescan = false;
     let catalog = app.catalog.clone();
     crate::ui::widgets::card(ui, |ui| {
-        ui.label(RichText::new("🖼 Immagini").strong());
+        ui.label(RichText::new(tr("🖼 Immagini", "🖼 Images")).strong());
         let Some(prof) = app.batch_settings.profiles.get_mut(&MediaKind::Image) else {
             return;
         };
 
         let cur_ext = prof.target_container.clone();
         ui.horizontal_wrapped(|ui| {
-            ui.label("Formato:");
+            ui.label(tr("Formato:", "Format:"));
             for (ext, codec, label) in BatchProfile::IMAGE_FORMATS {
                 if !catalog.is_available(codec) {
                     continue; // encoder non presente in questo ffmpeg
                 }
-                if ui.selectable_label(cur_ext == *ext, *label).clicked() && cur_ext != *ext {
+                if ui.selectable_label(cur_ext == *ext, lookup(label)).clicked() && cur_ext != *ext {
                     let q = prof.video_quality.clone();
                     let opts = prof.options.clone();
                     *prof = BatchProfile::image_profile(ext);
@@ -514,12 +530,12 @@ fn render_image_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
 
         // Trasparenza e animazioni
         ui.horizontal_wrapped(|ui| {
-            ui.label("Sfondo al posto della trasparenza:");
+            ui.label(tr("Sfondo al posto della trasparenza:", "Background to replace transparency:"));
             let mut rgb = crate::ui::widgets::hex_to_rgb(&prof.options.background_color);
             if ui.color_edit_button_srgb(&mut rgb).changed() {
                 prof.options.background_color = format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]);
             }
-            for (name, hex) in [("Bianco", "#FFFFFF"), ("Nero", "#000000")] {
+            for (name, hex) in [(tr("Bianco", "White"), "#FFFFFF"), (tr("Nero", "Black"), "#000000")] {
                 if ui.small_button(name).clicked() {
                     prof.options.background_color = hex.to_string();
                 }
@@ -527,19 +543,21 @@ fn render_image_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
         });
         crate::ui::widgets::hint(
             ui,
-            "Usato solo quando il formato scelto non supporta la trasparenza (JPEG, AVIF, BMP). PNG, WebP, TIFF, JPEG XL e GIF la conservano.",
+            tr("Usato solo quando il formato scelto non supporta la trasparenza (JPEG, AVIF, BMP). PNG, WebP, TIFF, JPEG XL e GIF la conservano.",
+                "Used only when the chosen format does not support transparency (JPEG, AVIF, BMP). PNG, WebP, TIFF, JPEG XL and GIF keep it."),
         );
-        ui.checkbox(&mut prof.options.keep_animation, "Mantieni le animazioni (GIF, APNG, WebP animati)")
-            .on_hover_text("Con GIF, WebP o APNG come destinazione l'animazione resta intatta; con gli altri formati si salva il primo fotogramma");
+        ui.checkbox(&mut prof.options.keep_animation, tr("Mantieni le animazioni (GIF, APNG, WebP animati)", "Keep animations (GIF, APNG, animated WebP)"))
+            .on_hover_text(tr("Con GIF, WebP o APNG come destinazione l'animazione resta intatta; con gli altri formati si salva il primo fotogramma",
+                "With GIF, WebP or APNG as the output format the animation stays intact; with other formats only the first frame is saved"));
 
         let is_auto = matches!(prof.video_quality, QualityMode::Auto(_));
         ui.horizontal_wrapped(|ui| {
-            ui.label("Qualità:");
-            if ui.radio(is_auto, "Auto (stessa qualità del sorgente)").clicked() && !is_auto {
+            ui.label(tr("Qualità:", "Quality:"));
+            if ui.radio(is_auto, tr("Auto (stessa qualità del sorgente)", "Auto (same quality as source)")).clicked() && !is_auto {
                 prof.video_quality = QualityMode::auto_default();
                 trigger_rescan = true;
             }
-            if ui.radio(!is_auto, "Manuale").clicked() && is_auto {
+            if ui.radio(!is_auto, tr("Manuale", "Manual")).clicked() && is_auto {
                 prof.video_quality = QualityMode::Manual;
                 trigger_rescan = true;
             }
@@ -550,12 +568,18 @@ fn render_image_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
         };
         if is_auto {
             let text = match v.codec_id.as_str() {
-                "avif" => "Da PNG/BMP/TIFF: AVIF CRF 18 4:4:4. Da JPEG: CRF 24. Circa la metà di un JPEG a pari qualità.",
-                "jxl" => "Da PNG/BMP/TIFF: JPEG XL senza perdita. Da JPEG: distanza 1.0 (visivamente identico).",
-                "tiff" | "bmp" | "gif" | "apng" => "Formato senza parametri di qualità: conversione diretta.",
-                "libwebp" => "Da PNG/BMP/TIFF: WebP senza perdita. Da JPEG: WebP qualità 90. File già WebP: copiati.",
-                "mjpeg" => "Qualità JPEG massima pratica (q 2). File già JPEG: copiati (ricomprimerli peggiora). La trasparenza si perde.",
-                _ => "PNG è sempre senza perdita: compressione massima. File già PNG: copiati.",
+                "avif" => tr("Da PNG/BMP/TIFF: AVIF CRF 18 4:4:4. Da JPEG: CRF 24. Circa la metà di un JPEG a pari qualità.",
+                    "From PNG/BMP/TIFF: AVIF CRF 18 4:4:4. From JPEG: CRF 24. About half the size of a JPEG at the same quality."),
+                "jxl" => tr("Da PNG/BMP/TIFF: JPEG XL senza perdita. Da JPEG: distanza 1.0 (visivamente identico).",
+                    "From PNG/BMP/TIFF: lossless JPEG XL. From JPEG: distance 1.0 (visually identical)."),
+                "tiff" | "bmp" | "gif" | "apng" => tr("Formato senza parametri di qualità: conversione diretta.",
+                    "Format with no quality parameters: direct conversion."),
+                "libwebp" => tr("Da PNG/BMP/TIFF: WebP senza perdita. Da JPEG: WebP qualità 90. File già WebP: copiati.",
+                    "From PNG/BMP/TIFF: lossless WebP. From JPEG: WebP quality 90. WebP files are copied."),
+                "mjpeg" => tr("Qualità JPEG massima pratica (q 2). File già JPEG: copiati (ricomprimerli peggiora). La trasparenza si perde.",
+                    "Highest practical JPEG quality (q 2). JPEG files are copied (recompressing them makes them worse). Transparency is lost."),
+                _ => tr("PNG è sempre senza perdita: compressione massima. File già PNG: copiati.",
+                    "PNG is always lossless: maximum compression. PNG files are copied."),
             };
             crate::ui::widgets::hint(ui, text);
         } else {
@@ -564,12 +588,12 @@ fn render_image_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
                     let mut lossless = v.params.get("lossless").and_then(|x| x.as_bool()).unwrap_or(false);
                     let mut q = v.params.get("quality").and_then(|x| x.as_i64()).unwrap_or(80) as i32;
                     ui.horizontal_wrapped(|ui| {
-                        if ui.checkbox(&mut lossless, "Senza perdita").changed() {
+                        if ui.checkbox(&mut lossless, tr("Senza perdita", "Lossless")).changed() {
                             v.params.insert("lossless".to_string(), serde_json::json!(lossless));
                             trigger_rescan = true;
                         }
                         if !lossless {
-                            ui.label("Qualità:");
+                            ui.label(tr("Qualità:", "Quality:"));
                             if ui.add(egui::Slider::new(&mut q, 0..=100)).changed() {
                                 v.params.insert("quality".to_string(), serde_json::json!(q));
                                 trigger_rescan = true;
@@ -580,7 +604,7 @@ fn render_image_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
                 "mjpeg" => {
                     let mut q = v.params.get("qscale").and_then(|x| x.as_i64()).unwrap_or(2) as i32;
                     ui.horizontal_wrapped(|ui| {
-                        ui.label("q (2 = migliore):");
+                        ui.label(tr("q (2 = migliore):", "q (2 = best):"));
                         if ui.add(egui::Slider::new(&mut q, 2..=31)).changed() {
                             v.params.insert("qscale".to_string(), serde_json::json!(q));
                             trigger_rescan = true;
@@ -590,7 +614,7 @@ fn render_image_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
                 "avif" => {
                     let mut q = v.params.get("crf").and_then(|x| x.as_i64()).unwrap_or(24) as i32;
                     ui.horizontal_wrapped(|ui| {
-                        ui.label("CRF (più basso = migliore):");
+                        ui.label(tr("CRF (più basso = migliore):", "CRF (lower = better):"));
                         if ui.add(egui::Slider::new(&mut q, 0..=63)).changed() {
                             v.params.insert("crf".to_string(), serde_json::json!(q));
                             trigger_rescan = true;
@@ -600,7 +624,7 @@ fn render_image_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
                 "jxl" => {
                     let mut d = v.params.get("distance").and_then(|x| x.as_f64()).unwrap_or(1.0) as f32;
                     ui.horizontal_wrapped(|ui| {
-                        ui.label("Distanza (0 = senza perdita, 1 = identico a vista):");
+                        ui.label(tr("Distanza (0 = senza perdita, 1 = identico a vista):", "Distance (0 = lossless, 1 = visually identical):"));
                         if ui.add(egui::Slider::new(&mut d, 0.0..=6.0).step_by(0.1)).changed() {
                             v.params.insert("distance".to_string(), serde_json::json!(d));
                             trigger_rescan = true;
@@ -610,7 +634,7 @@ fn render_image_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
                 "tiff" => {
                     let cur = v.params.get("compression_algo").and_then(|x| x.as_str()).unwrap_or("deflate").to_string();
                     ui.horizontal_wrapped(|ui| {
-                        ui.label("Compressione (senza perdita):");
+                        ui.label(tr("Compressione (senza perdita):", "Compression (lossless):"));
                         for c in ["deflate", "lzw", "packbits", "raw"] {
                             if ui.selectable_label(cur == c, c).clicked() {
                                 v.params.insert("compression_algo".to_string(), serde_json::json!(c));
@@ -620,12 +644,12 @@ fn render_image_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
                     });
                 }
                 "gif" | "apng" | "bmp" => {
-                    crate::ui::widgets::hint(ui, "Questo formato non ha parametri di qualità.");
+                    crate::ui::widgets::hint(ui, tr("Questo formato non ha parametri di qualità.", "This format has no quality parameters."));
                 }
                 _ => {
                     let mut lvl = v.params.get("compression_level").and_then(|x| x.as_i64()).unwrap_or(9) as i32;
                     ui.horizontal_wrapped(|ui| {
-                        ui.label("Compressione:");
+                        ui.label(tr("Compressione:", "Compression:"));
                         if ui.add(egui::Slider::new(&mut lvl, 0..=9)).changed() {
                             v.params.insert("compression_level".to_string(), serde_json::json!(lvl));
                         }
@@ -647,12 +671,12 @@ fn render_image_rules(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
 // ---------------------------------------------------------------------------
 fn render_destination_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
     crate::ui::widgets::card(ui, |ui| {
-        crate::ui::widgets::step_title(ui, 4, "Destinazione");
+        crate::ui::widgets::step_title(ui, 4, tr("Destinazione", "Destination"));
         ui.add_space(4.0);
 
         ui.horizontal_wrapped(|ui| {
             let is_subfolder = app.batch_settings.dest.folder.is_none();
-            if ui.radio(is_subfolder, "Sottocartella dentro l'origine:").clicked() {
+            if ui.radio(is_subfolder, tr("Sottocartella dentro l'origine:", "Subfolder inside the source:")).clicked() {
                 app.batch_settings.dest.folder = None;
                 app.trigger_batch_scan();
             }
@@ -663,7 +687,7 @@ fn render_destination_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
 
         ui.horizontal_wrapped(|ui| {
             let is_custom = app.batch_settings.dest.folder.is_some();
-            if ui.radio(is_custom, "Cartella personalizzata:").clicked() && !is_custom {
+            if ui.radio(is_custom, tr("Cartella personalizzata:", "Custom folder:")).clicked() && !is_custom {
                 if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                     app.batch_settings.dest.folder = Some(dir);
                     app.trigger_batch_scan();
@@ -671,7 +695,7 @@ fn render_destination_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
             }
             if let Some(ref dir) = app.batch_settings.dest.folder {
                 ui.label(RichText::new(dir.to_string_lossy().to_string()).monospace());
-                if ui.button("Cambia...").clicked() {
+                if ui.button(tr("Cambia...", "Change...")).clicked() {
                     if let Some(d) = rfd::FileDialog::new().pick_folder() {
                         app.batch_settings.dest.folder = Some(d);
                         app.trigger_batch_scan();
@@ -685,43 +709,43 @@ fn render_destination_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
         });
 
         ui.add_space(2.0);
-        if ui.checkbox(&mut app.batch_settings.dest.keep_tree, "Mantieni la struttura ad albero delle cartelle").changed() {
+        if ui.checkbox(&mut app.batch_settings.dest.keep_tree, tr("Mantieni la struttura ad albero delle cartelle", "Keep the folder tree structure")).changed() {
             app.trigger_batch_scan();
         }
 
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
-            ui.label("Modello nome file:");
+            ui.label(tr("Modello nome file:", "File name template:"));
             if ui.text_edit_singleline(&mut app.batch_settings.dest.naming_template).changed() {
                 app.trigger_batch_scan();
             }
         });
-        ui.small(RichText::new("Segnaposti: {nome}, {codec}, {qualita}, {risoluzione}, {n}").color(Color32::GRAY));
+        ui.small(RichText::new(tr("Segnaposti: {nome}, {codec}, {qualita}, {risoluzione}, {n}", "Placeholders: {nome}, {codec}, {qualita}, {risoluzione}, {n}")).color(Color32::GRAY));
 
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
-            ui.label("Se il file esiste già:");
+            ui.label(tr("Se il file esiste già:", "If the file already exists:"));
             egui::ComboBox::from_id_salt("batch_collision_combo")
                 .selected_text(match app.batch_settings.dest.collision_policy {
-                    CollisionPolicy::Rename => "Rinomina aggiungendo (2)",
-                    CollisionPolicy::Skip => "Salta file",
-                    CollisionPolicy::Overwrite => "Sovrascrivi",
+                    CollisionPolicy::Rename => tr("Rinomina aggiungendo (2)", "Rename by adding (2)"),
+                    CollisionPolicy::Skip => tr("Salta file", "Skip file"),
+                    CollisionPolicy::Overwrite => tr("Sovrascrivi", "Overwrite"),
                 })
                 .show_ui(ui, |ui| {
-                    if ui.selectable_value(&mut app.batch_settings.dest.collision_policy, CollisionPolicy::Rename, "Rinomina aggiungendo (2)").clicked() {
+                    if ui.selectable_value(&mut app.batch_settings.dest.collision_policy, CollisionPolicy::Rename, tr("Rinomina aggiungendo (2)", "Rename by adding (2)")).clicked() {
                         app.trigger_batch_scan();
                     }
-                    if ui.selectable_value(&mut app.batch_settings.dest.collision_policy, CollisionPolicy::Skip, "Salta file").clicked() {
+                    if ui.selectable_value(&mut app.batch_settings.dest.collision_policy, CollisionPolicy::Skip, tr("Salta file", "Skip file")).clicked() {
                         app.trigger_batch_scan();
                     }
-                    if ui.selectable_value(&mut app.batch_settings.dest.collision_policy, CollisionPolicy::Overwrite, "Sovrascrivi").clicked() {
+                    if ui.selectable_value(&mut app.batch_settings.dest.collision_policy, CollisionPolicy::Overwrite, tr("Sovrascrivi", "Overwrite")).clicked() {
                         app.trigger_batch_scan();
                     }
                 });
         });
 
         if app.batch_settings.dest.collision_policy == CollisionPolicy::Overwrite {
-            ui.colored_label(Color32::from_rgb(255, 170, 80), "⚠ Attenzione: i file di output esistenti con lo stesso nome verranno sovrascritti!");
+            ui.colored_label(Color32::from_rgb(255, 170, 80), tr("⚠ Attenzione: i file di output esistenti con lo stesso nome verranno sovrascritti!", "⚠ Warning: existing output files with the same name will be overwritten!"));
         }
     });
 }
@@ -732,24 +756,25 @@ fn render_destination_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
 fn render_plan_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
     crate::ui::widgets::card(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
-            crate::ui::widgets::section_title(ui, "Piano di conversione (live)");
+            crate::ui::widgets::section_title(ui, tr("Piano di conversione (live)", "Conversion plan (live)"));
             if let Some(ref plan) = app.batch_plan_v2 {
-                ui.label(RichText::new(format!("({} elementi)", plan.items.len())).small().color(Color32::GRAY));
+                ui.label(RichText::new(trf!("({} elementi)", "({} items)", plan.items.len())).small().color(Color32::GRAY));
             }
         });
         ui.add_space(2.0);
 
         let Some(plan) = app.batch_plan_v2.clone() else {
-            ui.label(RichText::new("Seleziona una cartella per generare il piano in tempo reale.").italics().color(Color32::GRAY));
+            ui.label(RichText::new(tr("Seleziona una cartella per generare il piano in tempo reale.", "Select a folder to generate the plan in real time.")).italics().color(Color32::GRAY));
             return;
         };
 
         if plan.out_of_scope_count > 0 {
             ui.label(
-                RichText::new(format!(
+                RichText::new(trf!(
                     "{} file di altro tipo ignorati (sezione «{}»)",
+                    "{} files of other types ignored (section “{}”)",
                     plan.out_of_scope_count,
-                    app.batch_settings.scope.label()
+                    lookup(&app.batch_settings.scope.label())
                 ))
                 .small()
                 .color(Color32::GRAY),
@@ -760,8 +785,9 @@ fn render_plan_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
             crate::ui::widgets::callout(
                 ui,
                 crate::ui::widgets::WARN,
-                &format!(
+                &trf!(
                     "Foto RAW trovate: {}. Non verranno convertite, perché ffmpeg ne sbaglierebbe i colori: esportale prima in TIFF o JPEG con darktable, RawTherapee o Lightroom.",
+                    "RAW photos found: {}. They will not be converted, because ffmpeg would get the colors wrong: export them to TIFF or JPEG first with darktable, RawTherapee or Lightroom.",
                     plan.raw_count
                 ),
             );
@@ -769,7 +795,7 @@ fn render_plan_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
         }
 
         if plan.items.is_empty() {
-            ui.colored_label(crate::ui::widgets::WARN, "Nessun file da convertire per la sezione e le estensioni scelte.");
+            ui.colored_label(crate::ui::widgets::WARN, tr("Nessun file da convertire per la sezione e le estensioni scelte.", "No files to convert for the selected section and extensions."));
             return;
         }
 
@@ -781,13 +807,13 @@ fn render_plan_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
             .max_height(220.0)
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("File sorgente").strong());
+                    ui.label(RichText::new(tr("File sorgente", "Source file")).strong());
                     ui.separator();
-                    ui.label(RichText::new("Tipo").strong());
+                    ui.label(RichText::new(tr("Tipo", "Type")).strong());
                     ui.separator();
-                    ui.label(RichText::new("Stato").strong());
+                    ui.label(RichText::new(tr("Stato", "Status")).strong());
                     ui.separator();
-                    ui.label(RichText::new("Dimensione ▶ stima").strong());
+                    ui.label(RichText::new(tr("Dimensione ▶ stima", "Size ▶ estimate")).strong());
                 });
                 ui.separator();
 
@@ -803,22 +829,22 @@ fn render_plan_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                         };
                         ui.label(name_label);
 
-                        ui.label(RichText::new(item.media_kind.as_str()).small().color(Color32::from_rgb(140, 200, 255)));
+                        ui.label(RichText::new(lookup(item.media_kind.as_str())).small().color(Color32::from_rgb(140, 200, 255)));
 
                         let (badge_text, badge_color) = if is_excluded {
-                            ("ESCLUSO", Color32::GRAY)
+                            (tr("ESCLUSO", "EXCLUDED"), Color32::GRAY)
                         } else {
                             match item.state {
-                                PlanState::New => ("NUOVO", Color32::GREEN),
-                                PlanState::ExistsSkip => ("SALTA (Esiste)", Color32::from_rgb(180, 180, 80)),
-                                PlanState::ExistsOverwrite => ("SOVRASCRIVI", Color32::from_rgb(255, 120, 80)),
-                                PlanState::Renamed => ("RINOMINA", Color32::from_rgb(100, 180, 255)),
+                                PlanState::New => (tr("NUOVO", "NEW"), Color32::GREEN),
+                                PlanState::ExistsSkip => (tr("SALTA (Esiste)", "SKIP (Exists)"), Color32::from_rgb(180, 180, 80)),
+                                PlanState::ExistsOverwrite => (tr("SOVRASCRIVI", "OVERWRITE"), Color32::from_rgb(255, 120, 80)),
+                                PlanState::Renamed => (tr("RINOMINA", "RENAME"), Color32::from_rgb(100, 180, 255)),
                             }
                         };
                         ui.colored_label(badge_color, RichText::new(badge_text).small().strong());
 
                         let est = if item.is_copy_only {
-                            format!("{} ▶ copia", format_bytes(item.input_size_bytes))
+                            trf!("{} ▶ copia", "{} ▶ copy", format_bytes(item.input_size_bytes))
                         } else {
                             format!(
                                 "{} ▶ ~{}",
@@ -829,7 +855,7 @@ fn render_plan_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                         ui.label(RichText::new(est).small().color(Color32::GRAY));
 
                         // Quick exclude / include toggle
-                        if ui.small_button(if is_excluded { "Ripristina" } else { "Escludi" }).clicked() {
+                        if ui.small_button(if is_excluded { tr("Ripristina", "Restore") } else { tr("Escludi", "Exclude") }).clicked() {
                             toggle_exclude_path = Some(item.input.clone());
                         }
                     });
@@ -851,11 +877,11 @@ fn render_plan_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
 // ---------------------------------------------------------------------------
 fn render_summary_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
     crate::ui::widgets::card(ui, |ui| {
-        crate::ui::widgets::section_title(ui, "Riepilogo e spazio");
+        crate::ui::widgets::section_title(ui, tr("Riepilogo e spazio", "Summary and space"));
         ui.add_space(2.0);
 
         let Some(ref plan) = app.batch_plan_v2 else {
-            ui.label(RichText::new("Nessun piano attivo").italics().color(Color32::GRAY));
+            ui.label(RichText::new(tr("Nessun piano attivo", "No active plan")).italics().color(Color32::GRAY));
             return;
         };
 
@@ -863,27 +889,28 @@ fn render_summary_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
         let skipped = plan.items.len() - to_process;
 
         ui.horizontal_wrapped(|ui| {
-            ui.label(format!(
+            ui.label(trf!(
                 "Totale: {} file ({} da convertire, {} saltati)",
+                "Total: {} files ({} to convert, {} skipped)",
                 plan.items.len(), to_process, skipped
             ));
         });
 
         let est_output_str = format_bytes(plan.total_estimated_output_bytes);
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(format!("Spazio stimato output: ~{}", est_output_str)).strong())
-                .on_hover_text("Stima veloce dai formati (±40%): la dimensione reale dipende dal contenuto");
+            ui.label(RichText::new(trf!("Spazio stimato output: ~{}", "Estimated output size: ~{}", est_output_str)).strong())
+                .on_hover_text(tr("Stima veloce dai formati (±40%): la dimensione reale dipende dal contenuto", "Quick estimate from the formats (±40%): the real size depends on the content"));
             if plan.total_input_bytes > 0 {
                 let ratio = plan.total_estimated_output_bytes as f64 / plan.total_input_bytes as f64;
-                ui.label(RichText::new(format!("({:.0}% del sorgente)", ratio * 100.0)).small());
+                ui.label(RichText::new(trf!("({:.0}% del sorgente)", "({:.0}% of source)", ratio * 100.0)).small());
             }
 
             if let Some(free_bytes) = plan.available_dest_space_bytes {
                 let free_str = format_bytes(free_bytes);
                 if plan.total_estimated_output_bytes > free_bytes {
-                    ui.colored_label(Color32::RED, RichText::new(format!("✖ Spazio insufficiente (libero: {})", free_str)).strong());
+                    ui.colored_label(Color32::RED, RichText::new(trf!("✖ Spazio insufficiente (libero: {})", "✖ Not enough space (free: {})", free_str)).strong());
                 } else {
-                    ui.colored_label(Color32::GREEN, RichText::new(format!("✔ Spazio libero: {}", free_str)).strong());
+                    ui.colored_label(Color32::GREEN, RichText::new(trf!("✔ Spazio libero: {}", "✔ Free space: {}", free_str)).strong());
                 }
             }
         });
@@ -896,7 +923,7 @@ fn render_summary_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
 fn render_cmd_preview_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
     crate::ui::widgets::card(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
-            crate::ui::widgets::section_title(ui, "Anteprima comando FFmpeg");
+            crate::ui::widgets::section_title(ui, tr("Anteprima comando FFmpeg", "FFmpeg command preview"));
             if app.settings.gpu_enabled {
                 ui.colored_label(Color32::from_rgb(100, 220, 150), RichText::new("⚡ GPU").small().strong());
             }
@@ -923,7 +950,7 @@ fn render_cmd_preview_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                 AudioRule::EncodeFirstCopyRest { codec_id, .. } => codec_id.as_str(),
             };
             let auto_note = if matches!(prof.video_quality, QualityMode::Auto(_)) || prof.audio_quality == AudioQualityMode::Auto {
-                "   # qualità Auto: calcolata per ogni file"
+                tr("   # qualità Auto: calcolata per ogni file", "   # Auto quality: computed for each file")
             } else {
                 ""
             };
@@ -964,50 +991,51 @@ fn render_cmd_preview_section(ui: &mut egui::Ui, app: &mut FfGuiApp) {
 // ---------------------------------------------------------------------------
 fn render_execution_controls(ui: &mut egui::Ui, app: &mut FfGuiApp) {
     crate::ui::widgets::card(ui, |ui| {
-        crate::ui::widgets::section_title(ui, "Esecuzione");
+        crate::ui::widgets::section_title(ui, tr("Esecuzione", "Execution"));
         ui.add_space(4.0);
 
         egui::Grid::new("batch_exec_grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-            ui.label("File in parallelo");
+            ui.label(tr("File in parallelo", "Files in parallel"));
             ui.add(egui::Slider::new(&mut app.settings.parallel_jobs, 1..=8));
             ui.end_row();
-            ui.label("Sessioni GPU al massimo");
+            ui.label(tr("Sessioni GPU al massimo", "Max GPU sessions"));
             ui.add(egui::Slider::new(&mut app.settings.max_gpu_sessions, 1..=4));
             ui.end_row();
         });
 
         ui.add_space(2.0);
         ui.horizontal_wrapped(|ui| {
-            ui.label("Se un file fallisce:");
-            ui.selectable_value(&mut app.batch_settings.run.on_error, OnErrorPolicy::Continue, "Continua");
-            ui.selectable_value(&mut app.batch_settings.run.on_error, OnErrorPolicy::Stop, "Interrompi");
+            ui.label(tr("Se un file fallisce:", "If a file fails:"));
+            ui.selectable_value(&mut app.batch_settings.run.on_error, OnErrorPolicy::Continue, tr("Continua", "Continue"));
+            ui.selectable_value(&mut app.batch_settings.run.on_error, OnErrorPolicy::Stop, tr("Interrompi", "Stop"));
         });
 
         ui.add_space(2.0);
-        ui.checkbox(&mut app.settings.auto_cpu_fallback, RichText::new("Fallback automatico su CPU se la codifica GPU fallisce").strong());
+        ui.checkbox(&mut app.settings.auto_cpu_fallback, RichText::new(tr("Fallback automatico su CPU se la codifica GPU fallisce", "Automatic fallback to CPU if GPU encoding fails")).strong());
 
         ui.add_space(2.0);
-        ui.checkbox(&mut app.batch_settings.run.verify_outputs, "Verifica ogni file prodotto (durata, tracce, integrità)")
-            .on_hover_text("Un file che non supera la verifica resta come .part e viene segnalato come errore");
-        ui.checkbox(&mut app.batch_settings.run.generate_report, "Crea file di log e di informazioni del batch")
-            .on_hover_text("Nella cartella di destinazione: ffgui_batch_<data>.log e ..._info.txt con, per ogni file, cosa è stato fatto e con quali parametri");
+        ui.checkbox(&mut app.batch_settings.run.verify_outputs, tr("Verifica ogni file prodotto (durata, tracce, integrità)", "Verify every produced file (duration, tracks, integrity)"))
+            .on_hover_text(tr("Un file che non supera la verifica resta come .part e viene segnalato come errore", "A file that fails verification stays as .part and is reported as an error"));
+        ui.checkbox(&mut app.batch_settings.run.generate_report, tr("Crea file di log e di informazioni del batch", "Create log and info files for the batch"))
+            .on_hover_text(tr("Nella cartella di destinazione: ffgui_batch_<data>.log e ..._info.txt con, per ogni file, cosa è stato fatto e con quali parametri",
+                "In the destination folder: ffgui_batch_<date>.log and ..._info.txt with, for each file, what was done and with which parameters"));
         ui.horizontal_wrapped(|ui| {
             use ffgui_core::verify::QualityCheck;
-            ui.label("Misura qualità video:");
+            ui.label(tr("Misura qualità video:", "Video quality measurement:"));
             let has_vmaf = ffgui_core::catalog::has_ffmpeg_filter("libvmaf");
             ui.selectable_value(&mut app.batch_settings.run.quality_check, QualityCheck::Off, "No");
-            ui.selectable_value(&mut app.batch_settings.run.quality_check, QualityCheck::Ssim, "SSIM (veloce)");
-            let vmaf_label = if has_vmaf { "VMAF (preciso)" } else { "VMAF (non disponibile: userà SSIM)" };
+            ui.selectable_value(&mut app.batch_settings.run.quality_check, QualityCheck::Ssim, tr("SSIM (veloce)", "SSIM (fast)"));
+            let vmaf_label = if has_vmaf { tr("VMAF (preciso)", "VMAF (accurate)") } else { tr("VMAF (non disponibile: userà SSIM)", "VMAF (not available: will use SSIM)") };
             ui.selectable_value(&mut app.batch_settings.run.quality_check, QualityCheck::Vmaf, vmaf_label);
         });
         if app.batch_settings.run.quality_check != ffgui_core::verify::QualityCheck::Off {
-            crate::ui::widgets::hint(ui, "Confronta ogni video con il sorgente dopo la conversione: allunga i tempi (circa +30-60%).");
+            crate::ui::widgets::hint(ui, tr("Confronta ogni video con il sorgente dopo la conversione: allunga i tempi (circa +30-60%).", "Compares each video with the source after conversion: it takes longer (about +30-60%)."));
         }
         ui.horizontal_wrapped(|ui| {
-            crate::ui::widgets::hint(ui, "Le stime di dimensione si tarano da sole confrontandole con i file reali.");
-            if ui.small_button("Azzera taratura").clicked() {
+            crate::ui::widgets::hint(ui, tr("Le stime di dimensione si tarano da sole confrontandole con i file reali.", "Size estimates calibrate themselves by comparing with real files."));
+            if ui.small_button(tr("Azzera taratura", "Reset calibration")).clicked() {
                 ffgui_core::calibration::reset();
-                app.set_toast("Taratura delle stime azzerata");
+                app.set_toast(tr("Taratura delle stime azzerata", "Estimate calibration reset"));
             }
         });
 
@@ -1018,13 +1046,13 @@ fn render_execution_controls(ui: &mut egui::Ui, app: &mut FfGuiApp) {
         // Big Action Buttons
         let has_plan = app.batch_plan_v2.as_ref().map(|p| !p.items.is_empty()).unwrap_or(false);
         ui.horizontal_wrapped(|ui| {
-            let start_btn = egui::Button::new(RichText::new("▶ Avvia Batch Adesso").color(Color32::GREEN).strong())
+            let start_btn = egui::Button::new(RichText::new(tr("▶ Avvia Batch Adesso", "▶ Start batch now")).color(Color32::GREEN).strong())
                 .min_size(egui::vec2(160.0, 32.0));
             if ui.add_enabled(has_plan && !app.is_running, start_btn).clicked() {
                 app.enqueue_batch_plan_v2(true);
             }
 
-            let queue_btn = egui::Button::new(RichText::new("➕ Aggiungi a Coda").color(Color32::from_rgb(100, 200, 255)).strong())
+            let queue_btn = egui::Button::new(RichText::new(tr("➕ Aggiungi a Coda", "➕ Add to queue")).color(Color32::from_rgb(100, 200, 255)).strong())
                 .min_size(egui::vec2(140.0, 32.0));
             if ui.add_enabled(has_plan, queue_btn).clicked() {
                 app.enqueue_batch_plan_v2(false);
@@ -1042,24 +1070,24 @@ fn render_batch_presets(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
     }
     let list = app.batch_presets.clone().unwrap_or_default();
     ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new("I miei preset:").strong());
+        ui.label(RichText::new(tr("I miei preset:", "My presets:")).strong());
         if list.is_empty() {
-            ui.label(RichText::new("nessuno salvato").small().weak());
+            ui.label(RichText::new(tr("nessuno salvato", "none saved")).small().weak());
         }
         for name in &list {
             let resp = ui
                 .button(name)
-                .on_hover_text("Carica queste regole (le cartelle restano quelle scelte). Clic destro per eliminare");
+                .on_hover_text(tr("Carica queste regole (le cartelle restano quelle scelte). Clic destro per eliminare", "Load these rules (the folders stay as chosen). Right click to delete"));
             if resp.clicked() {
                 if let Some(p) = Storage::load_batch_preset(name) {
                     p.apply_to(&mut app.batch_settings);
                     app.batch_preset_name = name.clone();
-                    app.set_toast(format!("Preset «{}» caricato", name));
+                    app.set_toast(trf!("Preset «{}» caricato", "Preset “{}” loaded", name));
                     changed = true;
                 }
             }
             resp.context_menu(|ui| {
-                if ui.button("🗑 Elimina").clicked() {
+                if ui.button(tr("🗑 Elimina", "🗑 Delete")).clicked() {
                     let _ = Storage::delete_batch_preset(name);
                     app.batch_presets = None;
                     ui.close_menu();
@@ -1068,20 +1096,20 @@ fn render_batch_presets(ui: &mut egui::Ui, app: &mut FfGuiApp) -> bool {
         }
     });
     ui.horizontal_wrapped(|ui| {
-        ui.add(egui::TextEdit::singleline(&mut app.batch_preset_name).hint_text("nome del preset").desired_width(180.0));
+        ui.add(egui::TextEdit::singleline(&mut app.batch_preset_name).hint_text(tr("nome del preset", "preset name")).desired_width(180.0));
         let can_save = !app.batch_preset_name.trim().is_empty();
         if ui
-            .add_enabled(can_save, egui::Button::new("💾 Salva regole come preset"))
-            .on_hover_text("Salva regole per tipo, opzioni avanzate, ambito, nomi dei file e opzioni di esecuzione")
+            .add_enabled(can_save, egui::Button::new(tr("💾 Salva regole come preset", "💾 Save rules as preset")))
+            .on_hover_text(tr("Salva regole per tipo, opzioni avanzate, ambito, nomi dei file e opzioni di esecuzione", "Save rules by type, advanced options, scope, file names and execution options"))
             .clicked()
         {
             let preset = ffgui_core::batch::BatchPreset::from_settings(&app.batch_preset_name, &app.batch_settings);
             match Storage::save_batch_preset(&preset) {
                 Ok(()) => {
-                    app.set_toast(format!("Preset «{}» salvato", preset.name));
+                    app.set_toast(trf!("Preset «{}» salvato", "Preset “{}” saved", preset.name));
                     app.batch_presets = None;
                 }
-                Err(e) => app.set_toast(format!("Salvataggio non riuscito: {}", e)),
+                Err(e) => app.set_toast(trf!("Salvataggio non riuscito: {}", "Save failed: {}", e)),
             }
         }
     });

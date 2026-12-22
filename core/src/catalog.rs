@@ -6,6 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
+use crate::trf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -170,11 +171,12 @@ impl CodecDef {
         let mut ids = HashSet::new();
         for param in &self.params {
             if !ids.insert(&param.id) {
-                return Err(format!("Parametro duplicato '{}' nel codec '{}'", param.id, self.id));
+                return Err(trf!("Parametro duplicato '{}' nel codec '{}'", "Duplicate parameter '{}' in codec '{}'", param.id, self.id));
             }
             if !param.flag.is_empty() && !param.flag.starts_with('-') {
-                return Err(format!(
+                return Err(trf!(
                     "Il flag '{}' del parametro '{}' nel codec '{}' deve iniziare con '-'",
+                    "The flag '{}' of parameter '{}' in codec '{}' must start with '-'",
                     param.flag, param.id, self.id
                 ));
             }
@@ -184,16 +186,18 @@ impl CodecDef {
                         if let Some(num) = def.as_f64() {
                             if let Some(min) = param.min {
                                 if num < min {
-                                    return Err(format!(
+                                    return Err(trf!(
                                         "Default {} inferiore al minimo {} per '{}' in '{}'",
+                                        "Default {} below minimum {} for '{}' in '{}'",
                                         num, min, param.id, self.id
                                     ));
                                 }
                             }
                             if let Some(max) = param.max {
                                 if num > max {
-                                    return Err(format!(
+                                    return Err(trf!(
                                         "Default {} superiore al massimo {} per '{}' in '{}'",
+                                        "Default {} above maximum {} for '{}' in '{}'",
                                         num, max, param.id, self.id
                                     ));
                                 }
@@ -204,8 +208,9 @@ impl CodecDef {
                         if let Some(s) = def.as_str() {
                             if let Some(ref ch) = param.choices {
                                 if !ch.iter().any(|c| c == s) {
-                                    return Err(format!(
+                                    return Err(trf!(
                                         "Default '{}' non è tra le scelte per '{}' in '{}'",
+                                        "Default '{}' is not among the choices for '{}' in '{}'",
                                         s, param.id, self.id
                                     ));
                                 }
@@ -218,7 +223,7 @@ impl CodecDef {
         }
 
         if self.containers.is_empty() {
-            return Err(format!("Il codec '{}' non ha specificato nessun contenitore supportato", self.id));
+            return Err(trf!("Il codec '{}' non ha specificato nessun contenitore supportato", "Codec '{}' does not specify any supported container", self.id));
         }
 
         Ok(())

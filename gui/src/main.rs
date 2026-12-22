@@ -3,10 +3,15 @@ mod ui;
 
 use app::{FfGuiApp, MainTab};
 use eframe::egui;
+use ffgui_core::i18n::tr;
+use ffgui_core::trf;
 use std::path::PathBuf;
 use std::time::Duration;
 
 fn main() -> eframe::Result<()> {
+    // Prima di tutto la lingua: vale anche per il processo NVIDIA e per i messaggi d'avvio.
+    let language = ffgui_core::storage::Storage::load_settings().ui_language;
+    ffgui_core::i18n::set_english(ui::i18n::Lang::from_setting(&language) == ui::i18n::Lang::En);
     // Il programma lancia sé stesso come processo separato per l'upscaling NVIDIA.
     if let Some(code) = ffgui_core::nvvsr::run_worker_if_requested() {
         std::process::exit(code);
@@ -18,7 +23,7 @@ fn main() -> eframe::Result<()> {
             return Ok(());
         }
         Some("--help" | "-h") => {
-            println!("Uso: ffgui [FILE | CARTELLA]\n\nUn file si apre nella pagina Converti, una cartella nel Batch.");
+            println!("{}", tr("Uso: ffgui [FILE | CARTELLA]\n\nUn file si apre nella pagina Converti, una cartella nel Batch.", "Usage: ffgui [FILE | FOLDER]\n\nA file opens in the Convert page, a folder in Batch."));
             return Ok(());
         }
         _ => {}
@@ -31,7 +36,7 @@ fn main() -> eframe::Result<()> {
     let first = if forced_wgpu { eframe::Renderer::Wgpu } else { eframe::Renderer::Glow };
     match run(first, files.clone()) {
         Err(e) if first == eframe::Renderer::Glow => {
-            eprintln!("OpenGL non disponibile ({e}); riprovo con wgpu (Direct3D/Vulkan)…");
+            eprintln!("{}", trf!("OpenGL non disponibile ({e}); riprovo con wgpu (Direct3D/Vulkan)…", "OpenGL not available ({e}); retrying with wgpu (Direct3D/Vulkan)…"));
             run(eframe::Renderer::Wgpu, files)
         }
         other => other,

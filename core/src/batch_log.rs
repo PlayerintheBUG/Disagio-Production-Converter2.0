@@ -4,6 +4,7 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use crate::trf;
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BatchLog {
@@ -81,8 +82,9 @@ impl BatchLog {
             log_path: dir.join(format!("ffgui_batch_{}.log", stamp)),
             info_path: dir.join(format!("ffgui_batch_{}_info.txt", stamp)),
         };
-        let head = format!(
+        let head = trf!(
             "ffgui {} — batch avviato il {} ({} file)\n",
+            "ffgui {} — batch started on {} ({} files)\n",
             env!("CARGO_PKG_VERSION"),
             now_string(),
             total_files
@@ -90,7 +92,7 @@ impl BatchLog {
         std::fs::write(&log.log_path, &head)?;
         std::fs::write(
             &log.info_path,
-            format!("{}Per ogni file: cosa è stato fatto e con quali parametri.\n\n", head),
+            trf!("{}Per ogni file: cosa è stato fatto e con quali parametri.\n\n", "{}For each file: what was done and with which parameters.\n\n", head),
         )?;
         Ok(log)
     }
@@ -115,40 +117,41 @@ impl BatchLog {
     pub fn record(&self, r: &FileRecord) {
         let mut b = String::new();
         b.push_str(&format!("=== {} ===\n", r.input.display()));
-        b.push_str(&format!("Esito:      {}\n", r.status));
-        b.push_str(&format!("Uscita:     {}\n", r.output.display()));
+        b.push_str(&trf!("Esito:      {}\n", "Result:     {}\n", r.status));
+        b.push_str(&trf!("Uscita:     {}\n", "Output:     {}\n", r.output.display()));
         if let Some(d) = r.duration_s {
-            b.push_str(&format!("Durata:     {}\n", hms(d)));
+            b.push_str(&trf!("Durata:     {}\n", "Duration:   {}\n", hms(d)));
         }
         let ratio = if r.input_bytes > 0 && r.output_bytes > 0 {
             format!(" ({:+.0}%)", (r.output_bytes as f64 / r.input_bytes as f64 - 1.0) * 100.0)
         } else {
             String::new()
         };
-        b.push_str(&format!(
+        b.push_str(&trf!(
             "Dimensione: {} → {}{}\n",
+            "Size:       {} → {}{}\n",
             human_bytes(r.input_bytes),
             if r.ok { human_bytes(r.output_bytes) } else { "-".to_string() },
             if r.ok { ratio } else { String::new() }
         ));
         if let Some(e) = r.estimated_bytes {
-            b.push_str(&format!("Stima era:  {}\n", human_bytes(e)));
+            b.push_str(&trf!("Stima era:  {}\n", "Estimated:  {}\n", human_bytes(e)));
         }
-        b.push_str(&format!("Tempo:      {}\n", hms(r.elapsed_s)));
+        b.push_str(&trf!("Tempo:      {}\n", "Time:       {}\n", hms(r.elapsed_s)));
         for d in &r.details {
-            b.push_str(&format!("Parametri:  {}\n", d));
+            b.push_str(&trf!("Parametri:  {}\n", "Parameters: {}\n", d));
         }
         for w in &r.warnings {
-            b.push_str(&format!("Avviso:     {}\n", w));
+            b.push_str(&trf!("Avviso:     {}\n", "Warning:    {}\n", w));
         }
         if let Some(v) = &r.verification {
-            b.push_str(&format!("Verifica:   {}\n", v));
+            b.push_str(&trf!("Verifica:   {}\n", "Check:      {}\n", v));
         }
         if let Some(q) = &r.quality_score {
-            b.push_str(&format!("Qualità:    {}\n", q));
+            b.push_str(&trf!("Qualità:    {}\n", "Quality:    {}\n", q));
         }
         if !r.command.is_empty() {
-            b.push_str(&format!("Comando:    {}\n", r.command));
+            b.push_str(&trf!("Comando:    {}\n", "Command:    {}\n", r.command));
         }
         b.push('\n');
         Self::append(&self.info_path, &b);

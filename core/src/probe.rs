@@ -4,6 +4,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use thiserror::Error;
+use crate::i18n::tr;
+use crate::trf;
 
 #[derive(Error, Debug)]
 pub enum ProbeError {
@@ -24,18 +26,18 @@ impl ProbeError {
     pub fn message(&self) -> String {
         match self {
             Self::Io(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                "File non analizzato: manca ffprobe, che fa parte di FFmpeg.".to_string()
+                tr("File non analizzato: manca ffprobe, che fa parte di FFmpeg.", "File not analyzed: ffprobe, which comes with FFmpeg, is missing.").to_string()
             }
-            Self::Io(e) => format!("ffprobe non si avvia: {}", e),
+            Self::Io(e) => trf!("ffprobe non si avvia: {}", "ffprobe fails to start: {}", e),
             // ffprobe chiude con «percorso: motivo»: basta il motivo.
             Self::ProcessFailed(_, stderr) => {
                 let reason = stderr.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("");
                 let reason = reason.rsplit(": ").next().unwrap_or(reason);
-                format!("ffmpeg non riesce a leggere questo file: {}", reason)
+                trf!("ffmpeg non riesce a leggere questo file: {}", "ffmpeg cannot read this file: {}", reason)
             }
-            Self::Json(_) => "ffprobe ha dato una risposta che il programma non capisce.".to_string(),
+            Self::Json(_) => tr("ffprobe ha dato una risposta che il programma non capisce.", "ffprobe returned a response the program cannot understand.").to_string(),
             Self::TiledPhoto => {
-                "Questa foto è salvata a riquadri e il tuo ffmpeg non sa ricomporla: serve ffmpeg 7.1 o successivo.".to_string()
+                tr("Questa foto è salvata a riquadri e il tuo ffmpeg non sa ricomporla: serve ffmpeg 7.1 o successivo.", "This photo is saved in tiles and your ffmpeg cannot reassemble it: ffmpeg 7.1 or later is required.").to_string()
             }
         }
     }

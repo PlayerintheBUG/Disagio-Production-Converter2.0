@@ -2,6 +2,9 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::tr;
+use crate::trf;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum StreamKind {
@@ -251,7 +254,7 @@ pub fn subtitle_plan(src_codec: &str, out_ext: &str) -> SubtitlePlan {
         if copy_if.contains(&src_codec) {
             SubtitlePlan::Copy
         } else if bitmap {
-            SubtitlePlan::Skip(format!("sono immagini, non testo, e .{} non le accetta. Con MKV si conservano.", out_ext))
+            SubtitlePlan::Skip(trf!("sono immagini, non testo, e .{} non le accetta. Con MKV si conservano.", "they are images, not text, and .{} does not accept them. With MKV they are preserved.", out_ext))
         } else {
             SubtitlePlan::Encode(enc)
         }
@@ -269,7 +272,7 @@ pub fn subtitle_plan(src_codec: &str, out_ext: &str) -> SubtitlePlan {
         "srt" => target(&["subrip"], "srt"),
         "ass" | "ssa" => target(&["ass", "ssa"], "ass"),
         "vtt" => target(&["webvtt"], "webvtt"),
-        other => SubtitlePlan::Skip(format!("il formato .{} non supporta i sottotitoli", other)),
+        other => SubtitlePlan::Skip(trf!("il formato .{} non supporta i sottotitoli", "the .{} format does not support subtitles", other)),
     }
 }
 
@@ -383,10 +386,10 @@ impl LoudnessTarget {
 
     pub fn label(self) -> &'static str {
         match self {
-            LoudnessTarget::Off => "Nessuna",
-            LoudnessTarget::Streaming => "Streaming (-14 LUFS)",
-            LoudnessTarget::Podcast => "Podcast (-16 LUFS)",
-            LoudnessTarget::Broadcast => "TV / EBU R128 (-23 LUFS)",
+            LoudnessTarget::Off => tr("Nessuna", "None"),
+            LoudnessTarget::Streaming => tr("Streaming (-14 LUFS)", "Streaming (-14 LUFS)"),
+            LoudnessTarget::Podcast => tr("Podcast (-16 LUFS)", "Podcast (-16 LUFS)"),
+            LoudnessTarget::Broadcast => tr("TV / EBU R128 (-23 LUFS)", "TV / EBU R128 (-23 LUFS)"),
         }
     }
 }
@@ -472,7 +475,7 @@ pub fn apply_metadata_options(
         };
         st.input_index = job.output.extra_inputs.len();
         job.output.streams.push(st);
-        job.warnings.push(format!("Copertina incorporata: {}", cover.display()));
+        job.warnings.push(trf!("Copertina incorporata: {}", "Cover art embedded: {}", cover.display()));
     }
 }
 
@@ -539,21 +542,22 @@ pub fn apply_hdr(
             "setparams=color_primaries=bt2020:color_trc={}:colorspace=bt2020nc",
             trc
         ));
-        return Some(format!("{} conservato ({} a 10 bit con metadati BT.2020)", kind, id));
+        return Some(trf!("{} conservato ({} a 10 bit con metadati BT.2020)", "{} kept ({} at 10 bit with BT.2020 metadata)", kind, id));
     }
     let id = id.clone();
     if !crate::catalog::has_ffmpeg_filter("zscale") {
-        return Some(format!(
+        return Some(trf!(
             "⚠ sorgente {}: {} non può conservarlo e questo ffmpeg non ha zscale per convertirlo in SDR: i colori appariranno slavati",
+            "⚠ source {}: {} cannot keep it and this ffmpeg has no zscale to convert it to SDR: colors will look washed out",
             kind, id
         ));
     }
     // Il tone mapping va prima di ridimensionamenti e upload hardware.
     out_stream.filters.insert(0, TONEMAP_FILTER.to_string());
     if opts.hdr_mode == HdrMode::Keep {
-        Some(format!("{} convertito in SDR: {} non supporta i 10 bit", kind, id))
+        Some(trf!("{} convertito in SDR: {} non supporta i 10 bit", "{} converted to SDR: {} does not support 10 bit", kind, id))
     } else {
-        Some(format!("{} convertito in SDR (tone mapping) per {}", kind, id))
+        Some(trf!("{} convertito in SDR (tone mapping) per {}", "{} converted to SDR (tone mapping) for {}", kind, id))
     }
 }
 
@@ -575,13 +579,13 @@ pub fn keep_bit_depth(out_stream: &mut OutStream, src: &crate::probe::MediaStrea
         return None;
     }
     let Some(deep) = hdr_pix_fmt(id) else {
-        return Some(format!("Video da 10 a 8 bit: {} qui lavora a 8 bit (per i 10 bit scegli HEVC, AV1 o VP9)", id));
+        return Some(trf!("Video da 10 a 8 bit: {} qui lavora a 8 bit (per i 10 bit scegli HEVC, AV1 o VP9)", "Video reduced from 10 to 8 bit: {} works in 8-bit here (for 10-bit choose HEVC, AV1 or VP9)", id));
     };
     if chosen.is_some() && !auto {
         return None;
     }
     params.insert("pix_fmt".to_string(), serde_json::json!(deep));
-    Some("Video a 10 bit conservato".to_string())
+    Some(tr("Video a 10 bit conservato", "10-bit video kept").to_string())
 }
 
 /// La lingua della traccia è tra quelle indicate? (`ita,eng`; accetta anche `it`, `en`.)
@@ -742,8 +746,9 @@ impl JobTemplate {
         };
         let any_audio_match = streams.iter().any(|st| st.kind == StreamKind::Audio && audio_ok(st));
         if !any_audio_match && streams.iter().any(|st| st.kind == StreamKind::Audio) {
-            job.warnings.push(format!(
+            job.warnings.push(trf!(
                 "Nessuna traccia audio nelle lingue «{}»: tenute tutte",
+                "No audio tracks in these languages: “{}”. Keeping all of them",
                 self.options.audio_languages
             ));
         }
@@ -843,13 +848,14 @@ impl JobTemplate {
                                     id,
                                     HashMap::new(),
                                 ));
-                                job.warnings.push(format!(
+                                job.warnings.push(trf!(
                                     "Sottotitoli #{} convertiti da {} a {} (richiesto da .{})",
+                                    "Subtitles #{} converted from {} to {} (required by .{})",
                                     stream.index, src_codec, id, out_ext
                                 ));
                             }
                             SubtitlePlan::Skip(reason) => {
-                                job.warnings.push(format!("Sottotitoli #{} saltati: {}", stream.index, reason));
+                                job.warnings.push(trf!("Sottotitoli #{} saltati: {}", "Subtitles #{} skipped: {}", stream.index, reason));
                             }
                         }
                     }
@@ -888,8 +894,11 @@ impl JobTemplate {
             }
             if copied {
                 job.warnings.push(
-                    "Volume/downmix non applicati alle tracce audio copiate: scegli un codec audio per ricodificarle"
-                        .to_string(),
+                    tr(
+                        "Volume/downmix non applicati alle tracce audio copiate: scegli un codec audio per ricodificarle",
+                        "Volume/downmix not applied to copied audio tracks: choose an audio codec to re-encode them",
+                    )
+                    .to_string(),
                 );
             }
         }

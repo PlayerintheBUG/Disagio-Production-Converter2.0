@@ -14,6 +14,7 @@ pub mod components;
 pub mod containers;
 pub mod engines;
 pub mod ffmpeg_status;
+pub mod i18n;
 pub mod naming;
 pub mod nvvsr;
 pub mod upscaler;

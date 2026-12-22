@@ -28,6 +28,9 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::tr;
+use crate::trf;
+
 /// Argomento che trasforma l'eseguibile nel processo di elaborazione.
 pub const WORKER_ARG: &str = "--nvidia-vsr-worker";
 
@@ -227,8 +230,9 @@ const EFFECTS_LIB: &str = "NVVideoEffects.dll";
 
 fn open_library(path: &Path) -> Result<libloading::Library, String> {
     let err = |e: libloading::Error| {
-        format!(
+        trf!(
             "impossibile caricare {}: {}",
+            "cannot load {}: {}",
             path.file_name().unwrap_or_default().to_string_lossy(),
             e
         )
@@ -262,13 +266,13 @@ impl Api {
             libs.push(lib);
         }
         let (Some(image), Some(effects)) = (image, effects) else {
-            return Err("librerie NVIDIA incomplete".into());
+            return Err(tr("librerie NVIDIA incomplete", "incomplete NVIDIA libraries").into());
         };
         /// SAFETY: `T` deve essere il tipo della funzione dichiarato negli header.
         unsafe fn sym<T: Copy>(lib: &libloading::Library, name: &str) -> Result<T, String> {
             lib.get::<T>(name.as_bytes())
                 .map(|s| *s)
-                .map_err(|e| format!("funzione {} non trovata: {}", name, e))
+                .map_err(|e| trf!("funzione {} non trovata: {}", "function {} not found: {}", name, e))
         }
         // SAFETY: firme prese dagli header pubblici della stessa versione dell'SDK.
         unsafe {
@@ -307,18 +311,18 @@ impl Api {
                 CStr::from_ptr(p).to_string_lossy().into_owned()
             }
         };
-        Err(format!("{}: {} (codice {})", what, raw, status))
+        Err(trf!("{}: {} (codice {})", "{}: {} (code {})", what, raw, status))
     }
 }
 
 /// Spiegazione degli errori che dipendono dal computer dell'utente.
 fn explain(status: Status) -> Option<&'static str> {
     Some(match status {
-        -16 => "risoluzione non ammessa dal modello NVIDIA: prova un ingrandimento diverso",
-        -17 | -309 => "scheda video non supportata: serve una NVIDIA RTX (serie 20 o successiva)",
-        -19 | -135 => "driver NVIDIA troppo vecchio: aggiornalo (Linux 570.190 o successivo, Windows 570.65 o successivo)",
-        -3 | -102 => "memoria video insufficiente: chiudi altri programmi o scegli un ingrandimento minore",
-        -127 => "CUDA non disponibile: controlla che il driver NVIDIA sia installato e funzionante",
+        -16 => tr("risoluzione non ammessa dal modello NVIDIA: prova un ingrandimento diverso", "resolution not allowed by the NVIDIA model: try a different upscale"),
+        -17 | -309 => tr("scheda video non supportata: serve una NVIDIA RTX (serie 20 o successiva)", "unsupported GPU: an NVIDIA RTX (20 series or newer) is required"),
+        -19 | -135 => tr("driver NVIDIA troppo vecchio: aggiornalo (Linux 570.190 o successivo, Windows 570.65 o successivo)", "NVIDIA driver too old: update it (Linux 570.190 or newer, Windows 570.65 or newer)"),
+        -3 | -102 => tr("memoria video insufficiente: chiudi altri programmi o scegli un ingrandimento minore", "not enough video memory: close other programs or choose a smaller upscale"),
+        -127 => tr("CUDA non disponibile: controlla che il driver NVIDIA sia installato e funzionante", "CUDA not available: check that the NVIDIA driver is installed and working"),
         _ => return None,
     })
 }
@@ -358,8 +362,8 @@ impl Model {
         let name = |s: &str| CString::new(s).map_err(|e| e.to_string());
         // SAFETY: puntatori validi per tutta la chiamata, come da header.
         unsafe {
-            api.check("creazione del modello", (api.create)(name("VideoSuperRes")?.as_ptr(), &mut effect))?;
-            api.check("apertura della scheda video", (api.stream_create)(&mut stream))?;
+            api.check(tr("creazione del modello", "creating the model"), (api.create)(name("VideoSuperRes")?.as_ptr(), &mut effect))?;
+            api.check(tr("apertura della scheda video", "opening the GPU"), (api.stream_create)(&mut stream))?;
         }
         let matrix = match job.matrix {
             Matrix::Bt601 => CS_601,
@@ -377,7 +381,7 @@ impl Model {
             };
             // SAFETY: `im` è vuota, come richiede NvCVImage_Alloc.
             let st = unsafe { (api.alloc)(&mut *im, w, h, format, kind, layout, MEM_GPU, 0) };
-            api.check("memoria sulla scheda video", st)?;
+            api.check(tr("memoria sulla scheda video", "GPU memory"), st)?;
             im.colorspace = colorspace;
             Ok(im)
         };
@@ -404,12 +408,12 @@ impl Model {
         // finché vive il modello.
         unsafe {
             let e = model.effect;
-            api.check("formato dei colori", (api.set_u32)(e, name("ImageEncodingMode")?.as_ptr(), job.ten_bit as u32))?;
-            api.check("immagine in ingresso", (api.set_image)(e, name("SrcImage0")?.as_ptr(), &mut *model.rgb_in))?;
-            api.check("immagine in uscita", (api.set_image)(e, name("DstImage0")?.as_ptr(), &mut *model.rgb_out))?;
-            api.check("flusso CUDA", (api.set_stream)(e, name("CudaStream")?.as_ptr(), model.stream))?;
-            api.check("livello di qualità", (api.set_u32)(e, name("QualityLevel")?.as_ptr(), job.quality))?;
-            api.check("caricamento del modello", (api.load)(e))?;
+            api.check(tr("formato dei colori", "color format"), (api.set_u32)(e, name("ImageEncodingMode")?.as_ptr(), job.ten_bit as u32))?;
+            api.check(tr("immagine in ingresso", "input image"), (api.set_image)(e, name("SrcImage0")?.as_ptr(), &mut *model.rgb_in))?;
+            api.check(tr("immagine in uscita", "output image"), (api.set_image)(e, name("DstImage0")?.as_ptr(), &mut *model.rgb_out))?;
+            api.check(tr("flusso CUDA", "CUDA stream"), (api.set_stream)(e, name("CudaStream")?.as_ptr(), model.stream))?;
+            api.check(tr("livello di qualità", "quality level"), (api.set_u32)(e, name("QualityLevel")?.as_ptr(), job.quality))?;
+            api.check(tr("caricamento del modello", "loading the model"), (api.load)(e))?;
         }
         Ok(model)
     }
@@ -424,9 +428,9 @@ impl Model {
         };
         // SAFETY: `image` è vuota; allineamento 1 = nessuno spazio tra le righe.
         let st = unsafe { (self.api.alloc)(&mut image, width, height, format, kind, layout, MEM_CPU_PINNED, 1) };
-        self.api.check("memoria di sistema", st)?;
+        self.api.check(tr("memoria di sistema", "system memory"), st)?;
         if image.pixels.is_null() || (image.buffer_bytes as usize) < len {
-            return Err("la libreria NVIDIA ha allocato un fotogramma di dimensione inattesa".into());
+            return Err(tr("la libreria NVIDIA ha allocato un fotogramma di dimensione inattesa", "the NVIDIA library allocated a frame of unexpected size").into());
         }
         Ok(HostFrame { image, len })
     }
@@ -443,17 +447,17 @@ impl Model {
         // fotogrammi restano in nostro possesso fino alla sincronizzazione.
         unsafe {
             if self.ten_bit {
-                api.check("invio alla scheda", (api.transfer)(&input.image, &mut *self.rgb_in, 1.0, st, &mut *self.scratch))?;
-                api.check("elaborazione", (api.run)(self.effect, 0))?;
-                api.check("lettura dalla scheda", (api.transfer)(&*self.rgb_out, &mut output.image, 1.0, st, &mut *self.scratch))?;
+                api.check(tr("invio alla scheda", "sending to the GPU"), (api.transfer)(&input.image, &mut *self.rgb_in, 1.0, st, &mut *self.scratch))?;
+                api.check(tr("elaborazione", "processing"), (api.run)(self.effect, 0))?;
+                api.check(tr("lettura dalla scheda", "reading from the GPU"), (api.transfer)(&*self.rgb_out, &mut output.image, 1.0, st, &mut *self.scratch))?;
             } else {
-                api.check("invio alla scheda", (api.transfer)(&input.image, &mut *self.yuv_in, 1.0, st, std::ptr::null_mut()))?;
-                api.check("conversione colori", (api.transfer)(&*self.yuv_in, &mut *self.rgb_in, 1.0, st, &mut *self.scratch))?;
-                api.check("elaborazione", (api.run)(self.effect, 0))?;
-                api.check("conversione colori", (api.transfer)(&*self.rgb_out, &mut *self.yuv_out, 1.0, st, &mut *self.scratch))?;
-                api.check("lettura dalla scheda", (api.transfer)(&*self.yuv_out, &mut output.image, 1.0, st, std::ptr::null_mut()))?;
+                api.check(tr("invio alla scheda", "sending to the GPU"), (api.transfer)(&input.image, &mut *self.yuv_in, 1.0, st, std::ptr::null_mut()))?;
+                api.check(tr("conversione colori", "color conversion"), (api.transfer)(&*self.yuv_in, &mut *self.rgb_in, 1.0, st, &mut *self.scratch))?;
+                api.check(tr("elaborazione", "processing"), (api.run)(self.effect, 0))?;
+                api.check(tr("conversione colori", "color conversion"), (api.transfer)(&*self.rgb_out, &mut *self.yuv_out, 1.0, st, &mut *self.scratch))?;
+                api.check(tr("lettura dalla scheda", "reading from the GPU"), (api.transfer)(&*self.yuv_out, &mut output.image, 1.0, st, std::ptr::null_mut()))?;
             }
-            api.check("sincronizzazione", (api.stream_sync)(st))
+            api.check(tr("sincronizzazione", "synchronization"), (api.stream_sync)(st))
         }
     }
 }
@@ -493,11 +497,11 @@ fn enlarge_pipe(fd: &impl std::os::fd::AsRawFd) {
 }
 
 fn spawn(cmdline: &[String], stdin: Stdio, stdout: Stdio) -> Result<Child, String> {
-    let (program, args) = cmdline.split_first().ok_or("comando vuoto")?;
+    let (program, args) = cmdline.split_first().ok_or(tr("comando vuoto", "empty command"))?;
     let mut cmd = Command::new(program);
     cmd.args(args).stdin(stdin).stdout(stdout).stderr(Stdio::inherit());
     crate::hide_console_window(&mut cmd);
-    cmd.spawn().map_err(|e| format!("avvio di {}: {}", program, e))
+    cmd.spawn().map_err(|e| trf!("avvio di {}: {}", "failed to start {}: {}", program, e))
 }
 
 /// Punto d'ingresso del processo di elaborazione: se gli argomenti lo chiedono
@@ -510,8 +514,8 @@ pub fn run_worker_if_requested() -> Option<i32> {
     let result = args
         .next()
         .and_then(|a| a.into_string().ok())
-        .ok_or_else(|| "manca la descrizione del lavoro".to_string())
-        .and_then(|j| serde_json::from_str::<VsrJob>(&j).map_err(|e| format!("lavoro non valido: {}", e)))
+        .ok_or_else(|| tr("manca la descrizione del lavoro", "missing job description").to_string())
+        .and_then(|j| serde_json::from_str::<VsrJob>(&j).map_err(|e| trf!("lavoro non valido: {}", "invalid job: {}", e)))
         .and_then(|job| run_job(&job));
     Some(match result {
         Ok(()) => 0,
@@ -585,7 +589,10 @@ fn run_job(job: &VsrJob) -> Result<(), String> {
     })?;
     let secs = start.elapsed().as_secs_f64();
     report(done, job.fps, secs, true);
-    eprintln!("{} fotogrammi in {:.1} s ({:.0} al secondo)", done, secs, done as f64 / secs.max(0.001));
+    eprintln!(
+        "{}",
+        trf!("{} fotogrammi in {:.1} s ({:.0} al secondo)", "{} frames in {:.1} s ({:.0} per second)", done, secs, done as f64 / secs.max(0.001))
+    );
     Ok(())
 }
 
@@ -618,8 +625,8 @@ fn pump<F: Frame>(
             return Err(e);
         }
     };
-    let mut frames_in = dec.stdout.take().ok_or("uscita del decodificatore non disponibile")?;
-    let mut frames_out = encoder.stdin.take().ok_or("ingresso del codificatore non disponibile")?;
+    let mut frames_in = dec.stdout.take().ok_or(tr("uscita del decodificatore non disponibile", "decoder output unavailable"))?;
+    let mut frames_out = encoder.stdin.take().ok_or(tr("ingresso del codificatore non disponibile", "encoder input unavailable"))?;
     if let Ok(mut lock) = decoder.lock() {
         *lock = Some(dec);
     }
@@ -693,9 +700,9 @@ fn pump<F: Frame>(
     let read_result = reader.join().unwrap_or(Ok(()));
     let decoder_status = decoder
         .lock()
-        .map_err(|_| "stato del decodificatore non disponibile".to_string())?
+        .map_err(|_| tr("stato del decodificatore non disponibile", "decoder state unavailable").to_string())?
         .take()
-        .ok_or("stato del decodificatore non disponibile")?
+        .ok_or(tr("stato del decodificatore non disponibile", "decoder state unavailable"))?
         .wait()
         .map_err(|e| e.to_string())?;
 
@@ -703,21 +710,21 @@ fn pump<F: Frame>(
         return Err(e);
     }
     if cancelled.load(Ordering::SeqCst) {
-        return Err("elaborazione annullata".into());
+        return Err(tr("elaborazione annullata", "processing cancelled").into());
     }
     if !encoder_status.success() {
-        return Err("la codifica del video non è riuscita: controlla i messaggi di ffmpeg qui sopra".into());
+        return Err(tr("la codifica del video non è riuscita: controlla i messaggi di ffmpeg qui sopra", "video encoding failed: check the ffmpeg messages above").into());
     }
-    let written = write_result.map_err(|e| format!("scrittura verso ffmpeg: {}", e))?;
-    read_result.map_err(|e| format!("lettura da ffmpeg: {}", e))?;
+    let written = write_result.map_err(|e| trf!("scrittura verso ffmpeg: {}", "write to ffmpeg: {}", e))?;
+    read_result.map_err(|e| trf!("lettura da ffmpeg: {}", "read from ffmpeg: {}", e))?;
     if done == 0 {
-        return Err("ffmpeg non ha prodotto nessun fotogramma dal video sorgente".into());
+        return Err(tr("ffmpeg non ha prodotto nessun fotogramma dal video sorgente", "ffmpeg produced no frames from the source video").into());
     }
     if written != done {
-        return Err(format!("scritti solo {} fotogrammi su {}: il risultato è incompleto", written, done));
+        return Err(trf!("scritti solo {} fotogrammi su {}: il risultato è incompleto", "only {} frames written out of {}: the result is incomplete", written, done));
     }
     if !decoder_status.success() {
-        return Err("la lettura del video sorgente si è interrotta prima della fine: il risultato è incompleto".into());
+        return Err(tr("la lettura del video sorgente si è interrotta prima della fine: il risultato è incompleto", "reading the source video stopped before the end: the result is incomplete").into());
     }
     Ok(written)
 }

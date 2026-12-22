@@ -20,6 +20,7 @@ use crate::builder::CommandBuilder;
 use crate::catalog::Catalog;
 use crate::model::{CodecConfig, Job, StreamKind};
 use crate::probe::MediaStream;
+use crate::trf;
 
 pub const INPUT_PLACEHOLDER: &str = "{INPUT}";
 
@@ -66,7 +67,7 @@ fn shorten_tiles(filter: &str) -> String {
     let short = filter.split_once("xstack=inputs=").and_then(|(_, rest)| {
         let (count, rest) = rest.split_once(':')?;
         let (_, after) = rest.split_once(',')?;
-        Some(format!("[{} riquadri]xstack,{}", count, after))
+        Some(trf!("[{} riquadri]xstack,{}", "[{} tiles]xstack,{}", count, after))
     });
     short.unwrap_or_else(|| filter.to_string())
 }

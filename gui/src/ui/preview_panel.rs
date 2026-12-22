@@ -3,6 +3,7 @@ use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{self, Color32, RichText};
 use ffgui_core::builder::CommandBuilder;
 use ffgui_core::cmdview::{build_compact, part_path, CompactCommand, InputSummary, TokenKind};
+use ffgui_core::i18n::tr;
 use ffgui_core::runner::Runner;
 use ffgui_core::size_estimator::{estimate_job_size, EstimatedSize};
 use ffgui_core::validate::validate_job;
@@ -129,7 +130,7 @@ pub fn command_line(ui: &mut egui::Ui, app: &mut FfGuiApp, width: f32) {
     }
     ui.label(RichText::new("$").monospace().color(Color32::from_rgb(120, 125, 135)));
     let Some(sh) = shown else {
-        ui.label(RichText::new("ffmpeg  (apri un file: il comando si costruisce mentre scegli)").monospace().weak());
+        ui.label(RichText::new(tr("ffmpeg  (apri un file: il comando si costruisce mentre scegli)", "ffmpeg  (open a file: the command is built as you choose)")).monospace().weak());
         return;
     };
     let mut layout = match app.cmd_view_mode {
@@ -148,15 +149,15 @@ pub fn command_line(ui: &mut egui::Ui, app: &mut FfGuiApp, width: f32) {
     let mut notes: Vec<&str> = Vec::new();
     match app.cmd_view_mode {
         CmdViewMode::Compact => {
-            notes.push("{INPUT} e {OUTPUT} sono i file scelti. Durante la conversione si scrive su un file .part e si aggiungono log e avanzamento (vista «Esatto»).");
+            notes.push(tr("{INPUT} e {OUTPUT} sono i file scelti. Durante la conversione si scrive su un file .part e si aggiungono log e avanzamento (vista «Esatto»).", "{INPUT} and {OUTPUT} are the chosen files. During conversion it writes to a .part file and adds log and progress (“Exact” view)."));
             if sh.compact.map_hidden {
-                notes.push("-map omesso: coincide con la scelta automatica di ffmpeg.");
+                notes.push(tr("-map omesso: coincide con la scelta automatica di ffmpeg.", "-map omitted: it matches ffmpeg's automatic choice."));
             }
             if sh.compact.kept_specifiers {
-                notes.push("Indici delle tracce mantenuti: ci sono più tracce dello stesso tipo.");
+                notes.push(tr("Indici delle tracce mantenuti: ci sono più tracce dello stesso tipo.", "Track indices kept: there are multiple tracks of the same type."));
             }
         }
-        CmdViewMode::Exact => notes.push("Esattamente ciò che viene eseguito; il file .part viene rinominato a fine lavoro."),
+        CmdViewMode::Exact => notes.push(tr("Esattamente ciò che viene eseguito; il file .part viene rinominato a fine lavoro.", "Exactly what is executed; the .part file is renamed at the end of the job.")),
     }
     let full = match app.cmd_view_mode {
         CmdViewMode::Compact => sh.compact.to_text(),
@@ -176,17 +177,17 @@ pub fn command_bar_actions(ui: &mut egui::Ui, app: &mut FfGuiApp) {
         return;
     };
     let (text, tip) = match app.cmd_view_mode {
-        CmdViewMode::Compact => (sh.compact.to_shell(&sh.input, &sh.output), "Copia il comando con i percorsi reali, pronto per il terminale"),
-        CmdViewMode::Exact => (sh.exact.clone(), "Copia il comando esatto, come lo esegue DPC"),
+        CmdViewMode::Compact => (sh.compact.to_shell(&sh.input, &sh.output), tr("Copia il comando con i percorsi reali, pronto per il terminale", "Copy the command with real paths, ready for the terminal")),
+        CmdViewMode::Exact => (sh.exact.clone(), tr("Copia il comando esatto, come lo esegue DPC", "Copy the exact command, as DPC executes it")),
     };
-    if ui.button("📋 Copia").on_hover_text(tip).clicked() {
+    if ui.button(tr("📋 Copia", "📋 Copy")).on_hover_text(tip).clicked() {
         ui.ctx().copy_text(text);
-        app.set_toast("Comando copiato");
+        app.set_toast(tr("Comando copiato", "Command copied"));
     }
     let exact = app.cmd_view_mode == CmdViewMode::Exact;
     if ui
-        .selectable_label(exact, "Esatto")
-        .on_hover_text("Mostra il comando esattamente come lo esegue DPC (file .part, avanzamento)")
+        .selectable_label(exact, tr("Esatto", "Exact"))
+        .on_hover_text(tr("Mostra il comando esattamente come lo esegue DPC (file .part, avanzamento)", "Show the command exactly as DPC executes it (.part file, progress)"))
         .clicked()
     {
         app.cmd_view_mode = if exact { CmdViewMode::Compact } else { CmdViewMode::Exact };

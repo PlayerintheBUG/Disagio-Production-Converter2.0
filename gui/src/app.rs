@@ -8,12 +8,14 @@ use ffgui_core::batch::{
 use ffgui_core::builder::CommandBuilder;
 use ffgui_core::catalog::Catalog;
 use ffgui_core::ffmpeg_status::FfmpegStatus;
+use ffgui_core::i18n::tr;
 use ffgui_core::model::{CodecConfig, Job, OutStream, StreamKind};
 use ffgui_core::naming;
 use ffgui_core::probe::{MediaStream, ProbeResult};
 use ffgui_core::queue::{JobQueue, StepKind, StepStatus, TranscribeJob};
 use ffgui_core::runner::{Event, ProcessController, Runner};
 use ffgui_core::storage::{AppSettings, Storage, UserPreset};
+use ffgui_core::trf;
 use ffgui_core::validate::validate_job;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -499,10 +501,10 @@ impl FfGuiApp {
         } else if first.is_file() {
             self.open_file(first);
             if count > 1 {
-                self.set_toast(format!("Aperto il primo di {} file: per convertirne molti insieme usa il Batch", count));
+                self.set_toast(trf!("Aperto il primo di {} file: per convertirne molti insieme usa il Batch", "Opened the first of {} files: use Batch to convert many together", count));
             }
         } else {
-            self.set_toast(format!("File non trovato: {}", first.display()));
+            self.set_toast(trf!("File non trovato: {}", "File not found: {}", first.display()));
         }
     }
 
@@ -709,23 +711,21 @@ impl FfGuiApp {
     }
 
     /// File che i lavori in coda o in corso devono ancora scrivere.
-    pub fn pending_outputs(&self) -> Vec<PathBuf> {
-        let mut all = self.queue.pending_outputs();
-        all.extend(self.running_tasks.iter().filter_map(|t| t.part_file.as_ref().map(|(_, f)| f.clone())));
-        all
+    pub fn pending_outputs(&self) -> impl Iterator<Item = &Path> {
+        let running = self.running_tasks.iter().filter_map(|t| t.part_file.as_ref().map(|(_, f)| f.as_path()));
+        self.queue.pending_outputs().chain(running)
     }
 
     /// `path`, o il primo nome libero se quel file c'è già o sta per essere scritto.
     pub fn free_output(&self, path: &Path) -> PathBuf {
-        let pending = self.pending_outputs();
-        naming::free_path(path, |p| naming::exists(p) || pending.iter().any(|q| q == p))
+        naming::free_path(path, |p| naming::exists(p) || self.pending_outputs().any(|q| q == p))
     }
 
     /// Dove finirà davvero il risultato della pagina Converti: mai sopra un file che c'è già,
     /// se l'utente non l'ha chiesto.
     pub fn final_output(&self) -> Option<PathBuf> {
         let wanted = self.output_path.as_ref()?;
-        let replace = self.overwrite_ok.as_ref() == Some(wanted) && !self.pending_outputs().contains(wanted);
+        let replace = self.overwrite_ok.as_ref() == Some(wanted) && !self.pending_outputs().any(|p| p == wanted);
         Some(if replace { wanted.clone() } else { self.free_output(wanted) })
     }
 
@@ -796,7 +796,7 @@ impl FfGuiApp {
                     ffgui_core::model::SubtitlePlan::Copy => {}
                     ffgui_core::model::SubtitlePlan::Encode(id) => {
                         out_stream.codec = CodecConfig::Encode { id: id.to_string(), params: HashMap::new() };
-                        job.warnings.push(format!("Sottotitoli #{} convertiti da {} a {}", ctrl.source_index, src_codec, id));
+                        job.warnings.push(trf!("Sottotitoli #{} convertiti da {} a {}", "Subtitles #{} converted from {} to {}", ctrl.source_index, src_codec, id));
                     }
                     ffgui_core::model::SubtitlePlan::Skip(reason) => {
                         lost_subtitles.push(reason);
@@ -841,8 +841,8 @@ impl FfGuiApp {
         // Un avviso solo, anche se le tracce sono molte (nei Blu-ray decine)
         match lost_subtitles.as_slice() {
             [] => {}
-            [reason] => job.alerts.push(format!("Una traccia di sottotitoli andrà persa: {}", reason)),
-            [reason, ..] => job.alerts.push(format!("{} tracce di sottotitoli andranno perse: {}", lost_subtitles.len(), reason)),
+            [reason] => job.alerts.push(trf!("Una traccia di sottotitoli andrà persa: {}", "One subtitle track will be lost: {}", reason)),
+            [reason, ..] => job.alerts.push(trf!("{} tracce di sottotitoli andranno perse: {}", "{} subtitle tracks will be lost: {}", lost_subtitles.len(), reason)),
         }
 
         if let Some(probe) = self.probe_result.as_ref() {
@@ -939,16 +939,16 @@ impl FfGuiApp {
 
         let issues = validate_job(&job, &self.catalog);
         if let Some(err) = issues.iter().find(|i| i.is_error()) {
-            self.set_toast(format!("Impossibile avviare: {}", err.message));
-            self.logs.push((format!("ERRORE VALIDAZIONE: {}", err.message), true));
+            self.set_toast(trf!("Impossibile avviare: {}", "Cannot start: {}", err.message));
+            self.logs.push((trf!("ERRORE VALIDAZIONE: {}", "VALIDATION ERROR: {}", err.message), true));
             return;
         }
 
         let (part_path, final_dest) = match self.begin_output(&mut job) {
             Ok(res) => res,
             Err(e) => {
-                self.set_toast(format!("Impossibile creare cartella di output: {}", e));
-                self.logs.push((format!("ERRORE I/O: {}", e), true));
+                self.set_toast(trf!("Impossibile creare cartella di output: {}", "Cannot create output folder: {}", e));
+                self.logs.push((trf!("ERRORE I/O: {}", "I/O ERROR: {}", e), true));
                 return;
             }
         };
@@ -1000,7 +1000,7 @@ impl FfGuiApp {
                 self.overwrite_ok = None; // il consenso vale per una conversione sola
             }
             Err(e) => {
-                self.logs.push((format!("Errore avvio processo: {}", e), true));
+                self.logs.push((trf!("Errore avvio processo: {}", "Error starting the process: {}", e), true));
                 self.exit_status = Some(Err(e.to_string()));
             }
         }
@@ -1012,14 +1012,14 @@ impl FfGuiApp {
         }
 
         let Some(mut job) = self.build_current_job() else {
-            self.set_toast("Seleziona prima un file di input");
+            self.set_toast(tr("Seleziona prima un file di input", "Select an input file first"));
             return;
         };
 
         let issues = validate_job(&job, &self.catalog);
         if let Some(err) = issues.iter().find(|i| i.is_error()) {
-            self.set_toast(format!("Impossibile avviare prova: {}", err.message));
-            self.logs.push((format!("ERRORE VALIDAZIONE: {}", err.message), true));
+            self.set_toast(trf!("Impossibile avviare prova: {}", "Cannot start test: {}", err.message));
+            self.logs.push((trf!("ERRORE VALIDAZIONE: {}", "VALIDATION ERROR: {}", err.message), true));
             return;
         }
 
@@ -1032,8 +1032,8 @@ impl FfGuiApp {
         let (part_path, final_dest) = match self.begin_output(&mut job) {
             Ok(res) => res,
             Err(e) => {
-                self.set_toast(format!("Impossibile creare cartella di output: {}", e));
-                self.logs.push((format!("ERRORE I/O: {}", e), true));
+                self.set_toast(trf!("Impossibile creare cartella di output: {}", "Cannot create output folder: {}", e));
+                self.logs.push((trf!("ERRORE I/O: {}", "I/O ERROR: {}", e), true));
                 return;
             }
         };
@@ -1056,7 +1056,7 @@ impl FfGuiApp {
 
                 let task = RunningTask {
                     item_id: None,
-                    desc: format!("Prova 10s: {:?}", final_dest.file_name().unwrap_or_default()),
+                    desc: trf!("Prova 10s: {:?}", "10s test: {:?}", final_dest.file_name().unwrap_or_default()),
                     controller: controller.clone(),
                     rx,
                     part_file: Some((part_path, final_dest)),
@@ -1070,7 +1070,7 @@ impl FfGuiApp {
                 self.runner_controller = Some(controller);
             }
             Err(e) => {
-                self.logs.push((format!("Errore avvio test campione: {}", e), true));
+                self.logs.push((trf!("Errore avvio test campione: {}", "Error starting the test: {}", e), true));
                 self.exit_status = Some(Err(e.to_string()));
             }
         }
@@ -1083,12 +1083,12 @@ impl FfGuiApp {
         if let Some(ref controller) = self.runner_controller {
             controller.cancel();
         }
-        self.logs.push(("Richiesta interruzione processo inviata...".into(), true));
+        self.logs.push((tr("Richiesta interruzione processo inviata...", "Process interrupt request sent...").into(), true));
     }
 
     pub fn start_queue(&mut self) {
         if !self.queue.has_pending() {
-            self.set_toast("Nessun lavoro in attesa nella coda");
+            self.set_toast(tr("Nessun lavoro in attesa nella coda", "No jobs waiting in the queue"));
             return;
         }
 
@@ -1104,14 +1104,14 @@ impl FfGuiApp {
         if let Some(ref ctrl) = self.runner_controller {
             ctrl.cancel();
         }
-        self.set_toast("Coda fermata dall'utente");
+        self.set_toast(tr("Coda fermata dall'utente", "Queue stopped by user"));
     }
 
     /// Prepares and starts an individual queue item as a RunningTask
     fn spawn_queue_item(&mut self, item_id: usize) -> Result<RunningTask, String> {
         let (step, desc, item_duration_s) = {
             let Some(item) = self.queue.find_mut(item_id) else {
-                return Err("Elemento non trovato".to_string());
+                return Err(tr("Elemento non trovato", "Item not found").to_string());
             };
             item.status = StepStatus::Running;
             (item.step.clone(), item.description.clone(), item.duration_s)
@@ -1120,11 +1120,11 @@ impl FfGuiApp {
         match step {
             StepKind::Ffmpeg(mut job) => {
                 let (part_path, final_dest) = Self::prepare_output_part(&mut job)
-                    .map_err(|e| format!("Errore creazione cartella destinazione: {}", e))?;
+                    .map_err(|e| trf!("Errore creazione cartella destinazione: {}", "Error creating destination folder: {}", e))?;
 
                 let issues = validate_job(&job, &self.catalog);
                 if let Some(err) = issues.iter().find(|i| i.is_error()) {
-                    return Err(format!("Errore validazione: {}", err.message));
+                    return Err(trf!("Errore validazione: {}", "Validation error: {}", err.message));
                 }
 
                 let uses_gpu = job.output.streams.iter().any(|s| self.is_stream_hw_encoded(s));
@@ -1188,7 +1188,7 @@ impl FfGuiApp {
             }
             StepKind::BurnSubtitles { job, srt, pipeline_id } => {
                 let sub_path = FfmpegBackend::prepare_safe_subtitle_file(&srt, &pipeline_id)
-                    .map_err(|e| format!("Errore preparazione sottotitoli: {}", e))?;
+                    .map_err(|e| trf!("Errore preparazione sottotitoli: {}", "Error preparing subtitles: {}", e))?;
                 let filter = FfmpegBackend::burn_subtitles_filter(&sub_path);
 
                 let mut burn_job = *job;
@@ -1199,11 +1199,11 @@ impl FfGuiApp {
                 }
 
                 let (part_path, final_dest) = Self::prepare_output_part(&mut burn_job)
-                    .map_err(|e| format!("Errore creazione cartella: {}", e))?;
+                    .map_err(|e| trf!("Errore creazione cartella: {}", "Error creating folder: {}", e))?;
 
                 let issues = validate_job(&burn_job, &self.catalog);
                 if let Some(err) = issues.iter().find(|i| i.is_error()) {
-                    return Err(format!("Errore validazione: {}", err.message));
+                    return Err(trf!("Errore validazione: {}", "Validation error: {}", err.message));
                 }
 
                 let uses_gpu = burn_job.output.streams.iter().any(|s| self.is_stream_hw_encoded(s));
@@ -1266,7 +1266,7 @@ impl FfGuiApp {
                         ..Default::default()
                     };
                     if !batch.profile_name.is_empty() {
-                        record.details.push(format!("Profilo: {}", batch.profile_name));
+                        record.details.push(trf!("Profilo: {}", "Profile: {}", ffgui_core::batch::profile_display_name(&batch.profile_name)));
                     }
                     let finish_record = |rec: &mut ffgui_core::batch_log::FileRecord, ok: bool, status: String| {
                         rec.ok = ok;
@@ -1278,11 +1278,11 @@ impl FfGuiApp {
                         }
                     };
                     if let Some(ref l) = blog {
-                        l.log(&format!("Inizio: {}", input.display()));
+                        l.log(&trf!("Inizio: {}", "Start: {}", input.display()));
                     }
                     if controller_thread.is_cancelled() {
                         let _ = tx.send(Event::Failed {
-                            reason: "Processo annullato dall'utente".to_string(),
+                            reason: tr("Processo annullato dall'utente", "Process cancelled by user").to_string(),
                         });
                         return;
                     }
@@ -1292,7 +1292,7 @@ impl FfGuiApp {
                         Ok(p) => p,
                         Err(e) => {
                             let _ = tx.send(Event::Failed {
-                                reason: format!("Errore analisi file {}: {}", input.display(), e),
+                                reason: trf!("Errore analisi file {}: {}", "Error analyzing file {}: {}", input.display(), e),
                             });
                             return;
                         }
@@ -1300,7 +1300,7 @@ impl FfGuiApp {
 
                     if controller_thread.is_cancelled() {
                         let _ = tx.send(Event::Failed {
-                            reason: "Processo annullato dall'utente".to_string(),
+                            reason: tr("Processo annullato dall'utente", "Process cancelled by user").to_string(),
                         });
                         return;
                     }
@@ -1309,7 +1309,7 @@ impl FfGuiApp {
                     let parent = part_path_clone.parent().unwrap_or_else(|| Path::new("."));
                     if let Err(e) = std::fs::create_dir_all(parent) {
                         let _ = tx.send(Event::Failed {
-                            reason: format!("Errore creazione cartella destinazione: {}", e),
+                            reason: trf!("Errore creazione cartella destinazione: {}", "Error creating destination folder: {}", e),
                         });
                         return;
                     }
@@ -1341,8 +1341,8 @@ impl FfGuiApp {
 
                     let issues = validate_job(&job, &catalog);
                     if let Some(err) = issues.iter().find(|i| i.is_error()) {
-                        let reason = format!("Errore validazione: {}", err.message);
-                        finish_record(&mut record, false, format!("ERRORE — {}", reason));
+                        let reason = trf!("Errore validazione: {}", "Validation error: {}", err.message);
+                        finish_record(&mut record, false, trf!("ERRORE — {}", "ERROR — {}", reason));
                         let _ = tx.send(Event::Failed { reason });
                         return;
                     }
@@ -1394,8 +1394,8 @@ impl FfGuiApp {
                     let (sub_ctrl, sub_rx) = match Runner::start_ffmpeg_with_program(&ffmpeg_bin, args, dur) {
                         Ok(res) => res,
                         Err(e) => {
-                            let reason = format!("Errore avvio ffmpeg: {}", e);
-                            finish_record(&mut record, false, format!("ERRORE — {}", reason));
+                            let reason = trf!("Errore avvio ffmpeg: {}", "Error starting ffmpeg: {}", e);
+                            finish_record(&mut record, false, trf!("ERRORE — {}", "ERROR — {}", reason));
                             let _ = tx.send(Event::Failed { reason });
                             return;
                         }
@@ -1413,7 +1413,7 @@ impl FfGuiApp {
                                 exit_code = Some(c);
                             }
                             Event::Failed { reason } => {
-                                finish_record(&mut record, false, format!("ERRORE — {}", reason));
+                                finish_record(&mut record, false, trf!("ERRORE — {}", "ERROR — {}", reason));
                                 let _ = tx.send(Event::Failed { reason });
                                 return;
                             }
@@ -1433,9 +1433,9 @@ impl FfGuiApp {
                     let code = exit_code.unwrap_or(-1);
                     if code != 0 {
                         let status = if controller_thread.is_cancelled() {
-                            "ANNULLATO".to_string()
+                            tr("ANNULLATO", "CANCELLED").to_string()
                         } else {
-                            format!("ERRORE — ffmpeg uscito con codice {}", code)
+                            trf!("ERRORE — ffmpeg uscito con codice {}", "ERROR — ffmpeg exited with code {}", code)
                         };
                         finish_record(&mut record, false, status);
                         let _ = tx.send(Event::Finished { exit_code: code });
@@ -1444,19 +1444,19 @@ impl FfGuiApp {
 
                     // Verifica del file prodotto (D7): se non è integro resta come .part
                     if batch.verify {
-                        let _ = tx.send(Event::Log { line: "Verifica del file prodotto...".to_string(), is_stderr: false });
+                        let _ = tx.send(Event::Log { line: tr("Verifica del file prodotto...", "Verifying the produced file...").to_string(), is_stderr: false });
                         match ffgui_core::verify::verify_output(&ffmpeg_bin, &ffprobe_bin, &part_path_clone, &job, &probe) {
                             Ok(desc) => {
                                 record.verification = Some(format!("OK ({})", desc));
-                                let _ = tx.send(Event::Log { line: format!("✔ Verifica superata: {}", desc), is_stderr: false });
+                                let _ = tx.send(Event::Log { line: trf!("✔ Verifica superata: {}", "✔ Verification passed: {}", desc), is_stderr: false });
                             }
                             Err(e) => {
                                 record.output = part_path_clone.clone();
                                 record.output_bytes = std::fs::metadata(&part_path_clone).map(|m| m.len()).unwrap_or(0);
-                                record.verification = Some(format!("NON SUPERATA: {}", e));
-                                finish_record(&mut record, false, "ERRORE — verifica non superata (file lasciato come .part)".to_string());
+                                record.verification = Some(trf!("NON SUPERATA: {}", "FAILED: {}", e));
+                                finish_record(&mut record, false, tr("ERRORE — verifica non superata (file lasciato come .part)", "ERROR — verification failed (file left as .part)").to_string());
                                 let _ = tx.send(Event::Failed {
-                                    reason: format!("{}{}", ffgui_core::verify::VERIFY_FAIL_PREFIX, e),
+                                    reason: ffgui_core::verify::failure_reason(&e),
                                 });
                                 return;
                             }
@@ -1465,9 +1465,9 @@ impl FfGuiApp {
 
                     // Controllo qualità (D2)
                     if batch.quality_check != ffgui_core::verify::QualityCheck::Off {
-                        let _ = tx.send(Event::Log { line: "Misura della qualità rispetto al sorgente...".to_string(), is_stderr: false });
+                        let _ = tx.send(Event::Log { line: tr("Misura della qualità rispetto al sorgente...", "Measuring quality against the source...").to_string(), is_stderr: false });
                         if let Some(q) = ffgui_core::verify::measure_quality(&ffmpeg_bin, &part_path_clone, &job, &probe, batch.quality_check) {
-                            let _ = tx.send(Event::Log { line: format!("Qualità: {}", q), is_stderr: false });
+                            let _ = tx.send(Event::Log { line: trf!("Qualità: {}", "Quality: {}", q), is_stderr: false });
                             record.quality_score = Some(q);
                         }
                     }
@@ -1546,7 +1546,7 @@ impl FfGuiApp {
 
             match self.spawn_queue_item(next_id) {
                 Ok(task) => {
-                    self.logs.push((format!("[Coda #{}] Avvio: {}", next_id, task.desc), false));
+                    self.logs.push((trf!("[Coda #{}] Avvio: {}", "[Queue #{}] Start: {}", next_id, task.desc), false));
                     self.running_tasks.push(task);
                     self.is_running = true;
                 }
@@ -1558,11 +1558,11 @@ impl FfGuiApp {
                     let cancelled = self.queue.cascade_cancel_dependencies();
                     for c_id in cancelled {
                         self.logs.push((
-                            format!("[Coda] Lavoro dipendente #{} annullato perché il lavoro #{} è fallito", c_id, next_id),
+                            trf!("[Coda] Lavoro dipendente #{} annullato perché il lavoro #{} è fallito", "[Queue] Dependent job #{} cancelled because job #{} failed", c_id, next_id),
                             true,
                         ));
                     }
-                    self.logs.push((format!("[Coda #{}] Errore: {}", next_id, err), true));
+                    self.logs.push((trf!("[Coda #{}] Errore: {}", "[Queue #{}] Error: {}", next_id, err), true));
                 }
             }
         }
@@ -1580,17 +1580,17 @@ impl FfGuiApp {
 
     pub fn start_subtitles_pipeline(&mut self) {
         if self.is_running {
-            self.set_toast("Un lavoro è già in esecuzione");
+            self.set_toast(tr("Un lavoro è già in esecuzione", "A job is already running"));
             return;
         }
 
         let Some(input_path) = self.input_path.as_ref() else {
-            self.set_toast("Seleziona prima un file video/audio di input");
+            self.set_toast(tr("Seleziona prima un file video/audio di input", "Select a video or audio file first"));
             return;
         };
 
         let (Some(wanted_output), Some(output_path)) = (self.output_path.as_ref(), self.final_output()) else {
-            self.set_toast("Seleziona una destinazione di salvataggio");
+            self.set_toast(tr("Seleziona una destinazione di salvataggio", "Select a save destination"));
             return;
         };
         let output_path = &output_path;
@@ -1604,7 +1604,7 @@ impl FfGuiApp {
                 .unwrap_or(true);
 
             if !has_audio {
-                self.set_toast("Nessuna traccia audio presente nel file");
+                self.set_toast(tr("Nessuna traccia audio presente nel file", "No audio track present in the file"));
                 return;
             }
         }
@@ -1635,7 +1635,7 @@ impl FfGuiApp {
             custom_sub.clone()
         } else {
             if !self.whisper_env_ready.load(Ordering::SeqCst) {
-                self.set_toast("L'ambiente Whisper non è pronto. Clicca su 'Installa ambiente Whisper'!");
+                self.set_toast(tr("L'ambiente Whisper non è pronto. Clicca su 'Installa ambiente Whisper'!", "The Whisper environment is not ready. Click 'Install Whisper environment'!"));
                 return;
             }
 
@@ -1652,7 +1652,7 @@ impl FfGuiApp {
             let audio_track = self.subtitle_options.selected_audio_track;
             let extract_args = FfmpegBackend::build_extract_audio_args(input_path, &temp_wav, audio_track);
             let extract_id = self.queue.push_with_duration(
-                format!("1. Estrazione audio #{} per Whisper ({})", audio_track, input_path.file_name().unwrap_or_default().to_string_lossy()),
+                trf!("1. Estrazione audio #{} per Whisper ({})", "1. Audio extraction #{} for Whisper ({})", audio_track, input_path.file_name().unwrap_or_default().to_string_lossy()),
                 StepKind::FfmpegArgs {
                     args: extract_args,
                     duration_s,
@@ -1671,7 +1671,7 @@ impl FfGuiApp {
                 vad_filter: self.subtitle_options.vad_filter,
             };
             transcribe_id = Some(self.queue.push_dependent(
-                format!("2. Trascrizione Whisper ({})", self.subtitle_options.model),
+                trf!("2. Trascrizione Whisper ({})", "2. Whisper transcription ({})", self.subtitle_options.model),
                 StepKind::Transcribe(transcribe_job),
                 duration_s,
                 extract_id,
@@ -1697,7 +1697,7 @@ impl FfGuiApp {
                 match transcribe_id {
                     Some(dep) => {
                         self.queue.push_dependent(
-                            format!("3. Mux sottotitoli in {:?}", output_path.file_name().unwrap_or_default()),
+                            trf!("3. Mux sottotitoli in {:?}", "3. Mux subtitles into {:?}", output_path.file_name().unwrap_or_default()),
                             mux_step,
                             duration_s,
                             dep,
@@ -1705,7 +1705,7 @@ impl FfGuiApp {
                     }
                     None => {
                         self.queue.push_with_duration(
-                            format!("3. Mux sottotitoli in {:?}", output_path.file_name().unwrap_or_default()),
+                            trf!("3. Mux sottotitoli in {:?}", "3. Mux subtitles into {:?}", output_path.file_name().unwrap_or_default()),
                             mux_step,
                             duration_s,
                         );
@@ -1755,7 +1755,7 @@ impl FfGuiApp {
                 match transcribe_id {
                     Some(dep) => {
                         self.queue.push_dependent(
-                            format!("3. Codifica video con sottotitoli impressi in {:?}", output_path.file_name().unwrap_or_default()),
+                            trf!("3. Codifica video con sottotitoli impressi in {:?}", "3. Video encoding with burned-in subtitles into {:?}", output_path.file_name().unwrap_or_default()),
                             burn_step,
                             duration_s,
                             dep,
@@ -1763,7 +1763,7 @@ impl FfGuiApp {
                     }
                     None => {
                         self.queue.push_with_duration(
-                            format!("3. Codifica video con sottotitoli impressi in {:?}", output_path.file_name().unwrap_or_default()),
+                            trf!("3. Codifica video con sottotitoli impressi in {:?}", "3. Video encoding with burned-in subtitles into {:?}", output_path.file_name().unwrap_or_default()),
                             burn_step,
                             duration_s,
                         );
@@ -1774,7 +1774,7 @@ impl FfGuiApp {
         }
 
         self.overwrite_ok = None;
-        self.set_toast("Pipeline sottotitoli accodata ed avviata!");
+        self.set_toast(tr("Pipeline sottotitoli accodata ed avviata!", "Subtitle pipeline queued and started!"));
         self.start_queue();
     }
 }
@@ -1851,19 +1851,19 @@ impl FfGuiApp {
                             self.whisper_env_ready.store(ready, Ordering::SeqCst);
                             self.is_whisper_setup_running = false;
                             if ready {
-                                toast_to_set = Some("Ambiente Whisper installato con successo!".to_string());
+                                toast_to_set = Some(tr("Ambiente Whisper installato con successo!", "Whisper environment installed successfully!").to_string());
                             } else {
-                                toast_to_set = Some("Installazione Whisper terminata ma ambiente non pronto.".to_string());
+                                toast_to_set = Some(tr("Installazione Whisper terminata ma ambiente non pronto.", "Whisper installation finished but environment not ready.").to_string());
                             }
                         }
                     }
                     Event::Failed { reason } => {
                         finished = true;
                         self.exit_status = Some(Err(reason.clone()));
-                        self.logs.push((format!("Errore: {}", reason), true));
+                        self.logs.push((trf!("Errore: {}", "Error: {}", reason), true));
                         if self.is_whisper_setup_running {
                             self.is_whisper_setup_running = false;
-                            toast_to_set = Some(format!("Installazione Whisper fallita: {}", reason));
+                            toast_to_set = Some(trf!("Installazione Whisper fallita: {}", "Whisper installation failed: {}", reason));
                         }
                     }
                 }
@@ -1962,20 +1962,17 @@ impl FfGuiApp {
                         let wanted = final_path;
                         let final_path = if task.overwrite { wanted.clone() } else { naming::free_path(&wanted, naming::exists) };
                         if final_path != wanted {
-                            self.logs.push((format!("{} esiste già: salvato come {}", wanted.display(), final_path.display()), false));
+                            self.logs.push((trf!("{} esiste già: salvato come {}", "{} already exists: saved as {}", wanted.display(), final_path.display()), false));
                         }
                         if let Err(e) = std::fs::rename(&part_path, &final_path) {
-                            self.logs.push((format!("Errore rinomina file definitivo: {}", e), true));
+                            self.logs.push((trf!("Errore rinomina file definitivo: {}", "Error renaming final file: {}", e), true));
                         }
                     }
                 } else if part_path.exists() {
-                    let verify_failed = failed_reason
-                        .as_deref()
-                        .map(|r| r.starts_with(ffgui_core::verify::VERIFY_FAIL_PREFIX))
-                        .unwrap_or(false);
+                    let verify_failed = failed_reason.as_deref().is_some_and(ffgui_core::verify::is_verify_failure);
                     if verify_failed {
                         self.logs.push((
-                            format!("File non integro lasciato per controllo: {}", part_path.display()),
+                            trf!("File non integro lasciato per controllo: {}", "Damaged file kept for inspection: {}", part_path.display()),
                             true,
                         ));
                     } else {
@@ -2039,7 +2036,7 @@ impl FfGuiApp {
 
                         if can_fallback_cpu {
                             self.logs.push((
-                                format!("[GPU Fallback] Lavoro #{}: errore GPU rilevato. Riconversione automatica con CPU mappando la qualità richiesta...", id),
+                                trf!("[GPU Fallback] Lavoro #{}: errore GPU rilevato. Riconversione automatica con CPU mappando la qualità richiesta...", "[GPU Fallback] Job #{}: GPU error detected. Converting again on the CPU with the same quality...", id),
                                 true,
                             ));
                             item.status = StepStatus::Pending;
@@ -2047,16 +2044,16 @@ impl FfGuiApp {
                         } else {
                             if was_cancelled {
                                 item.status = StepStatus::Cancelled;
-                                item.error_message = Some("Processo annullato dall'utente".to_string());
+                                item.error_message = Some(tr("Processo annullato dall'utente", "Process cancelled by user").to_string());
                             } else {
                                 item.status = StepStatus::Failed;
                                 item.exit_code = exit_code_opt;
-                                item.error_message = failed_reason.or_else(|| exit_code_opt.map(|c| format!("Uscita con codice {}", c)));
+                                item.error_message = failed_reason.or_else(|| exit_code_opt.map(|c| trf!("Uscita con codice {}", "Exit code {}", c)));
                             }
                             let cancelled = self.queue.cascade_cancel_dependencies();
                             for c_id in cancelled {
                                 self.logs.push((
-                                    format!("[Coda] Lavoro dipendente #{} annullato perché il lavoro #{} è fallito o annullato", c_id, id),
+                                    trf!("[Coda] Lavoro dipendente #{} annullato perché il lavoro #{} è fallito o annullato", "[Queue] Dependent job #{} cancelled because job #{} failed or was cancelled", c_id, id),
                                     true,
                                 ));
                             }
@@ -2121,7 +2118,7 @@ impl FfGuiApp {
 
     pub fn enqueue_batch_plan_v2(&mut self, auto_start: bool) {
         let Some(ref plan) = self.batch_plan_v2 else {
-            self.set_toast("Nessun piano batch disponibile");
+            self.set_toast(tr("Nessun piano batch disponibile", "No batch plan available"));
             return;
         };
 
@@ -2135,12 +2132,12 @@ impl FfGuiApp {
             let dir = ffgui_core::batch_log::common_dir(to_run.iter().map(|i| i.output.as_path()));
             match dir.map(|d| ffgui_core::batch_log::BatchLog::create(&d, to_run.len())) {
                 Some(Ok(l)) => {
-                    self.logs.push((format!("Log del batch: {}", l.log_path.display()), false));
-                    self.logs.push((format!("Informazioni per file: {}", l.info_path.display()), false));
+                    self.logs.push((trf!("Log del batch: {}", "Batch log: {}", l.log_path.display()), false));
+                    self.logs.push((trf!("Informazioni per file: {}", "File information: {}", l.info_path.display()), false));
                     Some(l)
                 }
                 Some(Err(e)) => {
-                    self.logs.push((format!("Impossibile creare il log del batch: {}", e), true));
+                    self.logs.push((trf!("Impossibile creare il log del batch: {}", "Cannot create the batch log: {}", e), true));
                     None
                 }
                 None => None,
@@ -2162,9 +2159,9 @@ impl FfGuiApp {
                     let _ = std::fs::create_dir_all(parent);
                 }
                 if let Err(e) = std::fs::copy(&src, &dst) {
-                    self.logs.push((format!("Errore copia file {}: {}", src.display(), e), true));
+                    self.logs.push((trf!("Errore copia file {}: {}", "Error copying file {}: {}", src.display(), e), true));
                 } else {
-                    self.logs.push((format!("Copiato: {} -> {}", src.display(), dst.display()), false));
+                    self.logs.push((trf!("Copiato: {} -> {}", "Copied: {} -> {}", src.display(), dst.display()), false));
                 }
                 continue;
             }
@@ -2188,7 +2185,7 @@ impl FfGuiApp {
 
             let desc = format!(
                 "Batch [{}] {}",
-                item.media_kind.as_str(),
+                ffgui_core::i18n::lookup(item.media_kind.as_str()),
                 item.input.file_name().unwrap_or_default().to_string_lossy()
             );
 
@@ -2214,7 +2211,7 @@ impl FfGuiApp {
             queued_count += 1;
         }
 
-        self.set_toast(format!("Aggiunti {} elementi alla coda", queued_count));
+        self.set_toast(trf!("Aggiunti {} elementi alla coda", "Added {} items to the queue", queued_count));
         if auto_start {
             self.start_queue();
         }
@@ -2222,7 +2219,7 @@ impl FfGuiApp {
 
     pub fn copy_main_panel_to_video_profile(&mut self) -> bool {
         let Some(ref _in_path) = self.input_path else {
-            self.set_toast("Nessun file aperto nel pannello principale da cui copiare");
+            self.set_toast(tr("Nessun file aperto nella pagina Converti da cui copiare", "No file is open in the Convert page to copy from"));
             return false;
         };
 
@@ -2253,7 +2250,7 @@ impl FfGuiApp {
             .to_string();
 
         let prof = BatchProfile {
-            name: "Copiato da Principale".to_string(),
+            name: "Copiato da Converti".to_string(),
             target_container: ext,
             video_rule: v_rule,
             audio_rule: a_rule,
@@ -2265,7 +2262,7 @@ impl FfGuiApp {
         };
 
         self.batch_settings.profiles.insert(MediaKind::Video, prof);
-        self.set_toast("Profilo video aggiornato con le impostazioni del pannello principale!");
+        self.set_toast(tr("Profilo video aggiornato con le impostazioni della pagina Converti!", "Video profile updated with the Convert page settings!"));
         self.trigger_batch_scan();
         true
     }
