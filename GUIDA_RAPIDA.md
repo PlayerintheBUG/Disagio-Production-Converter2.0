@@ -1,266 +1,146 @@
-# 9394bb Guida Rapida a ffgui
+# Guida rapida
 
-ffgui  un'interfaccia grafica **open source** per FFmpeg che ti permette di convertire file audio e video in modo **semplice, trasparente e professionale**.
+Disagio Production Converter (DPC) converte video, audio e foto usando FFmpeg. Questa guida copre l'uso di tutti i giorni. Per ingrandire i video c'è la [guida all'upscaling](GUIDA_UPSCALING.md), per i dettagli tecnici la [documentazione](DOCUMENTAZIONE.md).
 
----
-
-## 4ca Indice
-- [4cd Installazione](#-installazione)
-- [4c1 Interfaccia Principale](#-interfaccia-principale)
-- [3a9 Conversione File Singolo](#-conversione-file-singolo)
-- [4ca Conversione Batch](#-conversione-batch)
-- [399 Codec Supportati](#-codec-supportati)
-- [943 Impostazioni Avanzate](#-impostazioni-avanzate)
-- [468 Risoluzione Problemi](#-risoluzione-problemi)
-
----
-
-## 4cd **Installazione**
-
-### 4bb Requisiti
-- **Windows/Linux** (macOS non ancora supportato)
-- **FFmpeg e FFprobe** installati e nel PATH
-- **Python** (opzionale, solo per trascrizione automatica con Whisper)
-
-### 4cc Da GitHub (Eseguibile Precompilato)
-1. Scarica l'eseguibile dalla sezione **Releases** di GitHub:
-   - [ffgui Releases](https://github.com/PlayerintheBUG/Disagio-Production-Converter2.0/releases)
-2. Scompatta il file `.zip` (Windows) o `.tar.gz` (Linux)
-3. Esegui `ffgui.exe` (Windows) o `./ffgui` (Linux)
-
-### 4cc Da Sorgente (Per Sviluppatori)
-```bash
-# Clona il repository
-git clone https://github.com/PlayerintheBUG/Disagio-Production-Converter2.0.git
-cd Disagio-Production-Converter2.0
-
-# Compila e esegui
-cargo run --bin ffgui
-
-# Oppure compila la versione ottimizzata
-cargo build --release
-./target/release/ffgui
-```
+- [Installazione](#installazione)
+- [Convertire un file](#convertire-un-file)
+- [Scegliere la qualità](#scegliere-la-qualità)
+- [Convertire una cartella intera](#convertire-una-cartella-intera)
+- [Strumenti rapidi](#strumenti-rapidi)
+- [Sottotitoli automatici](#sottotitoli-automatici)
+- [Dove finiscono i file](#dove-finiscono-i-file)
+- [Foto da iPhone e foto RAW](#foto-da-iphone-e-foto-raw)
+- [Se qualcosa non va](#se-qualcosa-non-va)
 
 ---
 
-## 4c1 **Interfaccia Principale**
+## Installazione
 
-L'interfaccia  divisa in **3 colonne principali**:
+Scarica il programma dalla pagina [Releases](https://github.com/PlayerintheBUG/Disagio-Production-Converter2.0/releases).
 
-```
-┌─────────────────┬─────────────────┬─────────────────┐
-│  STREAM PANEL   │ CONTROLS PANEL  │  PREVIEW PANEL  │
-│  (Sorgente)     │  (Impostazioni)  │   (Anteprima)   │
-└─────────────────┴─────────────────┴─────────────────┘
-```
+**Linux**
 
-### 531e51 Pannello Stream (Sinistra)
-- **Apri file**: Carica un file audio/video
-- **Informazioni file**: Durata, formato, bitrate
-- **Elenco stream**: Video, Audio, Sottotitoli con checkbox per **abilitare/disabilitare**
-- **Destinazione**: Seleziona dove salvare il file convertito
-- **Formato contenitore**: Cambia estensione (mp4, mkv, mov, ecc.)
+1. Scarica `ffgui-linux-x86_64.tar.gz` ed estrailo.
+2. Installa FFmpeg con il gestore dei pacchetti:
+   - Arch, CachyOS, Manjaro: `sudo pacman -S ffmpeg`
+   - Debian, Ubuntu, Mint: `sudo apt install ffmpeg`
+   - Fedora: `sudo dnf install ffmpeg-free`
+3. Avvia `ffgui`.
 
-### 530e80 Pannello Controlli (Centro)
-- **Selettore modalit**: 
-  - 3a9 **File Singolo** (conversione singola)
-  - 4ca **Conversione Batch** (conversione multipla)
-  - 4bb **Video** (impostazioni video)
-  - 3b5 **Audio** (impostazioni audio)
-  - 3ac **Sottotitoli** (gestione sottotitoli)
-  - 3f7 **Immagine** (conversione immagini)
-- **Codec**: Seleziona il codec (es. libx265, libopus, aac)
-- **Parametri**: Configura CRF, bitrate, preset, sample rate, ecc.
-- **Filtri**: Taglio, ridimensionamento, rotazione
-- **GPU**: Abilita accelerazione hardware (NVENC, VAAPI, QSV, AMF)
+**Windows**
 
-### 530e80 Pannello Anteprima (Destra)
-- **Comando FFmpeg**: Mostra il comando esatto che verr eseguito
-- **Anteprima compatta**: Versione semplificata del comando
-- **Copia comando**: Copia negli appunti con un click
-- **Valida**: Verifica che il comando sia corretto
-- **Esegui**: Avvia la conversione
+1. Scarica `ffgui-windows-x86_64.zip` ed estrailo.
+2. Apri il Terminale e installa FFmpeg con `winget install Gyan.FFmpeg`.
+3. Avvia `ffgui.exe`.
 
-### 530e50 Pannello Log (In basso)
-- Mostra l'output di FFmpeg in tempo reale
-- Progress bar con percentuale di completamento
-- Velocit di encoding (es. 2.5x)
-- Tempo rimanente
+Se FFmpeg manca, il programma lo dice in alto e mostra il comando giusto per il tuo sistema. Se lo hai già in una cartella tua, premi **Ce l'ho già: scegli dov'è…**.
 
 ---
 
-## 3a9 **Conversione File Singolo**
+## Convertire un file
 
-### Passaggi:
-1. **Apri un file** (trascina o clicca "Sfoglia file...")
-2. **Seleziona gli stream** da mantenere (spunta/dispunta le checkbox)
-3. **Scegli la modalit** (Video, Audio, Immagine, Sottotitoli)
-4. **Seleziona il codec** (es. libx265 per video, aac per audio)
-5. **Configura i parametri**:
-   - **Video**: CRF (18-28), Preset (ultrafast, medium, slow), Pix Format
-   - **Audio**: Bitrate, Sample Rate (44100, 48000, 96000), Canali
-6. **Seleziona destinazione** e formato contenitore
-7. **Clicca "Esegui"** per avviare la conversione
+1. Trascina il file nella finestra, oppure aprilo dal gestore file con **Apri con**.
+2. Scegli una tessera in **Cosa vuoi ottenere**.
+3. Premi **Converti**.
 
-### Esempio: Convertire MP4 in H.265
-1. Apri `video.mp4`
-2. Seleziona codec video: **libx265**
-3. Imposta CRF: **23** (buon compromesso qualit/dimensione)
-4. Seleziona formato: **mkv**
-5. Clicca **Esegui**
+| Tessera | Che cosa ottieni |
+|---|---|
+| **Stessa qualità** | Video più leggero (HEVC, in MKV) che si vede come l'originale. Audio e sottotitoli restano intatti. |
+| **Da condividere** | MP4 che si apre su ogni telefono e computer. I video più grandi scendono a 1080p. |
+| **Per il web** | MP4 di alta qualità per YouTube o un sito. |
+| **Per il montaggio** | ProRes con audio non compresso: file grandi ma fluidi da montare. |
+| **Solo l'audio** | MP3 della traccia audio. |
 
-Comando generato:
-```bash
-ffmpeg -i video.mp4 -c:v libx265 -crf 23 -preset medium -c:a copy output.mkv
-```
+Con un file audio o una foto le tessere cambiano: AAC, Opus, MP3 e FLAC per l'audio; WebP, JPEG, PNG e AVIF per le foto.
 
----
+Prima di avviare puoi controllare:
 
-## 4ca **Conversione Batch**
+- **Tracce**: quali video, audio e sottotitoli tenere.
+- **Dimensione stimata**. **Stima precisa** codifica alcuni pezzi per avvicinarsi di più.
+- **Prova 10 s**: converte solo l'inizio.
+- **Confronta prima/dopo**: lo stesso fotogramma nelle due versioni, con le differenze colorate.
 
-### Passaggi:
-1. **Seleziona cartella sorgente** (trascina o clicca "Sfoglia...")
-2. **Seleziona estensioni** da convertire (chip colorati)
-3. **Configura profili**:
-   - **Video**: Archivio H.265, Compatibile H.264, Copia da principale
-   - **Audio**: Copia traccia, Ricodifica Opus/AAC
-   - **Immagini**: WebP, JPG, PNG
-4. **Seleziona destinazione** e naming template
-5. **Imposta politica collisioni**: Salta, Sovrascrivi, Rinomina
-6. **Clicca "Avvia conversione batch"**
-
-### Funzionalit avanzate:
-- **Calcolo spazio**: Mostra spazio necessario e disponibile
-- **Piano live**: Tabella con stato di ogni file
-- **Esecuzione concorrente**: Pi file in parallelo
-- **Fallback CPU**: Se GPU fallisce, ritenta con CPU
+In basso c'è sempre il comando FFmpeg che verrà eseguito, da copiare se ti serve. **Accoda** mette la conversione in coda, così ne prepari altre e le avvii insieme.
 
 ---
 
-## 399 **Codec Supportati**
+## Scegliere la qualità
 
-### 3b5 Codec Video
-| Codec | Tipo | Qualit | Note |
-|-------|------|-----------|------|
-| **libx265** | Software | 530530530530530 | HEVC, lossy, ottimo per archiviazione |
-| **libx264** | Software | 530530530530 | H.264, compatibile con tutti i dispositivi |
-| **libsvtav1** | Software | 530530530 | AV1, codec moderno royalty-free |
-| **av1_nvenc** | GPU (NVIDIA) | 530530530530 | AV1 hardware, veloce |
-| **hevc_nvenc** | GPU (NVIDIA) | 530530530 | HEVC hardware |
-| **h264_nvenc** | GPU (NVIDIA) | 530530530 | H.264 hardware |
-| **prores_ks** | Software | 530530530 | ProRes, editing professionale |
-| **prores_aw** | Software | 530530530 | ProRes alternativa |
-| **dnxhr** | Software | 530530530 | DNxHR, editing Avid |
-| **dnxhd** | Software | 530530 | DNxHD, editing legacy |
+Apri **Personalizza** per cambiare codec, risoluzione, taglio e opzioni avanzate (HDR, volume, metadati, copertina).
 
-### 3b5 Codec Audio
-| Codec | Tipo | Bitrate | Sample Rate |
-|-------|------|---------|-------------|
-| **libopus** | Lossy | 64k-320k | 8k-96kHz |
-| **aac** | Lossy | 96k-320k | 8k-192kHz |
-| **flac** | Lossless | - | 8k-192kHz |
-| **libmp3lame** | Lossy | 96k-320k | 8k-48kHz |
-| **pcm** | Lossless | - | 8k-192kHz |
-| **dsd** | Lossless | - | 44.1k-705.6kHz |
+- **Auto (stessa qualità)**: il programma calcola i valori dal file di partenza. È la scelta consigliata. Un video a 10 bit resta a 10 bit se il codec lo permette.
+- **Alta, Media, Bassa**: tre livelli pronti.
+- **Manuale**: decidi tu ogni parametro.
 
-### 3ac Codec Sottotitoli
-- **Copy**: Copia sottotitoli senza ricodifica
-- **Burn**: Brucia sottotitoli nel video
-- **Transcribe**: Trascrizione automatica con Whisper
+**Limite di dimensione.** Con Auto puoi indicare un massimo in MB o una riduzione in percentuale. Il file resta sotto il limite. Se è troppo stretto, un avviso dice quanti MB servirebbero e a quale risoluzione conviene scendere.
+
+**Scheda video.** Con **GPU (Hardware)** la conversione è molto più veloce, con file un po' più grandi. Se la scheda non ce la fa, i lavori in coda ripartono da soli sul processore.
 
 ---
 
-## 943 **Impostazioni Avanzate**
+## Convertire una cartella intera
 
-### 527 Pannello Impostazioni (850e80)
-- **Livello log FFmpeg**: info, warning, error, quiet
-- **Modello Whisper**: base, small, medium, large-v3
-- **Sessioni GPU massime**: Numero di encoding GPU simultanei
-- **Fallback CPU**: Abilita ritentativo su CPU se GPU fallisce
-- **Percorsi personalizzati**: Specificare path di ffmpeg/ffprobe
+Nella pagina **Batch**, oppure trascinando una cartella nella finestra:
 
-### 943 Qualit Automatica
-- **Manuale**: Usa parametri scelti dall'utente
-- **Preset**: Alta/Media/Bassa (valori predefiniti)
-- **Adattiva**: Calcola automaticamente CRF/CQ in base a:
-  - Risoluzione di destinazione
-  - FPS
-  - Profondit colore
-  - Complessit del video
-- **Limite dimensione**: Calcola bitrate per rispettare un target in MB
+1. Scegli se convertire solo video, solo audio, solo immagini o tutto.
+2. Scegli la cartella. Clic su un'estensione per escluderla o includerla.
+3. Imposta le regole per ogni tipo di file.
+4. Scegli la destinazione e controlla il piano a destra: file, dimensioni stimate e spazio libero.
+5. Premi **Avvia Batch Adesso**.
 
-### 943 Modalit Batch
-- **Scansione automatica**: Rileva estensioni e media kind
-- **Piano live**: Anteprima di tutti i file da convertire
-- **Esecuzione concorrente**: Pi file in parallelo
-- **Report dettagliato**: Statistiche e errori
+I file già nel formato scelto vengono copiati, senza perdere qualità. Alla fine, nella cartella di destinazione trovi un log e un riepilogo di ciò che è stato fatto a ogni file.
 
 ---
 
-## 468 **Risoluzione Problemi**
+## Strumenti rapidi
 
-### 2748 "FFmpeg non trovato nel PATH"
-**Soluzione**: Installa FFmpeg e aggiungilo al PATH
-- **Windows**: Scarica da [ffmpeg.org](https://ffmpeg.org) e aggiungi al PATH
-- **Linux**: `sudo apt install ffmpeg` (Debian/Ubuntu)
+La pagina **Strumenti** fa in pochi secondi le operazioni che non richiedono una conversione:
 
-### 2748 "Python non trovato"
-**Soluzione**: Installa Python 3.8+
-- **Windows**: Scarica da [python.org](https://python.org)
-- **Linux**: `sudo apt install python3`
-- **Note**: Serve solo per la trascrizione automatica con Whisper
-
-### 2748 "Terminali vuoti su Windows"
-**Soluzione**: Usa l'eseguibile precompilato da GitHub Releases (gi risolto)
-- Non eseguire con `cargo run` (mostra console di debug)
-- Esegui direttamente `ffgui.exe`
-
-### 2748 "Non tutti i flussi sono visibili"
-**Soluzione**: Usa lo scroll nel pannello Stream
-- Il pannello  ora scorrevole automaticamente
-- Se ci sono molti sottotitoli, usa lo scroll per vederli tutti
-
-### 2748 "Conversione lenta"
-**Soluzioni**:
-- Abilita **accelerazione GPU** (NVENC, VAAPI, QSV, AMF)
-- Usa **preset pi veloci** (ultrafast, superfast)
-- Riduci il **CRF** (valori pi alti = file pi piccoli ma qualit inferiore)
-- Diminuisci il **numero di job paralleli** in batch
-
-### 2748 "File di output corrotti"
-**Soluzioni**:
-- Verifica che ci sia spazio su disco
-- Usa contenitore **MKV** (pi robusto)
-- Abilita **scrittura atomica** (file .part temporanei)
+- **Taglia senza ricodificare**
+- **Unisci file**
+- **Estrai audio**
+- **Video in GIF / WebP**
+- **Miniature e provini**
+- **Copertina**: aggiungila, sostituiscila o estraila
 
 ---
 
-## 4cc **Risorse Utili**
-- 310 **Repository**: [GitHub - Disagio-Production-Converter2.0](https://github.com/PlayerintheBUG/Disagio-Production-Converter2.0)
-- 419 **Documentazione FFmpeg**: [ffmpeg.org](https://ffmpeg.org)
-- 931 **Guida codec**: [FFmpeg Wiki](https://trac.ffmpeg.org/wiki)
+## Sottotitoli automatici
+
+In **Personalizza**, scheda **Sottotitoli**, il programma trascrive il parlato con Whisper. La prima volta premi **Installa ambiente Whisper** (serve Python).
+
+Puoi aggiungere i sottotitoli come traccia, imprimerli nel video o salvare solo il file. I modelli più grandi sono più precisi ma più lenti. Con una scheda NVIDIA scegli **CUDA (GPU)**.
 
 ---
 
-## 499 **Note di Rilascio**
+## Dove finiscono i file
 
-### Novit Recenti
-- 976 **Fix terminali Windows**: Risolto problema terminali vuoti su Windows
-- 976 **Nuovi codec audio**: Aggiunti PCM, DSD con supporto sample rate
-- 976 **Nuovi codec video**: Aggiunti DNxHR, DNxHD, ProRes AW
-- 976 **Sample rate configurabile**: Ora possibile cambiare frequenza audio per tutti i codec
-- 976 **Fix scroll stream**: Pannello stream ora scorrevole per molti flussi
+Il risultato va accanto all'originale, con `_converted` nel nome. Dalle **Impostazioni** puoi scegliere un'altra cartella.
 
----
+Un file che c'è già non viene mai coperto: il nuovo si chiama `… (2)`, `… (3)` e così via. Per sostituirlo premi **Sostituiscilo**. Nel Batch lo decidi alla voce **Se il file esiste già**.
 
-## 487 **Autori e Licenza**
-- **Autore**: PlayerintheBUG
-- **Licenza**: [GPL-3.0](https://github.com/PlayerintheBUG/Disagio-Production-Converter2.0/blob/main/LICENSE)
-- **Tecnologie**: Rust, egui, FFmpeg
+Durante il lavoro il file ha `.part` nel nome: prende quello definitivo solo se tutto è andato bene.
 
 ---
 
-**Grazie per usare ffgui!** 499
+## Foto da iPhone e foto RAW
 
-Se hai domande o segnalazioni, apri una **Issue** su GitHub.
+- **HEIC**: si convertono intere e già raddrizzate. Serve FFmpeg 7.1 o successivo.
+- **RAW** (DNG, CR2, NEF, ARW…): non si convertono, perché FFmpeg ne sbaglia i colori. Esportale prima in TIFF o JPEG con darktable, RawTherapee o Lightroom.
+
+---
+
+## Se qualcosa non va
+
+| Problema | Che cosa fare |
+|---|---|
+| **«Manca FFmpeg»** | Installalo con il comando mostrato e premi **Ricontrolla**. Su Windows chiudi e riapri il programma. |
+| **Un codec non compare** | Il tuo FFmpeg non lo ha. Installa una versione completa. |
+| **La conversione è lenta** | Attiva **GPU (Hardware)**, oppure scegli una velocità di codifica più alta. |
+| **Il file non si apre altrove** | Usa la tessera **Da condividere**: H.264 in MP4 si legge ovunque. |
+| **I sottotitoli spariscono in MP4** | Quelli dei Blu-ray e dei DVD sono immagini e MP4 non li accetta. Scegli `.mkv`. |
+| **Errore durante la conversione** | Apri **Log e coda** in basso: per i problemi più comuni c'è un pulsante che li risolve. |
+
+Lingua (italiano o inglese) e tema si cambiano in **Impostazioni**, sezione **Aspetto**.
+
+Per segnalare un problema apri una [Issue](https://github.com/PlayerintheBUG/Disagio-Production-Converter2.0/issues) e allega il testo del log.
