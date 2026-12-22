@@ -9,9 +9,22 @@ use std::env;
 use std::path::{Path, PathBuf};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Stesso processo di elaborazione NVIDIA del programma grafico (per le prove).
+    if let Some(code) = ffgui_core::nvvsr::run_worker_if_requested() {
+        std::process::exit(code);
+    }
     let args: Vec<String> = env::args().collect();
+    match args.get(1).map(String::as_str) {
+        Some("--install") => return install(args.get(2).map(String::as_str).unwrap_or_default()),
+        Some("--upscale") if args.len() >= 4 => {
+            return upscale(&args[2], &args[3], args.get(4).map(String::as_str).unwrap_or("{}"));
+        }
+        _ => {}
+    }
     if args.len() < 3 {
         eprintln!("Uso: ffcli <input_file> <output_file> [codec: libx265|libx264|copy]");
+        eprintln!("     ffcli --install artcnn|nvidia-vsr");
+        eprintln!("     ffcli --upscale <input> <output> [opzioni JSON, es. '{{\"engine\":\"nvidia\",\"scale\":2}}']");
         std::process::exit(1);
     }
 
@@ -147,5 +160,54 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    Ok(())
+}
+
+/// Stampa gli eventi fino alla fine; errore se il lavoro non riesce.
+fn follow(rx: std::sync::mpsc::Receiver<Event>) -> Result<(), Box<dyn std::error::Error>> {
+    let mut last = -1.0;
+    for ev in rx {
+        match ev {
+            Event::Log { line, .. } => println!("{}", line),
+            Event::Progress { percent: Some(p), fps, .. } if p - last >= 10.0 || p >= 100.0 => {
+                last = p;
+                println!("{:5.1}%  {}", p, fps.map(|f| format!("{:.0} fps", f)).unwrap_or_default());
+            }
+            Event::Progress { .. } => {}
+            Event::Finished { exit_code: 0 } => return Ok(()),
+            Event::Finished { exit_code } => return Err(format!("terminato con codice {}", exit_code).into()),
+            Event::Failed { reason } => return Err(reason.into()),
+        }
+    }
+    Err("processo interrotto".into())
+}
+
+/// Installa un componente opzionale di upscaling.
+fn install(id: &str) -> Result<(), Box<dyn std::error::Error>> {
+    use ffgui_core::components::{install, Component};
+    let c = Component::ALL.into_iter().find(|c| c.id() == id).ok_or("componente sconosciuto: usa artcnn o nvidia-vsr")?;
+    follow(install(c)?.1)?;
+    println!("Installato in {}", c.dir().display());
+    Ok(())
+}
+
+/// Upscaling con ArtCNN o NVIDIA (stesso percorso della pagina Upscaling).
+fn upscale(input: &str, output: &str, options: &str) -> Result<(), Box<dyn std::error::Error>> {
+    use ffgui_core::backends::gpu::GpuBackend;
+    use ffgui_core::engines::{normalize, resolve_codec, start, EngineJob, SourceVideo, UpscaleOptions};
+    let mut options: UpscaleOptions = serde_json::from_str(options)?;
+    normalize(&mut options);
+    let probe = probe_file(Path::new(input))?;
+    let source = SourceVideo::from_probe(&probe).ok_or("nessuna traccia video")?;
+    let gpu = GpuBackend::detect_all("ffmpeg");
+    let codec = resolve_codec(&options.codec, |c| gpu.is_encoder_available(c));
+    let job = EngineJob { ffmpeg: "ffmpeg".into(), input: input.into(), output: output.into(), probe: &probe, source, options, codec };
+    println!("{}", job.preview());
+    for n in job.notes() {
+        println!("Nota: {}", n);
+    }
+    let started = std::time::Instant::now();
+    follow(start(&job, &env::current_exe()?)?.1)?;
+    println!("Fatto in {:.1} s", started.elapsed().as_secs_f64());
     Ok(())
 }

@@ -309,6 +309,20 @@ pub fn estimate_video_bitrate(encoder: &str, crf: f64, width: u32, height: u32, 
     Some(bpp * pixels * fps.max(1.0))
 }
 
+/// Quanto pesa davvero un file NVENC rispetto al modello di bitrate, a parità di
+/// CQ. Misurato su sei video reali a qualità Media: con gli stessi video il
+/// modello è giusto in media per x264, x265 e SVT-AV1 (0,84–1,16), mentre gli
+/// encoder NVIDIA pesano di più. Serve solo a mostrare stime credibili: la scelta
+/// della qualità continua a usare il modello.
+pub fn estimate_correction(encoder: &str) -> f64 {
+    match encoder {
+        "hevc_nvenc" => 1.4,
+        "h264_nvenc" => 1.7,
+        "av1_nvenc" => 1.25,
+        _ => 1.0,
+    }
+}
+
 /// CRF/CQ che produce (secondo il modello) il bitrate richiesto.
 pub fn crf_for_bitrate(encoder: &str, target_bps: f64, width: u32, height: u32, fps: f64) -> Option<f64> {
     let (crf_ref, bpp_ref) = rate_reference(encoder)?;
@@ -327,6 +341,56 @@ pub fn min_bpp(encoder: &str) -> f64 {
         "av1" => 0.015,
         "hevc" => 0.02,
         _ => 0.03,
+    }
+}
+
+/// Tetto di bitrate (kbit/s) da dichiarare a NVENC in qualità costante (`-cq`).
+///
+/// Se non se ne dichiara uno, la scheda sceglie il livello più basso adatto alla
+/// risoluzione e si ferma al bitrate massimo di quel livello, qualunque qualità
+/// si chieda. Misurato con una RTX 4070 SUPER e materiale molto dettagliato:
+///
+/// | | H.265 | H.264 |
+/// |---|---|---|
+/// | 720p30 | 10 Mbit/s | 13 |
+/// | 1080p30 | 11 | 20 |
+/// | 2160p30 | 22 | 146 |
+///
+/// Qui si dichiara il massimo del livello che i dispositivi di ogni classe
+/// sanno leggere (quelli dei Blu-ray): H.265 fascia alta 4.1 fino al Full HD e
+/// 5.1 fino al 4K, H.264 4.1 fino al Full HD a 30 fps. Non è un obiettivo: i
+/// file crescono solo dove la qualità chiesta lo richiede.
+///
+/// `None` = niente da dichiarare: AV1 e H.264 oltre il Full HD a 30 fps hanno già
+/// margine; QP fisso, bitrate fisso e senza perdita non hanno il problema.
+pub fn nvenc_max_rate_kbps(encoder: &str, width: u32, height: u32, fps: f64) -> Option<u32> {
+    let pixels = width as f64 * height as f64;
+    let fps = if fps.is_finite() && fps > 0.0 { fps } else { 30.0 };
+    if pixels < 1.0 {
+        return None;
+    }
+    match encoder {
+        "hevc_nvenc" => {
+            // Limiti dei livelli HEVC: campioni di luminanza per immagine e al secondo.
+            let rate = pixels * fps;
+            Some(if pixels <= 2_228_224.0 && rate <= 133_693_440.0 {
+                50_000 // livello 4.1
+            } else if pixels <= 8_912_896.0 && rate <= 534_773_760.0 {
+                160_000 // 5.1
+            } else if pixels <= 8_912_896.0 && rate <= 1_069_547_520.0 {
+                240_000 // 5.2
+            } else if rate <= 2_139_095_040.0 {
+                480_000 // 6.1
+            } else {
+                800_000 // 6.2
+            })
+        }
+        "h264_nvenc" => {
+            // Livello H.264 4.1: macroblocchi 16×16 per immagine e al secondo.
+            let blocks = width.div_ceil(16) as f64 * height.div_ceil(16) as f64;
+            (blocks <= 8_192.0 && blocks * fps <= 245_760.0).then_some(62_500)
+        }
+        _ => None,
     }
 }
 
@@ -993,6 +1057,36 @@ pub fn auto_intra_profile(codec: &str, src_codec: &str, deep: bool, alpha: bool,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_nvenc_max_rate_follows_device_classes() {
+        let hevc = |w, h, fps| nvenc_max_rate_kbps("hevc_nvenc", w, h, fps);
+        // fino al Full HD (anche verticale): livello 4.1 fascia alta
+        for (w, h, fps) in [(854, 480, 25.0), (1280, 720, 60.0), (1920, 1080, 23.976), (1920, 1080, 60.0), (1080, 1920, 30.0)] {
+            assert_eq!(hevc(w, h, fps), Some(50_000), "{}x{}@{}", w, h, fps);
+        }
+        // oltre: 5.1 fino al 4K60 (Full HD a 120 fps compreso), poi 5.2, 6.1, 6.2
+        for (w, h, fps) in [(1920, 1080, 120.0), (2560, 1440, 30.0), (3840, 2160, 24.0), (3840, 2160, 60.0), (4096, 2160, 60.0)] {
+            assert_eq!(hevc(w, h, fps), Some(160_000), "{}x{}@{}", w, h, fps);
+        }
+        assert_eq!(hevc(3840, 2160, 120.0), Some(240_000));
+        assert_eq!(hevc(7680, 4320, 60.0), Some(480_000));
+        assert_eq!(hevc(7680, 4320, 120.0), Some(800_000));
+
+        let h264 = |w, h, fps| nvenc_max_rate_kbps("h264_nvenc", w, h, fps);
+        assert_eq!(h264(1920, 1080, 30.0), Some(62_500));
+        assert_eq!(h264(1280, 720, 60.0), Some(62_500));
+        assert_eq!(h264(1920, 1080, 60.0), None, "il livello naturale ha già margine");
+        assert_eq!(h264(3840, 2160, 30.0), None);
+
+        for other in ["av1_nvenc", "libx265", "hevc_vaapi", "hevc_qsv", "hevc_amf"] {
+            assert_eq!(nvenc_max_rate_kbps(other, 1920, 1080, 30.0), None, "{}", other);
+        }
+        // dati mancanti o assurdi: nessun valore a caso
+        assert_eq!(hevc(0, 0, 30.0), None);
+        assert_eq!(hevc(1920, 1080, 0.0), Some(50_000));
+        assert_eq!(hevc(1920, 1080, f64::NAN), Some(50_000));
+    }
 
     fn src_1080p_h264(kbps: f64) -> VideoSource {
         VideoSource {

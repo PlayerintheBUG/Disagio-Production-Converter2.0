@@ -581,6 +581,23 @@ mod tests {
     }
 
     #[test]
+    fn test_nvenc_ceiling_is_emitted_only_in_vbr() {
+        let catalog = Catalog::load_default(false);
+        let joined = |rc: &str| {
+            let mut params = HashMap::new();
+            params.insert("rc".to_string(), serde_json::json!(rc));
+            params.insert("maxrate".to_string(), serde_json::json!("50000k"));
+            params.insert("bufsize".to_string(), serde_json::json!("50000k"));
+            let mut job = Job::new("in.mkv", "out.mkv");
+            job.output.streams.push(OutStream::new_encode(StreamKind::Video, 0, "hevc_nvenc", params));
+            CommandBuilder::build(&job, &catalog).join(" ")
+        };
+        assert!(joined("vbr").contains("-maxrate:v:0 50000k -bufsize:v:0 50000k"), "{}", joined("vbr"));
+        assert!(!joined("cbr").contains("maxrate"));
+        assert!(!joined("constqp").contains("maxrate"));
+    }
+
+    #[test]
     fn test_nvenc_cbr_and_constqp_parameters() {
         let catalog = Catalog::load_default(false);
 

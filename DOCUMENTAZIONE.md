@@ -31,10 +31,13 @@
    - [6.2 Lo stato centrale FfGuiApp](#62-lo-stato-centrale-ffguiapp)
    - [6.3 I pannelli](#63-i-pannelli)
    - [6.4 Temi e multi-lingua](#64-temi-e-multi-lingua)
-7. [Upscaling con Video2X (opzionale)](#7-upscaling-con-video2x-opzionale)
-   - [7.1 Il core (upscaler.rs)](#71-il-core-corresrcupscalerrs)
-   - [7.2 Il pannello (upscale_panel.rs)](#72-il-pannello-guisrcuiupscale_panelrs)
-   - [7.3 Installazione e problemi comuni](#73-installazione-e-problemi-comuni)
+7. [Upscaling (motori opzionali)](#7-upscaling-motori-opzionali)
+   - [7.1 ArtCNN e NVIDIA (engines.rs)](#71-artcnn-e-nvidia-enginesrs)
+   - [7.2 Il processo NVIDIA (nvvsr.rs)](#72-il-processo-nvidia-nvvsrrs)
+   - [7.3 Componenti scaricabili (components.rs)](#73-componenti-scaricabili-componentsrs)
+   - [7.4 Video2X (upscaler.rs)](#74-video2x-upscalerrs)
+   - [7.5 La pagina (upscale_panel.rs, upscale_engines.rs)](#75-la-pagina-upscale_panelrs-upscale_enginesrs)
+   - [7.6 Installazione e problemi comuni](#76-installazione-e-problemi-comuni)
 8. [Impostazioni utente e percorsi sul disco](#8-impostazioni-utente-e-percorsi-sul-disco)
 9. [Test](#9-test)
 10. [Limiti noti e punti di attenzione](#10-limiti-noti-e-punti-di-attenzione)
@@ -82,7 +85,8 @@ Il progetto è nato come convertitore audio/video e si è esteso su tre direttri
 │  containers.rs  size_estimator.rs  cmdview.rs  storage.rs (XDG)     │
 │  backends/: gpu.rs (rileva encoder)  whisper.rs (venv Python)       │
 │             ffmpeg.rs (estr. audio, mux/burn sottotitoli)           │
-│  upscaler.rs (Video2X: opzioni, validazione, riga di comando)        │
+│  engines.rs (ArtCNN, NVIDIA)  nvvsr.rs (processo NVIDIA)             │
+│  components.rs (download verificati)  upscaler.rs (Video2X)          │
 └───────────────┬────────────────────────────────────────────────────┘
                 │ processi figli / pipe
 ┌───────────────▼────────────────────────────────────────────────────┐
@@ -294,7 +298,18 @@ Il modulo più corposo (1975 righe). Quattro aree:
   2. corregge per risoluzione di uscita (≥2160 +2, 1440 +1, 1080 0, 720 −1, ≤576 −2) e fps (>50 +1); la profondità non conta;
   3. con l'analisi del sorgente attiva: qualità del sorgente in "bpp H.264" (<0.03 +4, <0.06 +2, <0.12 +1, <0.30 0, oltre −1). Somma dei correttivi limitata a [−4, +6];
   4. **mai più bit dell'equivalente del sorgente** nel nuovo codec (`sorgente · eff_src/eff_dst`, ridotto se si scala): il CRF sale fino a +8;
-  5. **tetto di dimensione = massimo**: target `cap·0.97/durata − audio`; se il bitrate atteso sta sotto il 90% del tetto resta il CRF (+`maxrate`/`bufsize` per x264/x265), altrimenti bitrate (`b_v`, `rc=cbr` per nvenc/amf) non sotto i bpp minimi (x264 0.03, HEVC 0.02, AV1 0.015); se non basta, avviso "tetto non raggiungibile" con i MB necessari.
+  5. **tetto di dimensione = massimo**: target `cap·0.97/durata − audio`; se il bitrate atteso sta sotto il 90% del tetto resta il CRF (+`maxrate`/`bufsize` per x264/x265/VP9 e per H.264/H.265 NVENC), altrimenti bitrate (`b_v`, `rc=cbr` per nvenc/amf) non sotto i bpp minimi (x264 0.03, HEVC 0.02, AV1 0.015); se non basta, avviso "tetto non raggiungibile" con i MB necessari.
+- **Tetto NVENC** (`lift_nvenc_ceiling` → `quality::nvenc_max_rate_kbps`), in **tutte** le modalità a qualità costante, Manuale compresa. Con `rc=vbr` e `-cq`, se non si dichiara un `-maxrate` la scheda sceglie il livello più basso adatto alla risoluzione e si ferma al suo bitrate massimo, qualunque qualità si chieda: in H.265 11 Mbit/s in 1080p30 e 22 in 2160p30, in H.264 20 in 1080p30 (misurati). In 4K «Alta» e «Media» davano lo stesso file. Si dichiara il massimo del livello che i dispositivi di quella classe sanno leggere:
+
+  | Uscita | H.265 | H.264 |
+  |---|---|---|
+  | fino a 1080p30 | 50 Mbit/s (4.1 fascia alta) | 62,5 Mbit/s (4.1) |
+  | 1080p60 | 50 Mbit/s (4.1 fascia alta) | nessuno: il livello naturale basta |
+  | fino a 2160p60 | 160 Mbit/s (5.1 fascia alta, come i Blu-ray 4K) | nessuno |
+  | oltre | 240, 480 o 800 Mbit/s (5.2, 6.1, 6.2) | nessuno |
+
+  È un massimo, non un obiettivo: i file crescono solo dove la qualità chiesta lo richiede. Restano com'erano QP fisso, bitrate fisso e senza perdita, che non hanno il problema, e AV1, che si ferma solo intorno ai 130 Mbit/s in 4K. I valori scritti a mano in «Bitrate massimo» e «Buffer» (parametri `maxrate` e `bufsize` dei TOML) non vengono toccati. Test con la scheda vera: `cargo test -p ffgui-core -- --ignored`.
+- **Stime NVENC** (`quality::estimate_correction`): a parità di CQ i file NVIDIA pesano più di quanto dica il modello (H.265 ×1,4, H.264 ×1,7, AV1 ×1,25, su sei video reali). La correzione vale solo per le stime mostrate, non per la scelta della qualità.
 - **`apply_quality_to_job`** in Auto: stesso codec video e nessuna scala → **copia** del flusso (qualità identica); audio con `quality::auto_audio` (stesso formato → copia; da senza perdita → bitrate trasparente: Opus 160k, AAC 256k, MP3 V0; da formato con perdita → bitrate equivalente ×1.1 fra un minimo e il trasparente, arrotondato alle scelte del TOML; frequenza di campionamento del sorgente conservata); immagini con `quality::auto_image` (da senza perdita → WebP lossless, da JPEG → WebP 90, JPEG q 2, PNG livello 9).
 
 **Profili** (`BatchProfile`, tutti in **Auto** di default): `archive_video` (HEVC/MKV + Opus), `compatible_video` (H.264/MP4 + AAC), `default_video_with(gpu_codec)` usa l'encoder GPU **realmente rilevato**, `audio_profile(opus|m4a|mp3|flac)`, `image_profile(webp|jpg|png)` (codec `libwebp`, `mjpeg`, `png`; l'uscita immagine diventa uno stream `Image` → `-frames:v 1`). `describe()` produce righe leggibili + warning di compatibilità.
@@ -414,7 +429,7 @@ Punti chiave del ciclo di vita:
 
 **Font**: Inter (testo; Inter Medium come famiglia `"medium"` per titoli e pulsanti) e JetBrains Mono (comando e log), sottoinsiemi in `gui/assets/fonts/` con le licenze OFL, caricati da `theme::install_fonts` prima dei font predefiniti di egui, che restano come riserva per simboli ed emoji.
 
-**Screenshot di prova** (solo sviluppo): `FFGUI_SCREENSHOT=out.png` salva la finestra dopo 90 frame e chiude; con `FFGUI_TAB`, `FFGUI_OPEN`, `FFGUI_GOAL`, `FFGUI_THEME`, `FFGUI_CUSTOMIZE`, `FFGUI_SETTINGS`, `FFGUI_NODOCK`, `FFGUI_COLLAPSED` si sceglie cosa mostrare. Conviene puntare `XDG_CONFIG_HOME`/`XDG_DATA_HOME` su una cartella temporanea per non toccare le impostazioni reali.
+**Screenshot di prova** (solo sviluppo): `FFGUI_SCREENSHOT=out.png` salva la finestra dopo 90 frame e chiude; con `FFGUI_TAB`, `FFGUI_OPEN`, `FFGUI_GOAL`, `FFGUI_THEME`, `FFGUI_CUSTOMIZE`, `FFGUI_SETTINGS`, `FFGUI_NODOCK`, `FFGUI_COLLAPSED`, `FFGUI_ENGINE`, `FFGUI_EXPAND`, `FFGUI_ACTION` (`install`, `upscale`, `convert`, `batch`), `FFGUI_BATCH_DIR`, `FFGUI_GOAL_FRAME`, `FFGUI_ACTION_FRAME` e `FFGUI_FRAME` si sceglie cosa mostrare e quando. Conviene puntare `XDG_CONFIG_HOME`/`XDG_DATA_HOME` su una cartella temporanea per non toccare le impostazioni reali.
 
 | Pannello | File | Cosa fa |
 |---|---|---|
@@ -428,7 +443,7 @@ Punti chiave del ciclo di vita:
 | **Confronto / Stima precisa** | `ui/compare_view.rs` | pulsanti sotto il comando; finestra prima/dopo/differenze con PSNR; elaborazioni in thread con `mpsc` |
 | **Strumenti** | `ui/tools_panel.rs` | scheda con taglio, unione, estrai audio, GIF/WebP, miniature/provini, copertina |
 | **Settings** | `ui/settings_dialog.rs` | vedi §6.4 e §8 |
-| **Upscaling** | `ui/upscale_panel.rs` | vedi §7 |
+| **Upscaling** | `ui/upscale_panel.rs`, `ui/upscale_engines.rs` | vedi §7 |
 
 **Esecuzione della coda** (`spawn_next_queue_items`, `app.rs:1156`): scheduler che avvia job fino a `parallel_jobs`, con **vincolo GPU**: i task GPU vivi non superano `max_gpu_sessions` (il job in eccesso resta pending e riparte al frame successivo). Il `StepKind::FfmpegTemplate` (batch) viene eseguito da un **thread orchestratore** che fa probe → instantiate → qualità → validate → build → run, trasformando tutto in un flusso uniforme di `Event` (con `attach_from` per propagare la cancellazione).
 
@@ -446,13 +461,52 @@ Punti chiave del ciclo di vita:
 
 ---
 
-## 7. Upscaling con Video2X (opzionale)
+## 7. Upscaling (motori opzionali)
+
+Tre motori, scelti nella pagina con `AppSettings.upscale.engine`: **ArtCNN**, **NVIDIA RTX** e **Video2X**. Nessuno è incluso nel programma e nessuno è necessario al resto. Guida per l'utente (installazione su Linux e Windows, uso, problemi): **[GUIDA_UPSCALING.md](GUIDA_UPSCALING.md)**.
+
+Misure su RTX 4070 SUPER, 1080p → 4K, H.265 NVENC `p3`: ArtCNN Veloce 159 fps, NVIDIA Alta 158, NVIDIA Massima 129, ArtCNN Accurata circa 30. Con i primi due il limite è il codificatore video, non il modello. Fedeltà all'originale 4K (VMAF 4K, una clip reale ridotta a 1080p): ArtCNN Nitido 93,8 (Accurata 93,9), NVIDIA Alta 91,3, Massima 90,9, Lanczos 88,5.
+
+### 7.1 ArtCNN e NVIDIA (`engines.rs`)
+
+- **`SourceVideo::from_probe`**: dimensioni come si vedono (rotazione dei telefoni applicata), frequenza esatta come frazione, 10 bit, interlacciamento, proporzioni dei pixel, livelli e colori. I campi nuovi di `MediaStream` (`rotation`, `sample_aspect`, `interlaced`, `frame_rate`, `color_range`) vengono da `probe.rs`.
+- **`EngineJob`** costruisce i comandi. `artcnn_commands` ne restituisce una lista in ordine di preferenza:
+  1. **tutto su GPU NVIDIA**: `-hwaccel cuda` → `hwupload=derive_device=vulkan` → `libplacebo` con lo shader → `hwupload=derive_device=cuda` → NVENC. I fotogrammi non passano mai dalla memoria di sistema. Si usa solo se la scheda sa decodificare quel formato e non servono rotazione, deinterlacciamento o ritaglio;
+  2. **compatibile**: decodifica normale e filtro Vulkan, per qualunque scheda ed encoder.
+
+  `start_first_working` passa al successivo se un comando fallisce **prima** di produrre fotogrammi.
+- **3× e 4×**: la rete raddoppia, quindi servono due passaggi `libplacebo`.
+- **Tracce** (`track_args`): audio copiato se il contenitore lo ammette, altrimenti AAC; sottotitoli secondo `model::subtitle_plan`; font allegati nei MKV; capitoli e metadati. Ciò che non si può conservare compare come nota nella pagina.
+- **Colori**: se il sorgente non dichiara la matrice, si scrive quella che i lettori avrebbero usato alla sua risoluzione. Senza, un video in definizione standard ingrandito cambierebbe tinta.
+- **Codifica automatica** (`resolve_codec`): `hevc_nvenc`, `hevc_qsv`, `hevc_amf`, altrimenti `libx264`. Qualità Alta/Media/Bassa da `quality::base_quality`.
+- **Tetto NVENC**: `-maxrate`/`-bufsize` da `quality::nvenc_max_rate_kbps`, come nelle conversioni normali (vedi §5.7).
+- I percorsi degli shader nel filtro passano da `filter_value`, che applica le due riscritture richieste da ffmpeg (nomi con apostrofi, parentesi, due punti).
+
+### 7.2 Il processo NVIDIA (`nvvsr.rs`)
+
+Usa **RTX Video Super Resolution** tramite l'interfaccia C ufficiale dell'SDK Video Effects (header MIT in `NVIDIA-Maxine/Maxine-VFX-SDK`), caricata a richiesta con `libloading`. Niente Python né PyTorch.
+
+- **Processo separato**: il programma lancia sé stesso con `--nvidia-vsr-worker <JSON>` (`run_worker_if_requested` è la prima riga di `main`). Un errore delle librerie o del driver non può chiudere l'interfaccia.
+- **Catena**: ffmpeg decodifica (NVDEC se possibile) e scrive fotogrammi grezzi → memoria bloccata → GPU: NV12→RGBA, modello, RGBA→NV12 → ffmpeg codifica e aggiunge le altre tracce dal file originale.
+- **`pump`**: lettura, GPU e scrittura in tre thread che si scambiano sempre gli stessi quattro buffer per lato. A fine video la scrittura svuota la coda prima di chiudere; il numero di fotogrammi scritti viene confrontato con quelli elaborati. È generica sul tipo di buffer, così i test la provano senza scheda video.
+- **10 bit**: le librerie non leggono il P010, quindi i fotogrammi viaggiano come RGB a 10 bit (`x2bgr10le`) e la conversione la fa ffmpeg (circa 80 fps invece di 158). Con H.264 si resta a 8 bit.
+- **Ritmo costante**: i fotogrammi grezzi non portano i tempi, quindi un sorgente a frequenza variabile viene portato a frequenza fissa con `fps=…:start_time=0`, che conserva il sincronismo con l'audio.
+- **Annullamento**: `q` su stdin o chiusura della pipe (programma terminato) fermano la decodifica; la catena si svuota e il file parziale resta leggibile.
+- **Progresso**: righe nel formato di `ffmpeg -progress`, lette da `ProgressParser::Ffmpeg`.
+- Le librerie si caricano tutte prima, con percorso completo e in ordine di dipendenza: così non servono `LD_LIBRARY_PATH` o `PATH`, che erediterebbe anche ffmpeg.
+
+### 7.3 Componenti scaricabili (`components.rs`)
+
+- `Component::ArtCnn` (6 shader, 2,9 MB, da un commit fisso di GitHub) e `Component::NvidiaVsr` (13 librerie su Linux, 11 su Windows; 114 MB da scaricare, 182 MB su disco).
+- Le librerie NVIDIA stanno in un pacchetto PyPI da 444 MB: di ogni file si scarica solo il suo tratto compresso con una richiesta HTTP Range e lo si espande qui. Posizioni, dimensioni e **sha256** sono fisse nel codice.
+- Download con `curl` (per ArtCNN basta anche `wget`), in una cartella `.parziale`: un'installazione interrotta riprende. La cartella definitiva compare solo quando tutti i file sono verificati.
+- Per aggiornare NVIDIA a una versione nuova vanno ricalcolate le tabelle (voci dello zip: inizio dei dati, dimensioni, sha256) e controllati i nomi in `LOAD_ORDER`.
+
+### 7.4 Video2X (`upscaler.rs`)
 
 > **Storico**: fino a dicembre 2026 esisteva anche un motore "Veyra" (Veyra.exe sotto Proton + layer Vulkan `veyra-bridge` con shared memory POSIX). È stato **rimosso**: era instabile su Linux, inutile su Windows e il suo codice `mmap`/`std::os::unix` impediva la compilazione del progetto per Windows. Le impostazioni vecchie (`veyra_dir`, `proton_dir`, `vbridge_layer_dir`, `upscaler_engine`) vengono semplicemente ignorate al caricamento.
 
 [Video2X](https://github.com/k4yt3x/video2x) 6.x è un upscaler/interpolatore AI nativo per **Linux e Windows** (Vulkan). DPC lo lancia come processo esterno: se manca, il pannello mostra come installarlo e il resto del programma funziona normalmente.
-
-### 7.1 Il core (`core/src/upscaler.rs`)
 
 - **`Video2xOptions`** (serializzabile, salvata in `AppSettings.video2x` con `#[serde(default)]`): processore, scala, modelli per processore, rumore Real-CUGAN, shader e dimensione libplacebo, modello/moltiplicatore/soglia scena RIFE, GPU Vulkan (`-d`), decodifica HW (`-a`), encoder (`-c`), qualità, preset, `--pix-fmt`, copia audio/sottotitoli, argomenti extra.
 - **Tabelle dei vincoli** (dal sorgente di Video2X, `tools/video2x/src/argparse.cpp`): `REALESRGAN_MODELS` / `REALCUGAN_MODELS` con le scale ammesse per modello, `realcugan_noise_levels(model, scale)`, `LIBPLACEBO_SHADERS`, `RIFE_MODELS`.
@@ -464,9 +518,11 @@ Punti chiave del ciclo di vita:
 - **`video2x_available`**: PATH per i nomi semplici (su Windows prova anche `.exe`), CWD per i percorsi con separatori. **`list_devices`** esegue `video2x --list-devices` per il selettore GPU.
 - **Progresso**: barre tqdm/indicatif su stderr ridisegnate con `\r`; `parse_percent_from_line` (runner) è conservativo per evitare falsi positivi.
 
-### 7.2 Il pannello (`gui/src/ui/upscale_panel.rs`)
+### 7.5 La pagina (`upscale_panel.rs`, `upscale_engines.rs`)
 
-Organizzato in passaggi numerati:
+In alto le **tessere** dei tre motori con lo stato (*Pronto* / *Da installare*). Sotto, per ArtCNN e NVIDIA, il riquadro di installazione (un clic, progresso, comandi manuali da copiare, requisiti mancanti), che si riduce a una riga quando è tutto a posto. Poi video sorgente, ingrandimento e qualità, uscita e codifica, avvio. Con la codifica automatica e un driver NVIDIA presente si parte senza aspettare il rilevamento completo delle schede.
+
+Con **Video2X** i passaggi sono:
 
 1. **Video sorgente** — "Scegli video…", "Usa il file aperto" (quello della scheda File Singolo) o drag & drop sulla finestra mentre la scheda è attiva; ffprobe in background mostra risoluzione, fps, durata e codec.
 2. **Cosa vuoi ottenere?** — profili a un clic (`upscaler::PROFILES`): Anime veloce (Real-ESRGAN animevideov3 2×), Anime qualità (Real-CUGAN SE 2× con denoise), Film/video reali (Real-ESRGAN generalv3 4×), Anime in 4K rapido (Anime4K a 3840×2160), Più fluido (RIFE 2× FPS).
@@ -475,7 +531,19 @@ Organizzato in passaggi numerati:
 
 **Avvio**: i problemi bloccanti sono elencati sopra il pulsante; durante l'elaborazione barra con % + tempo trascorso/rimanente, **⏹ Ferma**; a fine lavoro "Apri in File Singolo". Il comando esatto è visibile e copiabile; il log è nel pannello (il terminale FFmpeg in basso è nascosto in questa scheda). Gli output incompleti vengono **rinominati `*.partial`**. Le opzioni sono salvate all'avvio dell'elaborazione e alla chiusura dell'app (`Drop for FfGuiApp` ferma anche il processo).
 
-### 7.3 Installazione e problemi comuni
+### 7.6 Installazione e problemi comuni
+
+ArtCNN e NVIDIA: vedi [GUIDA_UPSCALING.md](GUIDA_UPSCALING.md). Prova da terminale, con lo stesso codice della pagina:
+
+```bash
+cargo run --release -p ffgui-core --bin ffcli -- --install artcnn
+```
+
+```bash
+cargo run --release -p ffgui-core --bin ffcli -- --upscale in.mp4 out.mkv '{"engine":"nvidia","scale":2}'
+```
+
+Video2X:
 
 - Scarica da <https://github.com/k4yt3x/video2x/releases> (Windows: installer o .zip; Linux: AppImage/pacchetto). Se non è nel PATH, nel pannello: **"Scegli eseguibile…"**.
 - Serve una GPU con driver **Vulkan**; con più GPU usa "Avanzate → Rileva".
@@ -500,6 +568,8 @@ video2x -i in.mp4 -o in_x2.mp4 -p realesrgan -s 2 --realesrgan-model realesr-ani
 └── codecs/                # override dei codec TOML
 
 ~/.local/share/ffgui/
+├── upscale/artcnn/        # shader ArtCNN (opzionali)
+├── upscale/nvidia-vsr/    # librerie NVIDIA Video Super Resolution (opzionali)
 ├── whisper/venv/          # venv Python per faster-whisper
 └── whisper_run.py         # scritto automaticamente (embedded, solo se cambia)
 

@@ -363,6 +363,7 @@ pub fn resolve_quality(
             let crf = decision.crf.clamp(0, crf_max_for(codec_id)) as u32;
             let expected_txt = decision
                 .expected_bps
+                .map(|b| b * crate::quality::estimate_correction(codec_id))
                 .map(|b| format!(", ~{:.1} Mbps attesi", b / 1_000_000.0))
                 .unwrap_or_default();
             let detail = decision.notes.join("; ");
@@ -394,9 +395,16 @@ pub fn resolve_quality(
                         let fits = decision.expected_bps.map(|e| e <= cap_bps * 0.9).unwrap_or(false);
                         if fits {
                             if supports_vbv_cap(codec_id) {
-                                let kbps = (cap_bps / 1000.0) as u32;
+                                let mut kbps = (cap_bps / 1000.0) as u32;
+                                let mut buffer = kbps * 2;
+                                // NVENC: il tetto non deve superare quello del livello,
+                                // e un buffer più grande alzerebbe il livello.
+                                if let Some(max) = crate::quality::nvenc_max_rate_kbps(codec_id, dst_w, dst_h, src.fps) {
+                                    kbps = kbps.min(max);
+                                    buffer = kbps;
+                                }
                                 extra_params.insert("maxrate".to_string(), serde_json::json!(format!("{}k", kbps)));
-                                extra_params.insert("bufsize".to_string(), serde_json::json!(format!("{}k", kbps * 2)));
+                                extra_params.insert("bufsize".to_string(), serde_json::json!(format!("{}k", buffer)));
                             }
                             cap_note = format!("; {} rispettato senza ridurre la qualità", cap_desc);
                         } else {
@@ -479,7 +487,7 @@ fn insert_quality_param(extra: &mut HashMap<String, serde_json::Value>, codec_id
 
 /// Encoder che accettano `-maxrate/-bufsize` insieme al CRF (CRF "con tetto").
 fn supports_vbv_cap(codec_id: &str) -> bool {
-    matches!(codec_id, "libx264" | "libx265" | "libvpx-vp9" | "mpeg2video")
+    matches!(codec_id, "libx264" | "libx265" | "libvpx-vp9" | "mpeg2video" | "hevc_nvenc" | "h264_nvenc")
 }
 
 /// Dimensioni di uscita a partire da quelle del sorgente e dai lati imposti dal filtro scala.
@@ -643,6 +651,7 @@ pub fn apply_quality_to_job(
     }
 
     if *video_mode == QualityMode::Manual {
+        lift_nvenc_ceiling(job, probe);
         return summaries;
     }
 
@@ -700,7 +709,43 @@ pub fn apply_quality_to_job(
         summaries.push(format!("Video ({}) → {}", id, resolved.summary));
     }
 
+    lift_nvenc_ceiling(job, probe);
     summaries
+}
+
+/// Dichiara a NVENC un tetto di bitrate adatto alla risoluzione quando si lavora
+/// a qualità costante (vedi [`crate::quality::nvenc_max_rate_kbps`]). Un valore
+/// scelto dall'utente, o dal limite di dimensione, non viene toccato.
+fn lift_nvenc_ceiling(job: &mut Job, probe: Option<&crate::probe::ProbeResult>) {
+    use crate::model::StreamKind;
+    for stream in job.output.streams.iter_mut().filter(|s| s.kind == StreamKind::Video) {
+        let Some(src) = probe.and_then(|p| p.stream_by_index(stream.source_index)) else {
+            continue;
+        };
+        let (Some(w), Some(h)) = (src.width, src.height) else {
+            continue;
+        };
+        let (dst_w, dst_h) = dst_dims_from_filters(&stream.filters);
+        let (w, h) = output_dims(w, h, dst_w, dst_h);
+        let exact = src.frame_rate.map(|(n, d)| n as f64 / d.max(1) as f64).unwrap_or(0.0);
+        let fps = src.fps.unwrap_or(0.0).max(exact);
+        let CodecConfig::Encode { id, params } = &mut stream.codec else {
+            continue;
+        };
+        let text = |key: &str| params.get(key).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        let constant_quality = matches!(text("rc").as_str(), "" | "vbr") && text("tune") != "lossless";
+        let (own_max, own_buffer) = (!text("maxrate").is_empty(), !text("bufsize").is_empty());
+        if !constant_quality || own_max {
+            continue;
+        }
+        if let Some(kbps) = crate::quality::nvenc_max_rate_kbps(id, w, h, fps) {
+            let value = serde_json::json!(format!("{}k", kbps));
+            if !own_buffer {
+                params.insert("bufsize".to_string(), value.clone());
+            }
+            params.insert("maxrate".to_string(), value);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -2155,6 +2200,126 @@ mod profile_tests {
         assert_eq!(res.extra_params.get("b_v"), Some(&serde_json::json!(format!("{}k", res.bitrate_kbps.unwrap()))));
         assert_eq!(res.extra_params.get("rc"), Some(&serde_json::json!("cbr")));
         assert_eq!(res.extra_params.get("cq"), Some(&serde_json::Value::Null));
+    }
+
+    /// Lavoro con una traccia video `codec` da una sorgente `w`×`h` a `fps`.
+    fn nvenc_job(codec: &str, w: u32, h: u32, fps: u32, params: &[(&str, serde_json::Value)]) -> (Job, crate::probe::ProbeResult) {
+        use crate::model::{OutStream, StreamKind};
+        let probe = crate::probe::ProbeResult {
+            file: PathBuf::from("video.mkv"),
+            duration_s: Some(60.0),
+            format_name: None,
+            bit_rate: Some(40_000_000),
+            size_bytes: None,
+            streams: vec![crate::probe::MediaStream {
+                index: 0,
+                kind: StreamKind::Video,
+                codec_name: Some("prores".into()),
+                width: Some(w),
+                height: Some(h),
+                fps: Some(fps as f64),
+                ..Default::default()
+            }],
+        };
+        let mut job = Job::new("video.mkv", "out.mkv");
+        let params = params.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
+        job.output.streams.push(OutStream::new_encode(StreamKind::Video, 0, codec, params));
+        (job, probe)
+    }
+
+    /// (maxrate, bufsize) dopo aver applicato la qualità.
+    fn ceiling(job: &mut Job, probe: &crate::probe::ProbeResult, mode: &QualityMode) -> (Option<String>, Option<String>) {
+        apply_quality_to_job(job, mode, &AudioQualityMode::Manual, Some(probe), Some(300_000_000));
+        let CodecConfig::Encode { params, .. } = &job.output.streams[0].codec else { panic!("copia inattesa") };
+        let get = |k: &str| params.get(k).and_then(|v| v.as_str()).map(String::from);
+        (get("maxrate"), get("bufsize"))
+    }
+
+    /// In ogni modalità a qualità costante NVENC riceve un tetto adatto alla
+    /// risoluzione: senza, la scheda si limita da sola (11 Mbit/s in Full HD).
+    #[test]
+    fn test_nvenc_constant_quality_gets_explicit_ceiling() {
+        let some = |s: &str| (Some(s.to_string()), Some(s.to_string()));
+        let modes = [
+            QualityMode::Manual,
+            QualityMode::Preset(QualityTier::High),
+            QualityMode::Fixed { param_id: String::new(), value: 16.0 },
+            QualityMode::Auto(AutoOptions::default()),
+        ];
+        for mode in &modes {
+            let (mut job, probe) = nvenc_job("hevc_nvenc", 1920, 1080, 25, &[]);
+            assert_eq!(ceiling(&mut job, &probe, mode), some("50000k"), "{:?}", mode);
+            let (mut job, probe) = nvenc_job("hevc_nvenc", 3840, 2160, 50, &[]);
+            assert_eq!(ceiling(&mut job, &probe, mode), some("160000k"), "{:?}", mode);
+            let (mut job, probe) = nvenc_job("h264_nvenc", 1920, 1080, 25, &[]);
+            assert_eq!(ceiling(&mut job, &probe, mode), some("62500k"), "{:?}", mode);
+        }
+        // conta la risoluzione di uscita, non quella del sorgente
+        let (mut job, probe) = nvenc_job("hevc_nvenc", 3840, 2160, 25, &[]);
+        job.output.streams[0].filters.push("scale=-2:'min(1080,ih)'".into());
+        assert_eq!(ceiling(&mut job, &probe, &QualityMode::Preset(QualityTier::Medium)), some("50000k"));
+    }
+
+    #[test]
+    fn test_nvenc_ceiling_respects_user_and_other_modes() {
+        let mode = QualityMode::Manual;
+        let none = (None, None);
+        let v = |s: &str| serde_json::json!(s);
+        // scelto dall'utente: resta; il buffer si completa soltanto se manca il tetto
+        let (mut job, probe) = nvenc_job("hevc_nvenc", 1920, 1080, 25, &[("maxrate", v("8M"))]);
+        assert_eq!(ceiling(&mut job, &probe, &mode), (Some("8M".into()), None));
+        let (mut job, probe) = nvenc_job("hevc_nvenc", 1920, 1080, 25, &[("bufsize", v("20M"))]);
+        assert_eq!(ceiling(&mut job, &probe, &mode), (Some("50000k".into()), Some("20M".into())));
+        // bitrate fisso, QP fisso, senza perdita e altri encoder non hanno il problema
+        for params in [[("rc", v("cbr"))], [("rc", v("constqp"))], [("tune", v("lossless"))]] {
+            let (mut job, probe) = nvenc_job("hevc_nvenc", 1920, 1080, 25, &params);
+            assert_eq!(ceiling(&mut job, &probe, &mode), none, "{:?}", params);
+        }
+        for codec in ["av1_nvenc", "libx265", "hevc_vaapi"] {
+            let (mut job, probe) = nvenc_job(codec, 1920, 1080, 25, &[]);
+            assert_eq!(ceiling(&mut job, &probe, &mode), none, "{}", codec);
+        }
+    }
+
+    /// Con un limite di dimensione il tetto è quello del limite: prima il file
+    /// restava piccolo solo perché la scheda si limitava da sola.
+    #[test]
+    fn test_nvenc_size_limit_becomes_real_ceiling() {
+        // 200 MB in 60 s ≈ 27 Mbit/s: ampio per la qualità automatica in Full HD
+        let limit = |mb: f64| QualityMode::Auto(AutoOptions { size_cap: Some(SizeCap::Megabytes(mb)), use_bpp_probe: true });
+        let (mut job, probe) = nvenc_job("hevc_nvenc", 1920, 1080, 25, &[]);
+        let (max, buffer) = ceiling(&mut job, &probe, &limit(200.0));
+        let kbps: u32 = max.clone().unwrap().trim_end_matches('k').parse().unwrap();
+        assert!((26_000..28_000).contains(&kbps), "{}", kbps);
+        assert_eq!(max, buffer);
+        // limite enorme: vale comunque il massimo del livello
+        let (mut job, probe) = nvenc_job("hevc_nvenc", 1920, 1080, 25, &[]);
+        assert_eq!(ceiling(&mut job, &probe, &limit(5000.0)).0.as_deref(), Some("50000k"));
+    }
+
+    /// Prova vera sulla scheda (`cargo test -- --ignored`): a CQ basso un video
+    /// pieno di dettagli deve superare i 10-11 Mbit/s a cui si fermava.
+    #[test]
+    #[ignore = "serve una scheda NVIDIA"]
+    fn test_nvenc_real_encode_is_not_capped() {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, out) = (dir.path().join("s.mkv"), dir.path().join("o.mkv"));
+        let run = |args: &[String]| {
+            let o = std::process::Command::new("ffmpeg").args(args).output().expect("ffmpeg");
+            assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        };
+        let gen = "-v error -y -f lavfi -i testsrc2=s=1920x1080:r=30:d=3,noise=alls=14:allf=t,format=yuv420p -c:v libx264 -preset ultrafast -qp 4";
+        run(&gen.split(' ').map(String::from).chain([src.to_string_lossy().into_owned()]).collect::<Vec<_>>());
+        let probe = crate::probe::probe_file(&src).unwrap();
+        for (codec, old) in [("hevc_nvenc", 11.5), ("h264_nvenc", 21.0)] {
+            let mut job = Job::new(&src, &out);
+            job.output.streams.push(crate::model::OutStream::new_encode(crate::model::StreamKind::Video, 0, codec, HashMap::new()));
+            let mode = QualityMode::Fixed { param_id: String::new(), value: 16.0 };
+            apply_quality_to_job(&mut job, &mode, &AudioQualityMode::Manual, Some(&probe), None);
+            run(&crate::builder::CommandBuilder::build(&job, &Catalog::load_default(false)));
+            let mbit = std::fs::metadata(&out).unwrap().len() as f64 * 8.0 / 3.0 / 1e6;
+            assert!(mbit > old * 1.5, "{}: {:.1} Mbit/s, ancora limitato", codec, mbit);
+        }
     }
 
     #[test]

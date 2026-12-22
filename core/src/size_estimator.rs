@@ -302,6 +302,7 @@ fn estimate_stream_bitrate(stream: &OutStream, catalog: &Catalog, probe: Option<
                         let (fw, fh) = crate::batch::dst_dims_from_filters(&stream.filters);
                         let (dw, dh) = crate::batch::output_dims(sw, sh, fw, fh);
                         if let Some(model) = crate::quality::estimate_video_bitrate(id, crf, dw, dh, fps) {
+                            let model = model * crate::quality::estimate_correction(id);
                             // A CRF costante raramente si supera l'equivalente del sorgente.
                             let capped = src_v
                                 .as_ref()
@@ -420,6 +421,44 @@ fn estimate_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Stime a qualità costante su NVENC contro i risultati misurati su video
+    /// veri (Mbit/s): devono stare entro l'incertezza dichiarata.
+    #[test]
+    fn test_nvenc_estimates_match_measured_files() {
+        let catalog = Catalog::load_default(false);
+        // (larghezza, altezza, fps, bitrate sorgente, CQ, reale)
+        for (w, h, fps, src, cq, real) in [
+            (1920, 1080, 24.0, 17.8, 22, 9.6),
+            (3840, 2160, 30.0, 48.5, 25, 28.2),
+            (2560, 1440, 60.0, 6.1, 37, 6.4),
+        ] {
+            let probe = ProbeResult {
+                file: "v.mp4".into(),
+                duration_s: Some(8.0),
+                format_name: None,
+                bit_rate: None,
+                size_bytes: None,
+                streams: vec![crate::probe::MediaStream {
+                    index: 0,
+                    kind: StreamKind::Video,
+                    codec_name: Some("h264".into()),
+                    width: Some(w),
+                    height: Some(h),
+                    fps: Some(fps),
+                    bit_rate: Some((src * 1e6) as u64),
+                    ..Default::default()
+                }],
+            };
+            let mut job = Job::new("v.mp4", "o.mkv");
+            let params = HashMap::from([("cq".to_string(), serde_json::json!(cq))]);
+            job.output.streams.push(OutStream::new_encode(StreamKind::Video, 0, "hevc_nvenc", params));
+            // 8 secondi: i byte stimati coincidono con i bit al secondo
+            let est = estimate_job_size_raw(&job, &catalog, Some(&probe)) as f64 / 1e6;
+            assert!((est / real - 1.0).abs() < 0.35, "{}x{}: stima {:.1}, reale {}", w, h, est, real);
+        }
+        assert_eq!(crate::quality::estimate_correction("libx265"), 1.0);
+    }
     use crate::model::{OutStream, StreamKind};
     use crate::probe::{MediaStream, ProbeResult};
     use std::path::PathBuf;
