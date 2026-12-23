@@ -1,4 +1,4 @@
-# DPC 2.0 — prossima versione (non ancora pubblicata) · correzioni
+# DPC 2.0 — v1.6.1 (23/12/2026) · correzioni
 
 ## 🛠 Correzioni
 - **Foto da iPhone (HEIC) intere**: prima ne usciva solo un angolo di 512×512, dato per riuscito. Ora sono complete e raddrizzate.
