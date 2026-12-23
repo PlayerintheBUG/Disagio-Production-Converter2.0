@@ -11,7 +11,6 @@ pub static BUILTIN_CODECS: &[(&str, &str)] = &[
     ("dnxhr", include_str!("../../codecs/dnxhr.toml")),
     ("dnxhd", include_str!("../../codecs/dnxhd.toml")),
     ("pcm_s16le", include_str!("../../codecs/pcm.toml")),
-    ("dsd_lsbf", include_str!("../../codecs/dsd.toml")),
     ("libwebp", include_str!("../../codecs/libwebp.toml")),
     ("mjpeg", include_str!("../../codecs/mjpeg.toml")),
     ("png", include_str!("../../codecs/png.toml")),

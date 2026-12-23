@@ -177,7 +177,9 @@ then   = { warn = "Il profilo 4444 richiede un formato 4:4:4..." }
 
 **Meccanismo chiave — `only_if`:** `ParamDef::is_active(params, all_params)` (`catalog.rs`) valuta la condizione contro i parametri correnti (con fallback al default del parametro referenziato). È ciò che rende dinamica la UI: `cq` appare solo con `rc=vbr`, `b_v` solo con `rc=cbr`. `values_equal` (`catalog.rs`) confronta numeri con tolleranza `1e-9` per evitare falsi negativi sui float JSON.
 
-**Codec presenti** (dicembre 2026): video x264, x265, SVT-AV1, **libaom-AV1, VP9 (libvpx), MPEG-2, MPEG-4, Xvid**, ProRes (ks/aw), DNxHD/HR; GPU NVENC/QSV/AMF/VAAPI per H.264/HEVC/AV1, **VP9 VAAPI/QSV**, **Vulkan H.264/HEVC/AV1**; audio AAC, Opus, MP3, FLAC, PCM, DSD, **Vorbis, AC-3, E-AC-3, ALAC, MP2**; immagini WebP, JPEG, PNG, **AVIF, JPEG XL, GIF, APNG, TIFF, BMP**; sottotitoli **SRT, ASS, WebVTT, mov_text**. Esclusi per scelta (vedi memoria del progetto): rav1e, FFV1/HuffYUV/UT Video, HEIC in uscita.
+**Codec presenti** (dicembre 2026): video x264, x265, SVT-AV1, **libaom-AV1, VP9 (libvpx), MPEG-2, MPEG-4, Xvid**, ProRes (ks/aw), DNxHD/HR; GPU NVENC/QSV/AMF/VAAPI per H.264/HEVC/AV1, **VP9 VAAPI/QSV**, **Vulkan H.264/HEVC/AV1**; audio AAC, Opus, MP3, FLAC, PCM, **Vorbis, AC-3, E-AC-3, ALAC, MP2**; immagini WebP, JPEG, PNG, **AVIF, JPEG XL, GIF, APNG, TIFF, BMP**; sottotitoli **SRT, ASS, WebVTT, mov_text**. Esclusi per scelta: rav1e, FFV1/HuffYUV/UT Video, HEIC in uscita. DSD in uscita non esiste in ffmpeg (nessun muxer, e la conversione da PCM non è supportata).
+
+**Codec che il ffmpeg installato non ha**: `ffmpeg_status::check` legge i codificatori all'avvio e `Catalog::set_available_encoders` segna i mancanti. Restano nel catalogo (nomi, preset salvati) ma `by_kind` e `is_available` li escludono dagli elenchi, e `validate_job` blocca un lavoro che ne usa uno.
 
 **Esempio emblematico** — `hevc_nvenc.toml` implementa il rate control a tre modalità: `rc ∈ {vbr, cbr, constqp}` con `cq` / `b_v` / `qp` ciascuno attivo solo nella propria modalità. Il builder sfrutta questo schema (§5.4).
 
@@ -207,6 +209,8 @@ Dettagli non ovvi:
 - **Classificazione**: `disposition.attached_pic == 1` → `StreamKind::CoverArt` (ffprobe vede le copertine come "video"); `codec_type` sconosciuto → `Data`.
 - `parse_frame_rate` (`probe.rs:117`) gestisce le frazioni `num/den` con fallback su `r_frame_rate` quando `avg_frame_rate` è `0/0`.
 - Il tag lingua accetta sia `language` sia `lang` (alias MKV), case-insensitive.
+- **Foto a riquadri** (HEIC degli iPhone, AVIF grandi): ffprobe mostra un flusso per riquadro (48 da 512×512 in una foto da 12 MP), con `disposition.dependent`. In quel caso una seconda chiamata con `-show_stream_groups` legge il gruppo «Tile Grid» principale e `merge_tiles` lo riduce a un'unica traccia grande come la foto, con `MediaStream.tiles = Some(TileGrid)`: posizione dei riquadri, ritaglio e filtri di orientamento, ricavati dalla matrice di visualizzazione con le stesse regole di ffmpeg (specchiature comprese). `apply_image_options` copia la griglia in `OutStream.tiles` e il builder la trasforma in `-filter_complex "[0:0][0:1]…xstack=…,crop=…,transpose=…[ffgui_foto0]" -map "[ffgui_foto0]"`. Senza informazioni sui gruppi (ffmpeg vecchi) l'apertura fallisce con una spiegazione: meglio di un angolo di foto dato per riuscito.
+- `ProbeError::message()` è il testo per l'utente; `Display` resta quello tecnico.
 
 ### 5.2 model.rs — il modello di conversione
 
@@ -232,7 +236,8 @@ Il modello intermedio serializzabile fra UI e ffmpeg:
 4. **spazio su disco** < 50 MB → warning (`batch::get_available_space_bytes`);
 5. almeno uno stream in output;
 6. **capacità del contenitore** (`containers::container_caps`): doppio audio su mp3 → errore, allegati su mp4 → errore, ecc.;
-7. per stream: `Copy` con filtri → errore; codec nel catalogo; contenitore compatibile; **parametri dentro min/max/choices** (solo se attivi secondo `only_if`); **regole custom del TOML** (`when/unless/then`) — es. ProRes profilo 4444 senza pix_fmt 4:4:4 → warning.
+7. foto RAW (`batch::RAW_EXTS`) → errore: ffmpeg le apre ma senza bilanciamento del bianco né profilo colore, e il risultato è scuro e con i colori sbagliati (misurato su DNG veri);
+8. per stream: `Copy` con filtri → errore; codec nel catalogo; contenitore compatibile; **parametri dentro min/max/choices** (solo se attivi secondo `only_if`); **regole custom del TOML** (`when/unless/then`) — es. ProRes profilo 4444 senza pix_fmt 4:4:4 → warning.
 
 ### 5.4 builder.rs — dal modello agli argv ffmpeg
 
@@ -279,11 +284,13 @@ Ordine di generazione (posizione = correttezza):
 
 **Dipendenze**: `depends_on: Option<usize>` (es. pipeline sottotitoli: estrai audio → trascrivi → mux/burn). `is_dependency_satisfied` (solo `Finished`), `is_dependency_broken` (Failed/Cancelled/rimossa) e soprattutto **`cascade_cancel_dependencies`** (`queue.rs:187`): loop a punto fisso che annulla transitivamente tutti i pending con dipendenza rotta (A→B→C), prevenendo deadlock della coda.
 
+`pending_outputs()` elenca i file che i lavori in attesa o in corso devono ancora scrivere (serve a `naming`, §5.15); `StepKind::discard_used_files()` cancella i file di lavoro che un passaggio riuscito non usa più.
+
 ### 5.7 batch.rs — motore batch e qualità adattiva
 
 Il modulo più corposo (1975 righe). Quattro aree:
 
-**Classificazione**: `MediaKind::Video/Audio/Image/Other` per estensione (`detect_media_kind`, `batch.rs` — 12 est. video, 10 audio, 14 immagine incluse RAW).
+**Classificazione**: `MediaKind::Video/Audio/Image/Other` per estensione (`detect_media_kind`, `batch.rs`). Le foto RAW non sono immagini da convertire: finiscono in `BatchPlan.raw_count`, che la pagina mostra con un avviso.
 
 **`QualityMode`**: `Manual` | `Preset(High/Medium/Low)` | `Fixed { param_id, value }` | `Auto { size_cap, use_bpp_probe }` con `SizeCap::Megabytes | PercentReduction`.
 
@@ -298,7 +305,8 @@ Il modulo più corposo (1975 righe). Quattro aree:
   2. corregge per risoluzione di uscita (≥2160 +2, 1440 +1, 1080 0, 720 −1, ≤576 −2) e fps (>50 +1); la profondità non conta;
   3. con l'analisi del sorgente attiva: qualità del sorgente in "bpp H.264" (<0.03 +4, <0.06 +2, <0.12 +1, <0.30 0, oltre −1). Somma dei correttivi limitata a [−4, +6];
   4. **mai più bit dell'equivalente del sorgente** nel nuovo codec (`sorgente · eff_src/eff_dst`, ridotto se si scala): il CRF sale fino a +8;
-  5. **tetto di dimensione = massimo**: target `cap·0.97/durata − audio`; se il bitrate atteso sta sotto il 90% del tetto resta il CRF (+`maxrate`/`bufsize` per x264/x265/VP9 e per H.264/H.265 NVENC), altrimenti bitrate (`b_v`, `rc=cbr` per nvenc/amf) non sotto i bpp minimi (x264 0.03, HEVC 0.02, AV1 0.015); se non basta, avviso "tetto non raggiungibile" con i MB necessari.
+  5. **limite di dimensione = massimo, sempre rispettato** (`SizeContext::budget`): al video restano `limite·0.98/(durata + 0,5 s) − audio − 10 kbit/s`. La durata è quella del pezzo tagliato (`Job::clip_seconds`), l'audio è la somma di tutte le tracce, il mezzo secondo compensa il buffer iniziale di NVENC, che sui video brevi faceva superare il limite dell'1-3%. Se il bitrate atteso sta sotto il 90% di quel valore resta il CRF (+`maxrate`/`bufsize` per x264/x265/VP9 e per H.264/H.265 NVENC), altrimenti si passa al bitrate (`b_v`; `rc=cbr` per nvenc/amf, `maxrate` 1,5× per x264/x265/VP9). Sotto i bpp minimi (x264 0.03, HEVC 0.02, AV1 0.015) il limite si rispetta lo stesso, ma `ResolvedQuality.warning` dice quanti MB servirebbero e a quale risoluzione scendere. Misurato da 5 a 60 s con sei encoder: fra l'85% e il 99% del limite. Fa eccezione solo ciò che è impossibile (audio più grande del limite, ProRes/DNxHR): avviso esplicito.
+- **Profondità di colore** (`model::keep_bit_depth`): un sorgente oltre gli 8 bit passa a 10 bit se l'encoder li ha (`hdr_pix_fmt`). In Auto vale sempre; negli altri modi solo se `pix_fmt` non è stato scelto a mano. Con H.264 si scende a 8 bit, con una riga nel log, e un sorgente H.264 a 10 bit o 4:2:2 non viene copiato ma ricodificato: chi sceglie H.264 vuole un file che si apra ovunque.
 - **Tetto NVENC** (`lift_nvenc_ceiling` → `quality::nvenc_max_rate_kbps`), in **tutte** le modalità a qualità costante, Manuale compresa. Con `rc=vbr` e `-cq`, se non si dichiara un `-maxrate` la scheda sceglie il livello più basso adatto alla risoluzione e si ferma al suo bitrate massimo, qualunque qualità si chieda: in H.265 11 Mbit/s in 1080p30 e 22 in 2160p30, in H.264 20 in 1080p30 (misurati). In 4K «Alta» e «Media» davano lo stesso file. Si dichiara il massimo del livello che i dispositivi di quella classe sanno leggere:
 
   | Uscita | H.265 | H.264 |
@@ -326,7 +334,8 @@ Il modulo più corposo (1975 righe). Quattro aree:
 - `-i` + percorso → segnaposto `{INPUT}`, ultimo argomento → `{OUTPUT}.<ext>`;
 - specificatori `:v:0` rimossi **solo se sicuro** (un solo stream di quel tipo; le copertine contano come video; `b`/`profile`/`level`… mantengono sempre la lettera);
 - `-map` nascosto solo se coincide con la scelta automatica di ffmpeg (serve l'`InputSummary` del probe);
-- `to_args()` rigenera argv **eseguibili**.
+- `to_args()` rigenera argv **eseguibili**;
+- il grafo di una foto a riquadri si abbrevia a schermo (`[48 riquadri]xstack,…`) ma si copia per intero.
 
 **Test forte**: equivalenza byte-level con ffmpeg reale — MD5 (`-f md5`) degli stream prodotti con argv esatti vs compatti.
 
@@ -375,7 +384,7 @@ ProRes/DNxHR (`resolve_intra_quality` in `batch.rs`, `intra_profiles`/`auto_intr
 
 ### 5.13 verify.rs, batch_log.rs, calibration.rs — affidabilità del batch
 
-- **`verify::verify_output`**: dopo ogni file del batch (opzione `RunOptions.verify_outputs`, attiva di default) controlla tracce presenti, durata attesa (taglio compreso, tolleranza 2% o 1 s) e decodifica degli ultimi 3 s; i file troncati falliscono. Se non passa, l'errore inizia con `VERIFY_FAIL_PREFIX` e la GUI **non cancella** il `.part`.
+- **`verify::verify_output`**: dopo ogni file del batch (opzione `RunOptions.verify_outputs`, attiva di default) controlla tracce presenti, durata attesa (taglio compreso, tolleranza 2% o 1 s) e decodifica degli ultimi 3 s; i file troncati falliscono. Se non passa, l'errore nasce da `verify::failure_reason` (lo riconosce `is_verify_failure`) e la GUI **non cancella** il `.part`.
 - **`verify::measure_quality`**: VMAF (`libvmaf`, 1 fotogramma su 5) o SSIM, uscita riportata alla risoluzione del sorgente (`RunOptions.quality_check`).
 - **`batch_log::BatchLog`**: nella cartella comune delle uscite crea `ffgui_batch_<data>.log` (eventi e righe ffmpeg senza statistiche) e `..._info.txt` (per file: esito, profilo, parametri Auto, avvisi, dimensioni, stima, tempo, verifica, qualità, comando). Scritture in append a blocchi: sicure con più lavori in parallelo.
 - **`calibration`**: dopo ogni lavoro riuscito confronta dimensione reale e stima "grezza" (`estimate_job_size_raw`) e aggiorna per encoder un fattore (media mobile, limiti 0,3–3) in `~/.config/ffgui/calibration.json`; il fattore si applica da 2 campioni in su a `estimate_job_size` e a `estimate_plan_output`.
@@ -387,6 +396,13 @@ L'orchestrazione è nel thread di `StepKind::FfmpegTemplate` (`app.rs`): interce
 - **`preview::sample_estimate`**: codifica 3 spezzoni da 8 s (20/50/80%) con gli stessi argomenti del lavoro e proietta dimensione e tempo (file ≤ 24 s: tutto).
 - **`preview::compare_frame`**: codifica 2 s, estrae lo stesso fotogramma da sorgente e risultato come RGBA via pipe (`-f rawvideo -pix_fmt rgba`), calcola la mappa delle differenze (`blend=difference`, ×8, `pseudocolor=turbo`) e il PSNR. Nessuna libreria di immagini: le texture egui si creano direttamente dai byte.
 - **`tools`**: costruttori di argomenti per taglio senza ricodifica, unione (`concat` demuxer se `can_concat_copy`, altrimenti filtro `concat` con scala/pad/fps e audio 48 kHz stereo), estrazione audio, GIF (palettegen/paletteuse) o WebP animata, miniature, foglio provini (`tile`), copertina aggiungi/estrai. La GUI li mette in coda come `StepKind::FfmpegArgs`.
+
+### 5.15 naming.rs, ffmpeg_status.rs, temp_files.rs, i18n.rs — servizi comuni
+
+- **`naming::free_path(path, taken)`**: il nome chiesto se è libero, altrimenti `nome (2)`, `nome (3)`… (un anno come `Film (1982)` non è un contatore). La GUI lo usa ovunque il nome sia proposto dal programma: `FfGuiApp::final_output` per Converti, `free_output` per Upscaling e sottotitoli, `tools_panel::final_output` per gli Strumenti. Sono occupati i file sul disco **e** quelli che la coda deve ancora scrivere. Si sostituisce un file esistente solo se l'utente lo chiede (`overwrite_ok`, valido per una conversione): il consenso viaggia in `Output.overwrite` e `BatchRunInfo.overwrite`, e alla rinomina del `.part` si ricontrolla.
+- **`ffmpeg_status`**: presenza, versione e codificatori di ffmpeg e ffprobe, più il comando per installarli in base a `/etc/os-release`. Il controllo parte all'avvio e ogni volta che cambia il percorso nelle impostazioni (`FfGuiApp::check_ffmpeg`, che rifà anche il rilevamento delle schede). Se manca, `shell::render_ffmpeg_missing` mostra un riquadro in ogni pagina. `catalog::has_ffmpeg_filter` interroga il ffmpeg scelto nelle impostazioni, non quello di sistema.
+- **`temp_files`**: i file di lavoro in `~/.cache/ffgui/` (`sub_audio_*`, `sub_transcribed_*`, `sub_burn_safe_*`, `concat_*`). Si cancellano appena usati; all'avvio si tolgono quelli dimenticati (1 giorno, 7 per le trascrizioni). `discard` tocca solo file con quei prefissi e solo nella cache.
+- **`i18n`**: vedi §6.4.
 
 ---
 
@@ -419,17 +435,20 @@ Punti chiave del ciclo di vita:
 - `FfGuiApp::new` (`app.rs:254`): carica settings, applica lo stile globale e **il tema salvato** (`theme::apply_theme`), carica catalogo + preset, lancia in background il check Whisper e la **GPU detection**;
 - `StreamControlState::new_default` (`app.rs`): video → codec default con **preset pre-applicato**; audio/sottotitoli → `copy` (mai ricodificare senza richiesta). Ogni modifica manuale **stacca il preset** (`selected_preset = None`);
 - `set_mode` (`app.rs:402`): al cambio modalità ricalcola quali stream sono abilitati e i codec di default;
-- **Output atomico**: ogni conversione scrive su `{stem}.part.{ext}` e rinomina **solo a successo** (`poll_runner_events` in `app.rs`); al fallimento il `.part` viene rimosso — mai file corrotti sul disco.
+- **Output atomico**: ogni conversione scrive su `{stem}.part.{ext}` e rinomina **solo a successo** (`poll_runner_events` in `app.rs`); al fallimento il `.part` viene rimosso — mai file corrotti sul disco;
+- **Chiusura**: con un lavoro in corso `shell::confirm_close` chiede conferma; all'uscita `stop_conversions` ferma subito i processi (`ProcessController::kill_now`) e cancella i `.part`. Prima ffmpeg continuava da solo e il file restava `.part`.
 
 ### 6.3 I pannelli
 
 **Struttura della finestra** (`ui/shell.rs`, ordine in `main.rs::update`): barra laterale a sinistra (Converti, Batch, Strumenti, Upscaling; in fondo Impostazioni e Riduci, larghezza animata 184↔64 px); in basso il **pannello Log/Coda** (richiudibile e ridimensionabile, altezza in `app.dock_height`) e sopra di esso la **barra del comando** fissa (46 px): comando live su una riga sulla pagina Converti (passandoci sopra si vede intero con le note), riepilogo della coda sulle altre, avanzamento sotto forma di riempimento con %, velocità e Interrompi durante la conversione. Barra e pannello non compaiono nella pagina Upscaling, che ha il suo log. Le notifiche sono un toast in basso a destra. Il cambio di pagina fa una breve dissolvenza (`app.last_tab`, `app.tab_switch_time`).
 
+**Apertura di un file**: dalla finestra, trascinandolo, o passandolo all'avvio (`ffgui FILE`, «Apri con»; una cartella va nel Batch; accettati anche gli indirizzi `file://`). `kind_of_source` riconosce foto, audio e video e `adapt_mode_to` imposta la modalità adatta, tornando a quella di prima al video successivo.
+
 **Pagina Converti** (`ui/convert_page.rs`): senza file, una grande area da cliccare o su cui trascinare; con un file, intestazione (nome, dati del sorgente, Tracce, Cambia file), **tessere "Cosa vuoi ottenere"** (`Goal`: set diverso per video, audio e immagini; `apply_goal` imposta codec, qualità, audio e contenitore e salva le impostazioni), chip dei preset utente, sezione **Personalizza** richiudibile (riassunto delle impostazioni nell'intestazione, stato in `settings.ui_customize_open`, dentro c'è il vecchio pannello Controlli completo) e riquadro finale con nome del file d'uscita, dimensione stimata, avvisi e i pulsanti Prova 10 s / Accoda / Converti. Modificando a mano le impostazioni la tessera scelta si deseleziona.
 
 **Font**: Inter (testo; Inter Medium come famiglia `"medium"` per titoli e pulsanti) e JetBrains Mono (comando e log), sottoinsiemi in `gui/assets/fonts/` con le licenze OFL, caricati da `theme::install_fonts` prima dei font predefiniti di egui, che restano come riserva per simboli ed emoji.
 
-**Screenshot di prova** (solo sviluppo): `FFGUI_SCREENSHOT=out.png` salva la finestra dopo 90 frame e chiude; con `FFGUI_TAB`, `FFGUI_OPEN`, `FFGUI_GOAL`, `FFGUI_THEME`, `FFGUI_CUSTOMIZE`, `FFGUI_SETTINGS`, `FFGUI_NODOCK`, `FFGUI_COLLAPSED`, `FFGUI_ENGINE`, `FFGUI_EXPAND`, `FFGUI_ACTION` (`install`, `upscale`, `convert`, `batch`), `FFGUI_BATCH_DIR`, `FFGUI_GOAL_FRAME`, `FFGUI_ACTION_FRAME` e `FFGUI_FRAME` si sceglie cosa mostrare e quando. Conviene puntare `XDG_CONFIG_HOME`/`XDG_DATA_HOME` su una cartella temporanea per non toccare le impostazioni reali.
+**Screenshot di prova** (solo sviluppo): `FFGUI_SCREENSHOT=out.png` salva la finestra dopo 90 frame e chiude; con `FFGUI_TAB`, `FFGUI_OPEN`, `FFGUI_GOAL`, `FFGUI_THEME`, `FFGUI_CUSTOMIZE`, `FFGUI_SETTINGS`, `FFGUI_NODOCK`, `FFGUI_COLLAPSED`, `FFGUI_ENGINE`, `FFGUI_EXPAND`, `FFGUI_ACTION` (`install`, `upscale`, `convert`, `batch`, `subtitles`), `FFGUI_BATCH_DIR`, `FFGUI_GOAL_FRAME`, `FFGUI_ACTION_FRAME`, `FFGUI_CLOSE_FRAME` e `FFGUI_FRAME` si sceglie cosa mostrare e quando. Conviene puntare `XDG_CONFIG_HOME`/`XDG_DATA_HOME` su una cartella temporanea per non toccare le impostazioni reali.
 
 | Pannello | File | Cosa fa |
 |---|---|---|
@@ -455,7 +474,7 @@ Punti chiave del ciclo di vita:
 
 **Componenti** (`gui/src/ui/widgets.rs`): `card`, `section_title`, `step_title` (passaggi numerati), `badge`, `callout`, `primary_button`, `danger_button`, `segmented`, `hint` — usati da tutti i pannelli per una gerarchia visiva uniforme. Aggiunti `subtle_frame` e `list_item` (voce di elenco usata negli Strumenti e nelle Impostazioni). La finestra Impostazioni ha una navigazione a sezioni e salva ogni modifica subito.
 
-**i18n** (`gui/src/ui/i18n.rs`): dizionario IT/EN in un `match` statico (zero allocazioni, `&'static str`). `Lang::from_setting("en")` → `En`, qualunque altro valore → `It`. Accesso da pannelli: `app.t("chiave")`. Chiave assente → stringa vuota + warning su stderr in debug (evita fughe di costanti sbagliate). Copertura attuale: header, tab, finestra impostazioni, toast di salvataggio — i pannelli di lavoro restano in italiano.
+**Lingue** (`core/src/i18n.rs`): italiano e inglese in tutto il programma, messaggi del core e log compresi. Le due versioni stanno una accanto all'altra nel codice: `tr("Unisci file", "Join files")` per i testi fissi, `trf!("Uniti {} file", "Joined {} files", n)` per quelli con valori (controllati dal compilatore come `format!`). I testi delle tabelle (etichette e suggerimenti dei TOML, formati, nomi dei profili) restano in italiano nei dati, perché finiscono anche nei preset salvati, e si traducono quando si mostrano con `lookup()` e il dizionario `core/src/i18n_en.toml`; un test fallisce se manca una voce. Un codec aggiunto dall'utente resta nella sua lingua. La lingua è globale (`set_english`, impostata all'avvio e dalle Impostazioni). `gui/src/ui/i18n.rs` contiene ancora il dizionario a chiavi (`app.t("chiave")`) di barra laterale e impostazioni.
 
 **Persistenza**: `settings.theme` e `settings.ui_language` in `AppSettings` con `#[serde(default)]` → i vecchi `settings.json` continuano a funzionare (test `test_settings_backward_compat_theme_language`).
 
@@ -573,8 +592,11 @@ video2x -i in.mp4 -o in_x2.mp4 -p realesrgan -s 2 --realesrgan-model realesr-ani
 ├── whisper/venv/          # venv Python per faster-whisper
 └── whisper_run.py         # scritto automaticamente (embedded, solo se cambia)
 
-~/.cache/ffgui/
-└── sub_burn_safe_*.srt    # copie sicure per il burn-in sottotitoli
+~/.cache/ffgui/            # file di lavoro, cancellati appena usati (temp_files.rs)
+├── sub_audio_*.wav        # audio estratto per Whisper
+├── sub_transcribed_*.srt  # trascrizione in attesa di finire nel video
+├── sub_burn_safe_*.srt    # copie sicure per il burn-in sottotitoli
+└── concat_*.txt           # elenco dei file di un'unione
 ```
 
 Le impostazioni vengono scritte da più punti (autosave del dialog impostazioni a ogni modifica, pannello Upscaling) — tutte le scritture passano da `Storage::save_settings` con `atomic_write`.
@@ -604,12 +626,13 @@ Categorie principali:
 
 - **Stima output batch**: il piano usa rapporti di efficienza tra codec (senza probe); per un valore affidabile c'è la «Stima precisa» a campioni e la taratura automatica;
 - **Loudnorm a un passaggio**: preciso entro ~1 LU; la versione a due passaggi richiederebbe una prima analisi completa del file;
-- **HDR**: i metadati di mastering (MaxCLL/MaxFALL, mastering display) non vengono riportati; restano primarie, trasferimento e matrice BT.2020;
-- **Sottotitoli a immagini** (PGS/DVD) non si convertono in testo (servirebbe OCR): verso MP4/WebM vengono saltati;
-- **i18n parziale**: la "cornice" (header/tab/impostazioni) è tradotta, i pannelli di lavoro sono ancora in italiano;
+- **HDR**: il programma imposta primarie, trasferimento e matrice BT.2020; i metadati di mastering (MaxCLL, mastering display) li riporta ffmpeg da solo (verificato con ffmpeg 9.1 verso AV1 NVENC e SVT-AV1);
+- **Sottotitoli a immagini** (PGS/DVD) non si convertono in testo (servirebbe OCR): verso MP4/WebM si perdono, con un avviso prima di avviare;
+- **10 bit sulle schede Intel e AMD**: gli encoder QSV, AMF, VAAPI e Vulkan lavorano a 8 bit;
+- **Foto**: data di scatto e altri dati EXIF si conservano solo in PNG;
 - **Quirk ffmpeg**: `out_time_ms` è in **microsecondi** nonostante il nome (gestito correttamente nel runner);
 - **Pannello preview** con fill hardcoded: resta scuro anche con il tema Light (coerenza visiva parziale, scelta di compromesso).
 
 ---
 
-*Documento generato dall'analisi del codice (branch `vibe/gui-themes-i18n`; motore Veyra rimosso a dicembre 2026). Per la guida utente rapida vedi `README.md` e `GUIDA_RAPIDA.md`.*
+*Per l'uso di tutti i giorni vedi [GUIDA_RAPIDA.md](GUIDA_RAPIDA.md) e [GUIDA_UPSCALING.md](GUIDA_UPSCALING.md).*

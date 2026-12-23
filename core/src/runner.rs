@@ -6,6 +6,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
+use crate::i18n::tr;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
@@ -89,24 +90,37 @@ impl ProcessController {
         let child_lock = Arc::clone(&self.child);
         thread::spawn(move || {
             thread::sleep(Duration::from_millis(2500));
-            if let Ok(mut lock) = child_lock.lock() {
-                if let Some(ref mut child) = *lock {
-                    // Il processo è stato avviato in un proprio process group
-                    // (start_process): SIGKILL all'intero gruppo per non lasciare
-                    // orfani attivi tra i subprocess (es. i worker di video2x).
-                    #[cfg(unix)]
-                    unsafe {
-                        libc::killpg(child.id() as libc::pid_t, libc::SIGKILL);
-                    }
-                    #[cfg(not(unix))]
-                    let _ = child.kill();
-                }
-            }
+            kill_process(&child_lock);
         });
+    }
+
+    /// Ferma il processo all'istante e aspetta che sia finito. Serve quando il programma si
+    /// chiude: [`Self::cancel`] lascia a un thread il compito di insistere, e quel thread
+    /// morirebbe insieme al programma.
+    pub fn kill_now(&self) {
+        self.is_cancelled.store(true, Ordering::SeqCst);
+        if let Some(d) = self.delegate.lock().ok().and_then(|l| l.clone()) {
+            d.kill_now();
+        }
+        kill_process(&self.child);
     }
 
     pub fn is_cancelled(&self) -> bool {
         self.is_cancelled.load(Ordering::SeqCst)
+    }
+}
+
+/// Il processo è stato avviato in un proprio gruppo (start_process): si ferma l'intero gruppo,
+/// per non lasciare orfani attivi tra i suoi figli (es. i worker di video2x).
+fn kill_process(child: &Mutex<Option<std::process::Child>>) {
+    if let Some(child) = child.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        #[cfg(unix)]
+        unsafe {
+            libc::killpg(child.id() as libc::pid_t, libc::SIGKILL);
+        }
+        #[cfg(not(unix))]
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }
 
@@ -272,13 +286,13 @@ impl Runner {
                 Ok(status) => {
                     if controller_clone.is_cancelled() {
                         let _ = tx.send(Event::Failed {
-                            reason: "Processo annullato dall'utente".to_string(),
+                            reason: tr("Processo annullato dall'utente", "Process cancelled by the user").to_string(),
                         });
                     } else if let Some(code) = status.code() {
                         let _ = tx.send(Event::Finished { exit_code: code });
                     } else {
                         let _ = tx.send(Event::Failed {
-                            reason: "Processo terminato da un segnale di sistema".to_string(),
+                            reason: tr("Processo terminato da un segnale di sistema", "Process terminated by a system signal").to_string(),
                         });
                     }
                 }
@@ -575,6 +589,22 @@ mod tests {
         assert!(received_progress, "Should have received progress event");
         assert!(received_finished, "Should have received finished event");
         assert!(out_file.exists());
+    }
+
+    /// Alla chiusura del programma ffmpeg deve fermarsi subito, non restare a lavorare da solo.
+    #[test]
+    fn test_kill_now_leaves_nothing_running() {
+        let args = ["-re", "-f", "lavfi", "-i", "testsrc=size=64x64", "-t", "60", "-f", "null", "-"].map(String::from).to_vec();
+        let (ctrl, rx) = Runner::start_ffmpeg(args, Some(60.0)).unwrap();
+        thread::sleep(Duration::from_millis(300));
+        let started = std::time::Instant::now();
+        // come nel batch: il comando arriva dal controller esterno
+        let outer = ProcessController::new_empty();
+        outer.attach_from(&ctrl);
+        outer.kill_now();
+        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+        let ended = rx.iter().any(|e| !matches!(e, Event::Log { .. } | Event::Progress { .. } | Event::Finished { exit_code: 0 }));
+        assert!(ended && started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
     }
 
     #[test]

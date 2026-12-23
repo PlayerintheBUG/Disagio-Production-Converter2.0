@@ -1,6 +1,8 @@
 use crate::app::FfGuiApp;
 use eframe::egui::{self, Color32, RichText};
+use ffgui_core::i18n::tr;
 use ffgui_core::model::StreamKind;
+use ffgui_core::trf;
 
 /// Stato dell'ultima conversione (esito, codice d'uscita) con il pulsante
 /// "Riprova con CPU" quando una codifica GPU fallisce.
@@ -8,7 +10,7 @@ pub fn render_status(ui: &mut egui::Ui, app: &mut FfGuiApp) {
     ui.horizontal(|ui| {
             // Status indication
             if app.is_running {
-                ui.colored_label(Color32::from_rgb(100, 255, 150), RichText::new("⚫ In esecuzione...").strong());
+                ui.colored_label(Color32::from_rgb(100, 255, 150), RichText::new(tr("⚫ In esecuzione...", "⚫ Running...")).strong());
             } else if let Some(ref status) = app.exit_status {
                 let is_failure = match status {
                     Ok(code) => *code != 0,
@@ -18,9 +20,9 @@ pub fn render_status(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                 match status {
                     Ok(code) => {
                         if *code == 0 {
-                            ui.colored_label(Color32::GREEN, RichText::new("✔ Completato con successo (0)").strong());
+                            ui.colored_label(Color32::GREEN, RichText::new(tr("✔ Completato con successo (0)", "✔ Completed successfully (0)")).strong());
                         } else {
-                            ui.colored_label(Color32::RED, RichText::new(format!("✖ Uscita con codice {}", code)).strong());
+                            ui.colored_label(Color32::RED, RichText::new(trf!("✖ Uscita con codice {}", "✖ Exit code {}", code)).strong());
                         }
                     }
                     Err(err) => {
@@ -43,7 +45,7 @@ pub fn render_status(ui: &mut egui::Ui, app: &mut FfGuiApp) {
 
                     if let Some(gpu_id) = current_gpu_codec {
                         if let Some(cpu_counterpart) = ffgui_core::backends::gpu::GpuBackend::get_cpu_counterpart(&gpu_id) {
-                            if ui.button(RichText::new(format!("🔄 Riprova con CPU ({})", cpu_counterpart)).color(Color32::from_rgb(255, 180, 50)).strong()).clicked() {
+                            if ui.button(RichText::new(trf!("🔄 Riprova con CPU ({})", "🔄 Retry with CPU ({})", cpu_counterpart)).color(Color32::from_rgb(255, 180, 50)).strong()).clicked() {
                                 let catalog = app.catalog.clone();
                                 if let Some(v_ctrl) = app.stream_controls.iter_mut().find(|c| c.kind == StreamKind::Video && c.enabled) {
                                     v_ctrl.change_codec(cpu_counterpart, &catalog);
@@ -75,7 +77,7 @@ pub fn render_terminal(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                             ui.label(RichText::new("🔍").color(Color32::GRAY));
                             ui.add(
                                 egui::TextEdit::singleline(&mut app.log_filter)
-                                    .hint_text("Filtra output log...")
+                                    .hint_text(tr("Filtra output log...", "Filter log output..."))
                                     .desired_width(140.0),
                             );
                             if !app.log_filter.is_empty() && ui.small_button("✖").clicked() {
@@ -88,18 +90,18 @@ pub fn render_terminal(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                             let is_filtered = !filter_lower.is_empty();
                             if is_filtered {
                                 let match_count = app.logs.iter().filter(|(l, _)| l.to_lowercase().contains(&filter_lower)).count();
-                                ui.small(RichText::new(format!("({}/{} righe)", match_count, total_lines)).color(Color32::from_rgb(100, 200, 255)));
+                                ui.small(RichText::new(trf!("({}/{} righe)", "({}/{} lines)", match_count, total_lines)).color(Color32::from_rgb(100, 200, 255)));
                             } else {
-                                ui.small(RichText::new(format!("({} righe)", total_lines)).color(Color32::GRAY));
+                                ui.small(RichText::new(trf!("({} righe)", "({} lines)", total_lines)).color(Color32::GRAY));
                             }
 
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.button("Pulisci").clicked() {
+                                if ui.button(tr("Pulisci", "Clear")).clicked() {
                                     app.logs.clear();
                                     app.exit_status = None;
                                 }
 
-                                if ui.button("Copia log").clicked() {
+                                if ui.button(tr("Copia log", "Copy log")).clicked() {
                                     let full_log: String = if is_filtered {
                                         app.logs.iter()
                                             .filter(|(l, _)| l.to_lowercase().contains(&filter_lower))
@@ -110,7 +112,7 @@ pub fn render_terminal(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                                         app.logs.iter().map(|(l, _)| l.as_str()).collect::<Vec<_>>().join("\n")
                                     };
                                     ui.ctx().copy_text(full_log);
-                                    app.set_toast("Log terminale copiato negli appunti!");
+                                    app.set_toast(tr("Log terminale copiato negli appunti!", "Terminal log copied to clipboard!"));
                                 }
 
                                 ui.checkbox(&mut app.auto_scroll_log, "Auto-scroll");
@@ -142,7 +144,7 @@ pub fn render_terminal(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                         if app.logs.is_empty() {
                             scroll_area.show(ui, |ui| {
                                 ui.label(
-                                    RichText::new("Terminal log pronto. I messaggi e l'output in tempo reale di ffmpeg appariranno qui.")
+                                    RichText::new(tr("Terminal log pronto. I messaggi e l'output in tempo reale di ffmpeg appariranno qui.", "Terminal log ready. ffmpeg messages and real-time output will appear here."))
                                         .monospace()
                                         .color(Color32::from_rgb(110, 115, 125)),
                                 );
@@ -150,7 +152,7 @@ pub fn render_terminal(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                         } else if filtered_indices.is_empty() {
                             scroll_area.show(ui, |ui| {
                                 ui.label(
-                                    RichText::new("Nessuna riga di log corrisponde al filtro inserito.")
+                                    RichText::new(tr("Nessuna riga di log corrisponde al filtro inserito.", "No log line matches the entered filter."))
                                         .monospace()
                                         .color(Color32::from_rgb(180, 150, 100)),
                                 );
@@ -265,9 +267,9 @@ fn render_common_error_remediation(ui: &mut egui::Ui, app: &mut FfGuiApp) {
         || (log_text.contains("Automatic encoder selection failed") && app.stream_controls.iter().any(|c| c.kind == StreamKind::CoverArt && c.enabled))
     {
         detected_issue = Some((
-            "🖼️ Flusso Copertina non supportato dal contenitore",
-            "Il formato del file di uscita non supporta l'inclusione di immagini di copertina come traccia video.",
-            "🛠️ Disattiva Copertina e Riprova",
+            tr("🖼️ Flusso Copertina non supportato dal contenitore", "🖼️ Cover art stream not supported by the container"),
+            tr("Il formato del file di uscita non supporta l'inclusione di immagini di copertina come traccia video.", "The output file format does not support including cover art images as a video track."),
+            tr("🛠️ Disattiva Copertina e Riprova", "🛠️ Turn off cover art and retry"),
             RemediationAction::DisableCoverArt,
         ));
     } else if log_text.contains("libcuda.so.1")
@@ -286,34 +288,34 @@ fn render_common_error_remediation(ui: &mut egui::Ui, app: &mut FfGuiApp) {
             .to_string();
 
         detected_issue = Some((
-            "⚡ Accelerazione Hardware GPU (NVIDIA) non disponibile",
-            "I driver GPU o la scheda video non supportano o non permettono l'accesso all'encoder hardware NVENC.",
-            "🔄 Passa alla codifica CPU e Riprova",
+            tr("⚡ Accelerazione Hardware GPU (NVIDIA) non disponibile", "⚡ GPU hardware acceleration (NVIDIA) not available"),
+            tr("I driver GPU o la scheda video non supportano o non permettono l'accesso all'encoder hardware NVENC.", "GPU drivers or the graphics card do not support or do not allow access to the NVENC hardware encoder."),
+            tr("🔄 Passa alla codifica CPU e Riprova", "🔄 Switch to CPU encoding and retry"),
             RemediationAction::SwitchToCpu(cpu_target),
         ));
     } else if log_text.contains("No such file or directory") {
         if let Some(ref out_path) = app.output_path {
             if let Some(parent) = out_path.parent() {
                 detected_issue = Some((
-                    "📁 Cartella di destinazione mancante o non raggiungibile",
-                    "La cartella in cui salvare il file convertito non esiste ancora sul disco.",
-                    "📁 Crea Cartella e Riprova",
+                    tr("📁 Cartella di destinazione mancante o non raggiungibile", "📁 Destination folder missing or unreachable"),
+                    tr("La cartella in cui salvare il file convertito non esiste ancora sul disco.", "The folder for the converted file does not exist yet."),
+                    tr("📁 Crea Cartella e Riprova", "📁 Create the folder and retry"),
                     RemediationAction::CreateOutputDir(parent.to_path_buf()),
                 ));
             }
         }
     } else if log_text.contains("Filtering and streamcopy cannot be used together") {
         detected_issue = Some((
-            "⚙ Conflitto tra Filtri Video e Copia Flusso (Streamcopy)",
-            "Non è possibile applicare filtri (come il ridimensionamento) mantenendo la modalità 'Copia Flusso'.",
-            "🛠️ Passa a Codifica Attiva (libx264) e Riprova",
+            tr("⚙ Conflitto tra Filtri Video e Copia Flusso (Streamcopy)", "⚙ Video filters and stream copy cannot be used together"),
+            tr("Non è possibile applicare filtri (come il ridimensionamento) mantenendo la modalità 'Copia Flusso'.", "It is not possible to apply filters (such as resizing) while keeping 'Stream Copy' mode."),
+            tr("🛠️ Passa a Codifica Attiva (libx264) e Riprova", "🛠️ Switch to encoding (libx264) and retry"),
             RemediationAction::FixFilterStreamcopyConflict,
         ));
     } else if log_text.contains("WAVE files have exactly one stream") || log_text.contains("too many streams for wave") {
         detected_issue = Some((
-            "🎵 Il contenitore WAV supporta esclusivamente un flusso audio",
-            "Nel file sono stati selezionati più flussi audio o flussi video non compatibili con WAV.",
-            "🛠️ Mantieni solo 1° Traccia Audio e Riprova",
+            tr("🎵 Il contenitore WAV supporta esclusivamente un flusso audio", "🎵 The WAV container supports exactly one audio stream"),
+            tr("Nel file sono stati selezionati più flussi audio o flussi video non compatibili con WAV.", "More than one audio stream, or a video stream, is selected: WAV does not accept them."),
+            tr("🛠️ Mantieni solo 1° Traccia Audio e Riprova", "🛠️ Keep only the first audio track and retry"),
             RemediationAction::SingleWaveAudio,
         ));
     } else if log_text.contains("Device setup failed for pb")
@@ -321,9 +323,9 @@ fn render_common_error_remediation(ui: &mut egui::Ui, app: &mut FfGuiApp) {
         || log_text.contains("Failed to initialise VAAPI")
     {
         detected_issue = Some((
-            "🔌 Dispositivo di Decodifica Hardware (VAAPI) non accessibile",
-            "Il dispositivo grafico /dev/dri non è accessibile o non supporta la decodifica richiesta.",
-            "🛠️ Disabilita Decodifica Hardware e Riprova",
+            tr("🔌 Dispositivo di Decodifica Hardware (VAAPI) non accessibile", "🔌 Hardware decoding device (VAAPI) not accessible"),
+            tr("Il dispositivo grafico /dev/dri non è accessibile o non supporta la decodifica richiesta.", "The graphics device /dev/dri is not accessible or does not support the requested decoding."),
+            tr("🛠️ Disabilita Decodifica Hardware e Riprova", "🛠️ Turn off hardware decoding and retry"),
             RemediationAction::DisableHwAccel,
         ));
     }
@@ -350,7 +352,7 @@ fn render_common_error_remediation(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                                             c.enabled = false;
                                         }
                                     }
-                                    app.set_toast("Copertina disattivata. Riavvio codifica...");
+                                    app.set_toast(tr("Copertina disattivata. Riavvio codifica...", "Cover art disabled. Restarting encoding..."));
                                     app.start_current_job();
                                 }
                                 RemediationAction::SwitchToCpu(cpu_codec) => {
@@ -359,12 +361,12 @@ fn render_common_error_remediation(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                                     if let Some(v) = app.stream_controls.iter_mut().find(|c| c.kind == StreamKind::Video && c.enabled) {
                                         v.change_codec(&cpu_codec, &catalog);
                                     }
-                                    app.set_toast(format!("Passato alla codifica CPU ({cpu_codec}). Riavvio..."));
+                                    app.set_toast(trf!("Passato alla codifica CPU ({cpu_codec}). Riavvio...", "Switched to CPU encoding ({cpu_codec}). Restarting..."));
                                     app.start_current_job();
                                 }
                                 RemediationAction::CreateOutputDir(dir) => {
                                     let _ = std::fs::create_dir_all(&dir);
-                                    app.set_toast("Cartella creata con successo. Riavvio...");
+                                    app.set_toast(tr("Cartella creata con successo. Riavvio...", "Folder created successfully. Restarting..."));
                                     app.start_current_job();
                                 }
                                 RemediationAction::FixFilterStreamcopyConflict => {
@@ -372,7 +374,7 @@ fn render_common_error_remediation(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                                     if let Some(v) = app.stream_controls.iter_mut().find(|c| c.kind == StreamKind::Video && c.enabled) {
                                         v.change_codec("libx264", &catalog);
                                     }
-                                    app.set_toast("Codifica video impostata su libx264. Riavvio...");
+                                    app.set_toast(tr("Codifica video impostata su libx264. Riavvio...", "Video encoding set to libx264. Restarting..."));
                                     app.start_current_job();
                                 }
                                 RemediationAction::SingleWaveAudio => {
@@ -389,12 +391,12 @@ fn render_common_error_remediation(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                                             c.enabled = false;
                                         }
                                     }
-                                    app.set_toast("Configurato flusso singolo per WAV. Riavvio...");
+                                    app.set_toast(tr("Configurato flusso singolo per WAV. Riavvio...", "Configured single stream for WAV. Restarting..."));
                                     app.start_current_job();
                                 }
                                 RemediationAction::DisableHwAccel => {
                                     app.settings.hwaccel_decode = "disabled".to_string();
-                                    app.set_toast("Decodifica hardware disabilitata. Riavvio...");
+                                    app.set_toast(tr("Decodifica hardware disabilitata. Riavvio...", "Hardware decoding disabled. Restarting..."));
                                     app.start_current_job();
                                 }
                             }

@@ -57,7 +57,7 @@ DPC2.0/
 │   └── src/bin/ffcli.rs        # Tool CLI di verifica e diagnostica automatizzata
 ├── gui/                        # Interfaccia grafica egui
 │   └── src/
-│       ├── main.rs             # Tab navigation, drag & drop, layout a 3 colonne e dock
+│       ├── main.rs             # Avvio, file passati da riga di comando, drag & drop, pagine
 │       ├── app.rs              # Stato dell'applicazione, polling eventi, scan batch asincrono
 │       └── ui/
 │           ├── stream_panel.rs # Selezione file, riepilogo probe e tracce sorgente
@@ -86,46 +86,9 @@ cargo build --release
 ```
 L'eseguibile compilato si troverà in `target/release/ffgui`.
 
-### 2. File Singolo (`[ 🎬 File Singolo ]`)
-1. **Apri un file**: Clicca su **📂 Sfoglia file...** oppure trascina un file audio/video all'interno della finestra.
-2. **Esamina gli stream**: La colonna di sinistra mostra tutti i flussi rilevati con codec, risoluzione, fps, frequenza e canali audio.
-3. **Scegli la modalità**: Nella colonna centrale puoi passare da `[🎬 Video]`, `[🎵 Audio]`, `[🖼 Immagine]` a `[💬 Sottotitoli]`.
-4. **Accelerazione GPU e Codec**: Premi il pulsante GPU per commutare rapidamente al codec con accelerazione hardware (incluso AV1 con fallback su VAAPI/NVENC).
-5. **Filtri e Taglio**: Seleziona una risoluzione proporzionale (es. 1080p, 720p) o specifica inizio (`-ss`) e durata (`-t`).
-6. **Comando Live**: Il comando esatto di FFmpeg si aggiorna in tempo reale con escaping shell affidabile e copia con un click.
-7. **Scrittura Atomica `.part`**: I file vengono salvati inizialmente come `.part` e rinominati solo al termine con successo per evitare file corrotti.
-8. **Modalità Qualità (file singolo e batch)**: Accanto ai parametri fissi del codec (CRF/CQ, preset, bitrate manuale), è possibile scegliere:
-   - **Manuale**: usa i parametri scelti nell'interfaccia (comportamento classico, qualità fissa sotto controllo dell'utente).
-   - **Preset Alta/Media/Bassa**: valore di qualità impostato automaticamente dal preset.
-   - **Adattiva (Auto)**: il programma sceglie solo codec e contenitore, e calcola da sé tutti i parametri (CRF/CQ) analizzando il sorgente: risoluzione di destinazione, fps, profondità colore e complessità (bpp opzionale). Con **limite di dimensione** opzionale: **dimensione massima in MB** oppure **riduzione percentuale** — in quel caso viene calcolato e impostato un bitrate video tale da rispettare il target (sottraendo l'audio reale).
-   - **Audio automatico**: bitrate calcolato dai canali della traccia sorgente (es. stereo 128k, 5.1 256k+) per Opus/AAC/MP3.
-   - La qualità risolta è sempre visibile nel log e nell'anteprima del comando (es. `AUTO (CQ 22; base 24, ris -4, fps -2, ...)`).
+### 2. Usarlo
+Trascina un file nella finestra, scegli una tessera in **Cosa vuoi ottenere** e premi **Converti**. Codec, qualità, tracce e opzioni avanzate stanno in **Personalizza**; una cartella intera si converte dalla pagina **Batch**.
 
-### 3. Conversione Batch a 2 Colonne (`[ 📁 Conversione Batch ]`)
-Il tab Batch implementa l'algoritmo intelligente di conversione e archiviazione:
-1. **Sorgente con Chip Estensioni**: Seleziona una cartella di origine (o trascinala nella finestra). Trova e visualizza chip interattivi per ogni estensione con conteggio file, permettendo di abilitare/disabilitare estensioni con un click.
-2. **Profili per MediaKind**:
-   - **Video**: Preset automatici (`Archivio H.265/AV1`, `Compatibile H.264`, o `Copia da Principale`), con modalità qualità configurabile (Manuale/Preset/Fissa/Adattiva con limite di dimensione) e calcolo automatico CQ in base a risoluzione e complessità.
-   - **Audio**: Opzioni rapide per copia traccia o ricodifica (Opus/AAC), con bitrate manuale o automatico.
-   - **Immagini**: Conversione di cartelle di foto in WebP/JPG/PNG.
-   - **File non multimediali**: Opzione per copiare copertine, file `.srt` e `.nfo`.
-3. **Destinazione e Naming Template**:
-   - Sottocartella automatica o cartella personalizzata.
-   - Struttura ad albero opzionale.
-   - Template di ridenominazione con segnaposti (`{nome}`, `{codec}`, `{qualita}`, `{risoluzione}`, `{n}`).
-   - Gestione collisioni: Salta, Sovrascrivi o Rinomina aggiungendo `(2)`.
-4. **Piano Live e Controllo Spazio**:
-   - Tabella interattiva dei file con stato (`NUOVO`, `SOVRASCRIVI`, `SALTA`, `ESCLUSO`).
-   - Calcolo dello spazio stimato in output e verifica automatica dello spazio libero effettivo su disco.
-5. **Esecuzione Concorrente & Fallback CPU**:
-   - Slider per numero di file paralleli e sessioni GPU massime simultanee.
-   - **Fallback automatico su CPU**: Se una codifica GPU fallisce per limite di memoria o codec non supportato, il lavoro viene rieseguito automaticamente su CPU con parametri equivalenti.
-
-### 4. Impostazioni Avanzate (`⚙ Impostazioni`)
-- Livello di log di FFmpeg (`info`, `warning`, `error`, `quiet`).
-- Modello Whisper preferito (`base`, `small`, `medium`, `large-v3`).
-- Numero massimo di sessioni GPU concorrenti.
-- Checkbox per il fallback automatico su CPU.
-- Percorsi personalizzati per i binari di `ffmpeg` e `ffprobe`.
-
----
+- [Guida rapida](https://github.com/PlayerintheBUG/Disagio-Production-Converter2.0/blob/main/GUIDA_RAPIDA.md): installazione, qualità, Batch, sottotitoli, problemi comuni.
+- [Guida all'upscaling](https://github.com/PlayerintheBUG/Disagio-Production-Converter2.0/blob/main/GUIDA_UPSCALING.md): i motori facoltativi per ingrandire i video.
+- [Documentazione tecnica](https://github.com/PlayerintheBUG/Disagio-Production-Converter2.0/blob/main/DOCUMENTAZIONE.md): come è fatto il programma.

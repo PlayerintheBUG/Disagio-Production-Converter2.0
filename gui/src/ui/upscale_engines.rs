@@ -15,20 +15,14 @@ use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
-use super::i18n::Lang;
+use ffgui_core::i18n::tr;
+use ffgui_core::trf;
 use super::theme;
 use super::widgets::{self, ERR, OK, WARN};
 use crate::app::FfGuiApp;
 
 const NVIDIA_LICENSE: &str =
     "https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-software-license-agreement/";
-
-fn tr(l: Lang, it: &'static str, en: &'static str) -> &'static str {
-    match l {
-        Lang::It => it,
-        Lang::En => en,
-    }
-}
 
 /// Installazione in corso.
 struct Installing {
@@ -82,7 +76,6 @@ impl EngineState {
 
 /// Aggiorna installazione e controlli in background (a ogni fotogramma).
 pub fn poll(ctx: &egui::Context, app: &mut FfGuiApp) {
-    let l = app.lang();
     let st = &mut app.upscale.engines;
     if let Some(rx) = &st.ffmpeg_rx {
         if let Ok(res) = rx.try_recv() {
@@ -106,7 +99,7 @@ pub fn poll(ctx: &egui::Context, app: &mut FfGuiApp) {
     st.installing = None;
     st.installed = None;
     match end {
-        Ok(()) => app.set_toast(format!("{} {}", engine_name(component), tr(l, "installato", "installed"))),
+        Ok(()) => app.set_toast(format!("{} {}", engine_name(component), tr("installato", "installed"))),
         Err(_) if cancelled => {}
         Err(e) => st.error = Some((component, e)),
     }
@@ -120,12 +113,13 @@ fn engine_name(c: Component) -> &'static str {
     }
 }
 
-fn megabytes(l: Lang, bytes: u64) -> String {
+fn megabytes(bytes: u64) -> String {
     let mb = bytes as f64 / 1e6;
     let s = if mb < 10.0 { format!("{:.1}", mb) } else { format!("{:.0}", mb) };
-    match l {
-        Lang::It => format!("{} MB", s.replace('.', ",")),
-        Lang::En => format!("{} MB", s),
+    if ffgui_core::i18n::is_english() {
+        format!("{} MB", s)
+    } else {
+        format!("{} MB", s.replace('.', ","))
     }
 }
 
@@ -133,8 +127,7 @@ fn megabytes(l: Lang, bytes: u64) -> String {
 
 /// Scelta del motore e riquadro con stato, installazione e spiegazione.
 pub fn render_picker(ui: &mut egui::Ui, app: &mut FfGuiApp, video2x_available: bool) {
-    let l = app.lang();
-    widgets::section_title(ui, tr(l, "Motore", "Engine"));
+    widgets::section_title(ui, tr("Motore", "Engine"));
     ui.add_space(4.0);
     let gap = 10.0;
     let w = ((ui.available_width() - gap * 2.0) / 3.0).max(200.0);
@@ -143,15 +136,15 @@ pub fn render_picker(ui: &mut egui::Ui, app: &mut FfGuiApp, video2x_available: b
         ui.spacing_mut().item_spacing.x = gap;
         for e in UpscaleEngine::ALL {
             let (icon, title, subtitle) = match e {
-                UpscaleEngine::ArtCnn => ("⚡", "ArtCNN", tr(l, "Veloce, va su ogni scheda", "Fast, works on any GPU")),
-                UpscaleEngine::Nvidia => ("🎮", "NVIDIA RTX", tr(l, "Solo RTX, pulisce la compressione", "RTX only, cleans compression")),
-                UpscaleEngine::Video2x => ("✨", "Video2X", tr(l, "Altri modelli e più fotogrammi", "More models and extra frames")),
+                UpscaleEngine::ArtCnn => ("⚡", "ArtCNN", tr("Veloce, va su ogni scheda", "Fast, works on any GPU")),
+                UpscaleEngine::Nvidia => ("🎮", "NVIDIA RTX", tr("Solo RTX, pulisce la compressione", "RTX only, cleans compression")),
+                UpscaleEngine::Video2x => ("✨", "Video2X", tr("Altri modelli e più fotogrammi", "More models and extra frames")),
             };
             let ready = match e.component() {
                 Some(c) => app.upscale.engines.installed(c),
                 None => video2x_available,
             };
-            let status = if ready { tr(l, "Pronto", "Ready") } else { tr(l, "Da installare", "Not installed") };
+            let status = if ready { tr("Pronto", "Ready") } else { tr("Da installare", "Not installed") };
             let selected = app.settings.upscale.engine == e;
             let sense = if running { egui::Sense::hover() } else { egui::Sense::click() };
             let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 78.0), sense);
@@ -184,9 +177,9 @@ pub fn render_picker(ui: &mut egui::Ui, app: &mut FfGuiApp, video2x_available: b
             );
             painter.circle_filled(r.left_center() - egui::vec2(9.0, 0.0), 3.5, if ready { OK } else { muted });
             let help = match e {
-                UpscaleEngine::ArtCnn => tr(l, "Reti neurali leggere, nate per gli anime e buone anche sui video reali. Lavorano dentro ffmpeg.", "Light neural networks, made for anime and good on live action too. They run inside ffmpeg."),
-                UpscaleEngine::Nvidia => tr(l, "RTX Video Super Resolution: ingrandisce e toglie i difetti di compressione.", "RTX Video Super Resolution: upscales and removes compression artifacts."),
-                UpscaleEngine::Video2x => tr(l, "Programma separato: Real-ESRGAN, Real-CUGAN, Anime4K e RIFE (più fotogrammi).", "Separate program: Real-ESRGAN, Real-CUGAN, Anime4K and RIFE (more frames)."),
+                UpscaleEngine::ArtCnn => tr("Reti neurali leggere, nate per gli anime e buone anche sui video reali. Lavorano dentro ffmpeg.", "Light neural networks, made for anime and good on live action too. They run inside ffmpeg."),
+                UpscaleEngine::Nvidia => tr("RTX Video Super Resolution: ingrandisce e toglie i difetti di compressione.", "RTX Video Super Resolution: upscales and removes compression artifacts."),
+                UpscaleEngine::Video2x => tr("Programma separato: Real-ESRGAN, Real-CUGAN, Anime4K e RIFE (più fotogrammi).", "Separate program: Real-ESRGAN, Real-CUGAN, Anime4K and RIFE (more frames)."),
             };
             if resp.on_hover_text(help).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !selected {
                 app.settings.upscale.engine = e;
@@ -200,7 +193,6 @@ pub fn render_picker(ui: &mut egui::Ui, app: &mut FfGuiApp, video2x_available: b
 /// Riquadro del motore scelto (ArtCNN o NVIDIA): spiegazione, installazione,
 /// requisiti mancanti.
 pub fn render_detail(ui: &mut egui::Ui, app: &mut FfGuiApp, component: Component) {
-    let l = app.lang();
     let ready = app.upscale.engines.installed(component);
     let missing = requirements(app, component);
     let quiet = app.upscale.engines.installing.is_none() && app.upscale.engines.error.is_none();
@@ -211,14 +203,10 @@ pub fn render_detail(ui: &mut egui::Ui, app: &mut FfGuiApp, component: Component
     }
     widgets::card(ui, |ui| {
         ui.label(match component {
-            Component::ArtCnn => tr(
-                l,
-                "Reti neurali leggere, nate per gli anime e buone anche sui video reali. Lavorano dentro ffmpeg, su schede NVIDIA, AMD e Intel.",
+            Component::ArtCnn => tr("Reti neurali leggere, nate per gli anime e buone anche sui video reali. Lavorano dentro ffmpeg, su schede NVIDIA, AMD e Intel.",
                 "Light neural networks, made for anime and good on live action too. They run inside ffmpeg on NVIDIA, AMD and Intel GPUs.",
             ),
-            Component::NvidiaVsr => tr(
-                l,
-                "RTX Video Super Resolution di NVIDIA: ingrandisce e toglie i difetti di compressione. Serve una scheda RTX (serie 20 o successiva) con driver recente.",
+            Component::NvidiaVsr => tr("RTX Video Super Resolution di NVIDIA: ingrandisce e toglie i difetti di compressione. Serve una scheda RTX (serie 20 o successiva) con driver recente.",
                 "NVIDIA RTX Video Super Resolution: upscales and removes compression artifacts. Needs an RTX card (20 series or newer) with a recent driver.",
             ),
         });
@@ -232,7 +220,7 @@ pub fn render_detail(ui: &mut egui::Ui, app: &mut FfGuiApp, component: Component
                         .text(format!("{:.0}%", percent))
                         .desired_width((ui.available_width() - 120.0).max(120.0));
                     ui.add(bar);
-                    if ui.button(tr(l, "Annulla", "Cancel")).clicked() {
+                    if ui.button(tr("Annulla", "Cancel")).clicked() {
                         app.upscale.engines.stop();
                     }
                 });
@@ -250,7 +238,7 @@ pub fn render_detail(ui: &mut egui::Ui, app: &mut FfGuiApp, component: Component
         if let Some((c, e)) = &app.upscale.engines.error {
             if *c == component {
                 ui.add_space(4.0);
-                widgets::callout(ui, ERR, &format!("{}: {}", tr(l, "Installazione non riuscita", "Installation failed"), e));
+                widgets::callout(ui, ERR, &format!("{}: {}", tr("Installazione non riuscita", "Installation failed"), e));
             }
         }
         for p in missing {
@@ -261,60 +249,56 @@ pub fn render_detail(ui: &mut egui::Ui, app: &mut FfGuiApp, component: Component
 }
 
 fn render_installed(ui: &mut egui::Ui, app: &mut FfGuiApp, component: Component) {
-    let l = app.lang();
     ui.horizontal(|ui| {
-        ui.label(RichText::new(format!("{} · {}", tr(l, "Installato", "Installed"), megabytes(l, component.installed_bytes()))).weak())
+        ui.label(RichText::new(format!("{} · {}", tr("Installato", "Installed"), megabytes(component.installed_bytes()))).weak())
             .on_hover_text(component.dir().display().to_string());
         if app.upscale.running {
             return;
         }
         if app.upscale.engines.confirm_remove == Some(component) {
-            ui.label(tr(l, "Rimuovo i file?", "Remove the files?"));
-            if ui.button(tr(l, "Sì, rimuovi", "Yes, remove")).clicked() {
+            ui.label(tr("Rimuovo i file?", "Remove the files?"));
+            if ui.button(tr("Sì, rimuovi", "Yes, remove")).clicked() {
                 let result = components::uninstall(component);
                 app.upscale.engines.confirm_remove = None;
                 app.upscale.engines.installed = None;
                 match result {
-                    Ok(()) => app.set_toast(format!("{} {}", engine_name(component), tr(l, "rimosso", "removed"))),
+                    Ok(()) => app.set_toast(format!("{} {}", engine_name(component), tr("rimosso", "removed"))),
                     Err(e) => app.upscale.engines.error = Some((component, e.to_string())),
                 }
             }
-            if ui.button(tr(l, "Annulla", "Cancel")).clicked() {
+            if ui.button(tr("Annulla", "Cancel")).clicked() {
                 app.upscale.engines.confirm_remove = None;
             }
-        } else if ui.add(egui::Button::new(RichText::new(tr(l, "Rimuovi", "Remove")).weak()).frame(false)).clicked() {
+        } else if ui.add(egui::Button::new(RichText::new(tr("Rimuovi", "Remove")).weak()).frame(false)).clicked() {
             app.upscale.engines.confirm_remove = Some(component);
         }
     });
 }
 
 fn render_install(ui: &mut egui::Ui, app: &mut FfGuiApp, component: Component, busy: bool) {
-    let l = app.lang();
     ui.add_space(4.0);
     if !component.supported() {
-        widgets::callout(ui, WARN, tr(l, "Non disponibile per questo tipo di computer.", "Not available for this kind of computer."));
+        widgets::callout(ui, WARN, tr("Non disponibile per questo tipo di computer.", "Not available for this kind of computer."));
         return;
     }
     ui.horizontal_wrapped(|ui| {
-        let label = format!("{} ({})", tr(l, "Installa", "Install"), megabytes(l, component.download_bytes()));
+        let label = format!("{} ({})", tr("Installa", "Install"), megabytes(component.download_bytes()));
         if widgets::primary_button(ui, &label, !busy).clicked() {
             start_install(app);
         }
         if component == Component::NvidiaVsr {
             ui.label(
-                RichText::new(tr(
-                    l,
-                    "Si scarica dal sito di NVIDIA: installandolo accetti la sua licenza.",
+                RichText::new(tr("Si scarica dal sito di NVIDIA: installandolo accetti la sua licenza.",
                     "Downloaded from NVIDIA: by installing it you accept their license.",
                 ))
                 .weak(),
             );
-            ui.hyperlink_to(tr(l, "Leggi la licenza", "Read the license"), NVIDIA_LICENSE);
+            ui.hyperlink_to(tr("Leggi la licenza", "Read the license"), NVIDIA_LICENSE);
         } else {
-            ui.label(RichText::new(tr(l, "Gratuito e libero (licenza MIT).", "Free and open (MIT license).")).weak());
+            ui.label(RichText::new(tr("Gratuito e libero (licenza MIT).", "Free and open (MIT license).")).weak());
         }
     });
-    egui::CollapsingHeader::new(tr(l, "Installazione manuale", "Manual installation"))
+    egui::CollapsingHeader::new(tr("Installazione manuale", "Manual installation"))
         .id_salt(("engine_manual", component.id()))
         .default_open(app.upscale.expand)
         .show(ui, |ui| {
@@ -322,15 +306,15 @@ fn render_install(ui: &mut egui::Ui, app: &mut FfGuiApp, component: Component, b
             widgets::hint(
                 ui,
                 if cfg!(windows) {
-                    tr(l, "Da incollare in PowerShell:", "Paste into PowerShell:")
+                    tr("Da incollare in PowerShell:", "Paste into PowerShell:")
                 } else {
-                    tr(l, "Da incollare nel terminale:", "Paste into a terminal:")
+                    tr("Da incollare nel terminale:", "Paste into a terminal:")
                 },
             );
             widgets::subtle_frame(ui, |ui| {
                 ui.add(egui::Label::new(RichText::new(commands.trim_end()).monospace().size(12.0)).wrap().selectable(true));
             });
-            if ui.button(tr(l, "📋 Copia", "📋 Copy")).clicked() {
+            if ui.button(tr("📋 Copia", "📋 Copy")).clicked() {
                 ui.ctx().copy_text(commands);
             }
         });
@@ -385,12 +369,11 @@ fn manual_commands(component: Component) -> String {
 
 /// Requisiti del computer che mancano per il motore scelto.
 fn requirements(app: &mut FfGuiApp, component: Component) -> Vec<String> {
-    let l = app.lang();
     let mut out = Vec::new();
     match component {
         Component::NvidiaVsr => {
             if !app.upscale.engines.nvidia_driver() {
-                out.push(tr(l, "Non trovo il driver NVIDIA su questo computer: questo motore non può funzionare.", "No NVIDIA driver found on this computer: this engine cannot work.").to_string());
+                out.push(tr("Non trovo il driver NVIDIA su questo computer: questo motore non può funzionare.", "No NVIDIA driver found on this computer: this engine cannot work.").to_string());
             }
         }
         Component::ArtCnn => {
@@ -399,9 +382,7 @@ fn requirements(app: &mut FfGuiApp, component: Component) -> Vec<String> {
             match known {
                 Some(true) => {}
                 Some(false) => out.push(
-                    tr(
-                        l,
-                        "Il tuo ffmpeg non ha il filtro libplacebo, che serve ad ArtCNN: installa una versione completa di ffmpeg.",
+                    tr("Il tuo ffmpeg non ha il filtro libplacebo, che serve ad ArtCNN: installa una versione completa di ffmpeg.",
                         "Your ffmpeg lacks the libplacebo filter that ArtCNN needs: install a full ffmpeg build.",
                     )
                     .to_string(),
@@ -439,16 +420,15 @@ fn choice<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: &[(T, 
 
 /// Ingrandimento e qualità del motore scelto.
 pub fn render_options(ui: &mut egui::Ui, app: &mut FfGuiApp, step: u32) {
-    let l = app.lang();
     let enabled = !app.upscale.running;
     let source = app.upscale.video.as_ref().map(|v| (v.width, v.height, v.is_hdr()));
     widgets::card(ui, |ui| {
-        widgets::step_title(ui, step, tr(l, "Ingrandimento", "Upscaling"));
+        widgets::step_title(ui, step, tr("Ingrandimento", "Upscaling"));
         ui.add_space(6.0);
         ui.add_enabled_ui(enabled, |ui| {
             let o = &mut app.settings.upscale;
             egui::Grid::new("engine_options").num_columns(2).spacing([14.0, 10.0]).show(ui, |ui| {
-                widgets::grid_label(ui, tr(l, "Dimensione", "Size"));
+                widgets::grid_label(ui, tr("Dimensione", "Size"));
                 ui.vertical(|ui| {
                     choice(ui, &mut o.scale, &[(2, "2×", ""), (3, "3×", ""), (4, "4×", "")]);
                     if let Some((w, h, _)) = source {
@@ -459,34 +439,34 @@ pub fn render_options(ui: &mut egui::Ui, app: &mut FfGuiApp, step: u32) {
 
                 match o.engine {
                     UpscaleEngine::ArtCnn => {
-                        widgets::grid_label(ui, tr(l, "Rete", "Network"));
+                        widgets::grid_label(ui, tr("Rete", "Network"));
                         choice(ui, &mut o.artcnn_size, &[
-                            (ArtCnnSize::Fast, tr(l, "Veloce", "Fast"), tr(l, "Consigliata: qualità quasi uguale, circa quattro volte più rapida.", "Recommended: almost the same quality, about four times faster.")),
-                            (ArtCnnSize::Quality, tr(l, "Accurata", "Accurate"), tr(l, "La rete più grande: un filo più precisa, molto più lenta.", "The larger network: slightly more precise, much slower.")),
+                            (ArtCnnSize::Fast, tr("Veloce", "Fast"), tr("Consigliata: qualità quasi uguale, circa quattro volte più rapida.", "Recommended: almost the same quality, about four times faster.")),
+                            (ArtCnnSize::Quality, tr("Accurata", "Accurate"), tr("La rete più grande: un filo più precisa, molto più lenta.", "The larger network: slightly more precise, much slower.")),
                         ]);
                         ui.end_row();
-                        widgets::grid_label(ui, tr(l, "Aspetto", "Look"));
+                        widgets::grid_label(ui, tr("Aspetto", "Look"));
                         choice(ui, &mut o.artcnn_style, &[
-                            (ArtCnnStyle::Sharp, tr(l, "Nitido", "Sharp"), tr(l, "Toglie il rumore e definisce i contorni.", "Removes noise and sharpens edges.")),
-                            (ArtCnnStyle::Neutral, tr(l, "Neutro", "Neutral"), tr(l, "Ingrandisce senza cambiare l'aspetto.", "Upscales without changing the look.")),
-                            (ArtCnnStyle::Soft, tr(l, "Morbido", "Soft"), tr(l, "Toglie il rumore e ammorbidisce.", "Removes noise and softens.")),
+                            (ArtCnnStyle::Sharp, tr("Nitido", "Sharp"), tr("Toglie il rumore e definisce i contorni.", "Removes noise and sharpens edges.")),
+                            (ArtCnnStyle::Neutral, tr("Neutro", "Neutral"), tr("Ingrandisce senza cambiare l'aspetto.", "Upscales without changing the look.")),
+                            (ArtCnnStyle::Soft, tr("Morbido", "Soft"), tr("Toglie il rumore e ammorbidisce.", "Removes noise and softens.")),
                         ]);
                         ui.end_row();
                     }
                     UpscaleEngine::Nvidia => {
-                        widgets::grid_label(ui, tr(l, "Qualità", "Quality"));
+                        widgets::grid_label(ui, tr("Qualità", "Quality"));
                         ui.vertical(|ui| {
                             choice(ui, &mut o.nv_quality, &[
-                                (NvQuality::Fast, tr(l, "Veloce", "Fast"), ""),
-                                (NvQuality::High, tr(l, "Alta", "High"), ""),
-                                (NvQuality::Ultra, tr(l, "Massima", "Ultra"), ""),
-                                (NvQuality::Clean, tr(l, "Video pulito", "Clean video"), ""),
+                                (NvQuality::Fast, tr("Veloce", "Fast"), ""),
+                                (NvQuality::High, tr("Alta", "High"), ""),
+                                (NvQuality::Ultra, tr("Massima", "Ultra"), ""),
+                                (NvQuality::Clean, tr("Video pulito", "Clean video"), ""),
                             ]);
                             widgets::hint(ui, match o.nv_quality {
-                                NvQuality::Fast => tr(l, "Per schede meno potenti.", "For less powerful cards."),
-                                NvQuality::High => tr(l, "Consigliata: la più fedele all'originale nelle nostre prove.", "Recommended: closest to the original in our tests."),
-                                NvQuality::Ultra => tr(l, "Interviene di più: per video compressi male.", "Stronger: for badly compressed video."),
-                                NvQuality::Clean => tr(l, "Per sorgenti di ottima qualità: non cerca difetti da togliere.", "For high quality sources: does not look for artifacts."),
+                                NvQuality::Fast => tr("Per schede meno potenti.", "For less powerful cards."),
+                                NvQuality::High => tr("Consigliata: la più fedele all'originale nelle nostre prove.", "Recommended: closest to the original in our tests."),
+                                NvQuality::Ultra => tr("Interviene di più: per video compressi male.", "Stronger: for badly compressed video."),
+                                NvQuality::Clean => tr("Per sorgenti di ottima qualità: non cerca difetti da togliere.", "For high quality sources: does not look for artifacts."),
                             });
                         });
                         ui.end_row();
@@ -497,7 +477,7 @@ pub fn render_options(ui: &mut egui::Ui, app: &mut FfGuiApp, step: u32) {
         });
         if let (Some((_, _, true)), UpscaleEngine::Nvidia) = (source, app.settings.upscale.engine) {
             ui.add_space(4.0);
-            widgets::callout(ui, WARN, tr(l, "Video HDR: il modello NVIDIA è pensato per l'SDR. Per l'HDR è più adatto ArtCNN.", "HDR video: the NVIDIA model is made for SDR. ArtCNN suits HDR better."));
+            widgets::callout(ui, WARN, tr("Video HDR: il modello NVIDIA è pensato per l'SDR. Per l'HDR è più adatto ArtCNN.", "HDR video: the NVIDIA model is made for SDR. ArtCNN suits HDR better."));
         }
     });
 }
@@ -535,18 +515,17 @@ fn still_detecting(app: &FfGuiApp) -> bool {
 
 /// Codifica del risultato per ArtCNN e NVIDIA.
 pub fn render_encoder(ui: &mut egui::Ui, app: &mut FfGuiApp) {
-    let l = app.lang();
     let codec = resolved_codec(app);
     let automatic = if still_detecting(app) {
-        tr(l, "rilevo la scheda…", "detecting GPU…")
+        tr("rilevo la scheda…", "detecting GPU…")
     } else {
         codec_label(&engines::resolve_codec(AUTO_CODEC, |c| encoder_available(app, c)))
     };
-    let auto_label = format!("{} ({})", tr(l, "Automatica", "Automatic"), automatic);
+    let auto_label = format!("{} ({})", tr("Automatica", "Automatic"), automatic);
     let notes = job(app).map(|j| j.notes()).unwrap_or_default();
     let o = &mut app.settings.upscale;
     egui::Grid::new("engine_encoder").num_columns(2).spacing([14.0, 10.0]).show(ui, |ui| {
-        widgets::grid_label(ui, tr(l, "Codifica", "Encoding"));
+        widgets::grid_label(ui, tr("Codifica", "Encoding"));
         let shown = if o.codec == AUTO_CODEC {
             auto_label.clone()
         } else {
@@ -560,18 +539,18 @@ pub fn render_encoder(ui: &mut egui::Ui, app: &mut FfGuiApp) {
         });
         ui.end_row();
 
-        widgets::grid_label(ui, tr(l, "Qualità del file", "File quality"));
+        widgets::grid_label(ui, tr("Qualità del file", "File quality"));
         ui.vertical(|ui| {
             choice(ui, &mut o.quality_tier, &[
-                (Some(QualityTier::High), tr(l, "Alta", "High"), ""),
-                (Some(QualityTier::Medium), tr(l, "Media", "Medium"), ""),
-                (Some(QualityTier::Low), tr(l, "Bassa", "Low"), ""),
-                (None, tr(l, "Manuale", "Manual"), ""),
+                (Some(QualityTier::High), tr("Alta", "High"), ""),
+                (Some(QualityTier::Medium), tr("Media", "Medium"), ""),
+                (Some(QualityTier::Low), tr("Bassa", "Low"), ""),
+                (None, tr("Manuale", "Manual"), ""),
             ]);
             if o.quality_tier.is_none() {
                 let (min, max) = quality_range(&codec);
                 ui.add(egui::Slider::new(&mut o.quality, min..=max).text("CRF/CQ"));
-                widgets::hint(ui, tr(l, "Più basso = qualità migliore e file più grande.", "Lower = better quality and bigger file."));
+                widgets::hint(ui, tr("Più basso = qualità migliore e file più grande.", "Lower = better quality and bigger file."));
             }
         });
         ui.end_row();
@@ -579,8 +558,8 @@ pub fn render_encoder(ui: &mut egui::Ui, app: &mut FfGuiApp) {
         // Con la codifica automatica anche la velocità è automatica.
         let presets = encoder_presets(&o.codec);
         if !presets.is_empty() {
-            widgets::grid_label(ui, tr(l, "Velocità", "Speed"));
-            let auto = format!("{} ({})", tr(l, "Automatica", "Automatic"), engines::default_preset(&codec));
+            widgets::grid_label(ui, tr("Velocità", "Speed"));
+            let auto = format!("{} ({})", tr("Automatica", "Automatic"), engines::default_preset(&codec));
             egui::ComboBox::from_id_salt("engine_preset")
                 .selected_text(if o.preset.is_empty() { auto.clone() } else { o.preset.clone() })
                 .width(160.0)
@@ -593,19 +572,19 @@ pub fn render_encoder(ui: &mut egui::Ui, app: &mut FfGuiApp) {
             ui.end_row();
         }
 
-        widgets::grid_label(ui, tr(l, "Conserva", "Keep"));
+        widgets::grid_label(ui, tr("Conserva", "Keep"));
         ui.horizontal(|ui| {
-            ui.checkbox(&mut o.copy_audio, tr(l, "Audio", "Audio"));
-            ui.checkbox(&mut o.copy_subtitles, tr(l, "Sottotitoli", "Subtitles"));
+            ui.checkbox(&mut o.copy_audio, tr("Audio", "Audio"));
+            ui.checkbox(&mut o.copy_subtitles, tr("Sottotitoli", "Subtitles"));
         });
         ui.end_row();
     });
     for n in notes {
         widgets::hint(ui, &format!("• {}", n));
     }
-    egui::CollapsingHeader::new(tr(l, "Avanzate", "Advanced")).id_salt("engine_advanced").show(ui, |ui| {
+    egui::CollapsingHeader::new(tr("Avanzate", "Advanced")).id_salt("engine_advanced").show(ui, |ui| {
         ui.horizontal(|ui| {
-            widgets::grid_label(ui, tr(l, "Argomenti ffmpeg", "ffmpeg arguments"));
+            widgets::grid_label(ui, tr("Argomenti ffmpeg", "ffmpeg arguments"));
             ui.add(egui::TextEdit::singleline(&mut o.extra_args).desired_width(260.0).hint_text("-metadata title=\"…\""));
         });
     });
@@ -629,31 +608,30 @@ pub fn job(app: &FfGuiApp) -> Option<EngineJob<'_>> {
 
 /// Motivi per cui non si può ancora avviare.
 pub fn problems(app: &mut FfGuiApp, component: Component) -> Vec<String> {
-    let l = app.lang();
     let mut out = engines::validate(&app.settings.upscale, &resolved_codec(app), app.upscale.video.as_ref());
     let st = &app.upscale;
     if st.input.is_some() && st.video.is_none() && st.source_error.is_none() {
-        out.push(tr(l, "Analizzo il video, un momento…", "Analysing the video, one moment…").to_string());
+        out.push(tr("Analizzo il video, un momento…", "Analysing the video, one moment…").to_string());
     }
     if !app.upscale.engines.installed(component) {
-        out.push(format!("{} {}.", tr(l, "Installa prima", "First install"), engine_name(component)));
+        out.push(format!("{} {}.", tr("Installa prima", "First install"), engine_name(component)));
     }
     // Partendo prima del rilevamento la codifica automatica userebbe la CPU.
     if app.settings.upscale.codec == AUTO_CODEC && still_detecting(app) {
-        out.push(tr(l, "Rilevo la scheda video, un momento…", "Detecting the GPU, one moment…").to_string());
+        out.push(tr("Rilevo la scheda video, un momento…", "Detecting the GPU, one moment…").to_string());
     }
     if component == Component::NvidiaVsr && !app.upscale.engines.nvidia_driver() {
-        out.push(tr(l, "Manca il driver NVIDIA.", "NVIDIA driver missing.").to_string());
+        out.push(tr("Manca il driver NVIDIA.", "NVIDIA driver missing.").to_string());
     }
     if component == Component::ArtCnn && app.upscale.engines.ffmpeg_ok.as_ref().is_some_and(|(p, ok)| !ok && *p == app.ffmpeg_bin()) {
-        out.push(tr(l, "ffmpeg non ha il filtro libplacebo.", "ffmpeg lacks the libplacebo filter.").to_string());
+        out.push(tr("ffmpeg non ha il filtro libplacebo.", "ffmpeg lacks the libplacebo filter.").to_string());
     }
     out
 }
 
 /// Avvia l'elaborazione con il motore scelto.
 pub fn start(app: &FfGuiApp) -> Result<(ProcessController, Receiver<Event>), String> {
-    let job = job(app).ok_or("Scegli il video sorgente.")?;
-    let exe = std::env::current_exe().map_err(|e| format!("percorso del programma: {}", e))?;
+    let job = job(app).ok_or_else(|| tr("Scegli il video sorgente.", "Choose the source video.").to_string())?;
+    let exe = std::env::current_exe().map_err(|e| trf!("percorso del programma: {}", "program path: {}", e))?;
     engines::start(&job, &exe)
 }

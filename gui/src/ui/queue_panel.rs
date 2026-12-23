@@ -1,7 +1,9 @@
 use crate::app::FfGuiApp;
 use eframe::egui::{self, Color32, ProgressBar, RichText};
+use ffgui_core::i18n::tr;
 use ffgui_core::queue::{StepKind, StepStatus};
 use ffgui_core::storage::{Storage, UserPreset};
+use ffgui_core::trf;
 
 /// Accoda la conversione impostata nella pagina Converti.
 pub fn enqueue_current(app: &mut FfGuiApp) {
@@ -14,7 +16,8 @@ pub fn enqueue_current(app: &mut FfGuiApp) {
             .unwrap_or("Job")
             .to_string();
         app.queue.push(name, StepKind::Ffmpeg(job));
-        app.set_toast("Aggiunto alla coda");
+        app.overwrite_ok = None; // il consenso vale per una conversione sola
+        app.set_toast(tr("Aggiunto alla coda", "Added to queue"));
     }
 }
 
@@ -22,16 +25,16 @@ pub fn enqueue_current(app: &mut FfGuiApp) {
 pub fn render_queue_list(ui: &mut egui::Ui, app: &mut FfGuiApp) {
     ui.horizontal(|ui| {
         if app.is_queue_running {
-            if ui.button(RichText::new("⏹ Ferma la coda").color(Color32::from_rgb(240, 110, 110))).clicked() {
+            if ui.button(RichText::new(tr("⏹ Ferma la coda", "⏹ Stop the queue")).color(Color32::from_rgb(240, 110, 110))).clicked() {
                 app.stop_queue();
             }
         } else {
             let can_start_queue = app.queue.has_pending() && !app.is_running;
-            if ui.add_enabled(can_start_queue, egui::Button::new("▶ Avvia la coda")).clicked() {
+            if ui.add_enabled(can_start_queue, egui::Button::new(tr("▶ Avvia la coda", "▶ Start the queue"))).clicked() {
                 app.start_queue();
             }
         }
-        if !app.queue.is_empty() && ui.button("Svuota").clicked() {
+        if !app.queue.is_empty() && ui.button(tr("Svuota", "Clear")).clicked() {
             app.queue.clear();
         }
     });
@@ -41,7 +44,7 @@ pub fn render_queue_list(ui: &mut egui::Ui, app: &mut FfGuiApp) {
         .auto_shrink([false, false])
         .show(ui, |ui| {
                 if app.queue.is_empty() {
-                    ui.label(RichText::new("La coda è vuota. Usa «Accoda» per preparare più conversioni e avviarle insieme.").color(Color32::GRAY));
+                    ui.label(RichText::new(tr("La coda è vuota. Usa «Accoda» per preparare più conversioni e avviarle insieme.", "The queue is empty. Use “Add to queue” to prepare several conversions and start them together.")).color(Color32::GRAY));
                 } else {
                     let mut to_move_up = None;
                     let mut to_move_down = None;
@@ -52,11 +55,11 @@ pub fn render_queue_list(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                         crate::ui::widgets::subtle_frame(ui, |ui| {
                             ui.horizontal(|ui| {
                                 let (status_str, status_color) = match item.status {
-                                    StepStatus::Pending => ("In attesa", Color32::GRAY),
-                                    StepStatus::Running => ("In corso", Color32::from_rgb(33, 150, 243)),
-                                    StepStatus::Finished => ("Completato", Color32::GREEN),
-                                    StepStatus::Failed => ("Fallito", Color32::RED),
-                                    StepStatus::Cancelled => ("Annullato", Color32::YELLOW),
+                                    StepStatus::Pending => (tr("In attesa", "Pending"), Color32::GRAY),
+                                    StepStatus::Running => (tr("In corso", "Running"), Color32::from_rgb(33, 150, 243)),
+                                    StepStatus::Finished => (tr("Completato", "Completed"), Color32::GREEN),
+                                    StepStatus::Failed => (tr("Fallito", "Failed"), Color32::RED),
+                                    StepStatus::Cancelled => (tr("Annullato", "Cancelled"), Color32::YELLOW),
                                 };
 
                                 ui.colored_label(status_color, format!("[{}]", status_str));
@@ -168,7 +171,7 @@ pub fn save_preset(app: &mut FfGuiApp, name: &str) {
 
                 if Storage::save_preset(&preset).is_ok() {
                     app.user_presets = Storage::list_presets();
-                    app.set_toast(format!("Preset «{}» salvato", name.trim()));
+                    app.set_toast(trf!("Preset «{}» salvato", "Preset “{}” saved", name.trim()));
                     app.new_preset_name.clear();
                 }
 
@@ -225,7 +228,7 @@ pub fn load_preset(app: &mut FfGuiApp, idx: usize) {
                             }
                         }
 
-                        app.set_toast(format!("Preset «{}» caricato", name));
+                        app.set_toast(trf!("Preset «{}» caricato", "Preset “{}” loaded", name));
                     
 }
 

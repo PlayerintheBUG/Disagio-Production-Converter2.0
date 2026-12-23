@@ -1,6 +1,7 @@
 use crate::model::{Job, JobTemplate};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use crate::trf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -59,6 +60,37 @@ pub enum StepKind {
     },
 }
 
+impl StepKind {
+    /// Il file che questo passaggio scriverà.
+    pub fn output(&self) -> Option<&Path> {
+        match self {
+            StepKind::Ffmpeg(job) => Some(&job.output.path),
+            StepKind::BurnSubtitles { job, .. } => Some(&job.output.path),
+            StepKind::FfmpegTemplate { output, .. } => Some(output),
+            StepKind::Transcribe(t) => Some(&t.output_file),
+            StepKind::FfmpegArgs { args, .. } => args.last().filter(|a| !a.starts_with('-')).map(Path::new),
+        }
+    }
+
+    /// Cancella i file di lavoro che questo passaggio ha appena finito di usare (audio per
+    /// Whisper, trascrizione già inserita nel video, elenco dei file uniti).
+    pub fn discard_used_files(&self) {
+        match self {
+            StepKind::Transcribe(t) => crate::temp_files::discard(&t.audio_file),
+            StepKind::BurnSubtitles { srt, pipeline_id, .. } => {
+                let ext = srt.extension().and_then(|e| e.to_str()).unwrap_or("srt");
+                crate::temp_files::discard(&crate::backends::ffmpeg::FfmpegBackend::safe_subtitle_path(ext, pipeline_id));
+                crate::temp_files::discard(srt);
+            }
+            // L'ultimo argomento è il file appena scritto
+            StepKind::FfmpegArgs { args, .. } => {
+                args.iter().rev().skip(1).for_each(|a| crate::temp_files::discard(Path::new(a)));
+            }
+            StepKind::Ffmpeg(_) | StepKind::FfmpegTemplate { .. } => {}
+        }
+    }
+}
+
 /// Impostazioni di esecuzione condivise dagli elementi di uno stesso batch.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct BatchRunInfo {
@@ -71,6 +103,9 @@ pub struct BatchRunInfo {
     /// Nome del profilo usato (per il file di informazioni).
     #[serde(default)]
     pub profile_name: String,
+    /// Sostituisci il file di uscita se c'è già (scelto nella pagina Batch).
+    #[serde(default)]
+    pub overwrite: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -164,6 +199,15 @@ impl JobQueue {
         self.items.is_empty()
     }
 
+    /// File che i lavori in attesa o in corso devono ancora scrivere: due lavori con lo
+    /// stesso nome si cancellerebbero a vicenda.
+    pub fn pending_outputs(&self) -> impl Iterator<Item = &Path> {
+        self.items
+            .iter()
+            .filter(|i| matches!(i.status, StepStatus::Pending | StepStatus::Running))
+            .filter_map(|i| i.step.output())
+    }
+
     pub fn len(&self) -> usize {
         self.items.len()
     }
@@ -220,8 +264,9 @@ impl JobQueue {
 
                     if broken {
                         self.items[i].status = StepStatus::Cancelled;
-                        self.items[i].error_message = Some(format!(
+                        self.items[i].error_message = Some(trf!(
                             "Annullato perché il lavoro da cui dipendeva (#{}) è fallito, annullato o mancante",
+                            "Cancelled because the job it depended on (#{}) failed, was cancelled or is missing",
                             dep_id.unwrap_or(0)
                         ));
                         cancelled_ids.push(self.items[i].id);
@@ -300,6 +345,17 @@ mod tests {
         assert_eq!(id1, 1);
         let id2 = queue.push("Test 2".to_string(), StepKind::FfmpegArgs { args: vec![], duration_s: None });
         assert_eq!(id2, 2);
+    }
+
+    #[test]
+    fn test_pending_outputs_forget_finished_jobs() {
+        let mut queue = JobQueue::default();
+        let a = queue.push("a", StepKind::Ffmpeg(Job::new("in.mkv", "a.mkv")));
+        let args = vec!["-i".to_string(), "in.mkv".into(), "b.mkv".into()];
+        queue.push("b", StepKind::FfmpegArgs { args, duration_s: None });
+        assert!(queue.pending_outputs().eq([Path::new("a.mkv"), Path::new("b.mkv")]));
+        queue.find_mut(a).unwrap().status = StepStatus::Finished;
+        assert!(queue.pending_outputs().eq([Path::new("b.mkv")]));
     }
 
     #[test]

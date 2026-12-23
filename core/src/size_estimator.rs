@@ -7,6 +7,7 @@ use crate::catalog::Catalog;
 use crate::model::{CodecConfig, Job, OutStream, StreamKind};
 use crate::probe::ProbeResult;
 use std::collections::HashMap;
+use crate::trf;
 
 /// Dimensione stimata per tipologia di stream
 #[derive(Debug, Clone, Copy, Default)]
@@ -93,9 +94,9 @@ impl EstimatedSize {
             parts.push(format!("Audio: {}", self.audio.format()));
         }
         if self.subtitle.bytes > 0 {
-            parts.push(format!("Sottotitoli: {}", self.subtitle.format()));
+            parts.push(trf!("Sottotitoli: {}", "Subtitles: {}", self.subtitle.format()));
         }
-        parts.push(format!("Totale: {}", self.total.format()));
+        parts.push(trf!("Totale: {}", "Total: {}", self.total.format()));
         parts.join(" | ")
     }
 
@@ -109,9 +110,9 @@ impl EstimatedSize {
             parts.push(format!("Audio ~{}", self.audio.format_short()));
         }
         if self.subtitle.bytes > 0 {
-            parts.push(format!("Sottotitoli ~{}", self.subtitle.format_short()));
+            parts.push(trf!("Sottotitoli ~{}", "Subtitles ~{}", self.subtitle.format_short()));
         }
-        let mut total = format!("Totale ~{}", self.total.format_short());
+        let mut total = trf!("Totale ~{}", "Total ~{}", self.total.format_short());
         if self.uncertainty_pct > 0 {
             total.push_str(&format!(" (±{}%)", self.uncertainty_pct));
         }
@@ -373,7 +374,8 @@ fn estimate_inner(
     probe_result: Option<&ProbeResult>,
     calibrate: bool,
 ) -> EstimatedSize {
-    let duration_s = job.input.duration
+    let duration_s = job
+        .clip_seconds(probe_result)
         .or_else(|| probe_result.and_then(|p| p.duration_s))
         .unwrap_or(0.0);
 

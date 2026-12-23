@@ -21,6 +21,8 @@ use crate::probe::{MediaStream, ProbeResult};
 use crate::quality::{base_quality, nvenc_max_rate_kbps, Tier};
 use crate::runner::{Event, ProcessController, ProgressParser, Runner};
 use crate::upscaler::{encoder_family, encoder_presets, quality_range, split_args, EncoderFamily};
+use crate::i18n::tr;
+use crate::trf;
 
 // ================================================================ opzioni ===
 
@@ -257,7 +259,7 @@ impl SourceVideo {
             fps: v.frame_rate.unwrap_or((25, 1)),
             duration_s: probe.duration_s.or(v.duration_s),
             codec: v.codec_name.clone().unwrap_or_default(),
-            ten_bit: is_high_bit_depth(&pix_fmt),
+            ten_bit: crate::model::is_high_bit_depth(&pix_fmt),
             full_range: v.color_range.as_deref() == Some("pc") || pix_fmt.starts_with("yuvj"),
             pix_fmt,
             interlaced: v.interlaced,
@@ -317,13 +319,6 @@ impl SourceVideo {
         }
         s
     }
-}
-
-/// `true` per i formati oltre gli 8 bit per componente (yuv420p10le, p010le…).
-fn is_high_bit_depth(pix_fmt: &str) -> bool {
-    ["p9", "p10", "p12", "p14", "p16", "p010", "p012", "p016", "p210", "p410", "10le", "12le", "16le"]
-        .iter()
-        .any(|m| pix_fmt.contains(m))
 }
 
 /// `true` se la scheda NVIDIA sa decodificare il video lasciandolo in memoria
@@ -456,7 +451,7 @@ impl EngineJob<'_> {
                 a.extend([format!("-c:a:{}", n), if copy { "copy" } else { "aac" }.to_string()]);
                 if !copy {
                     a.extend([format!("-b:a:{}", n), "256k".to_string()]);
-                    notes.push(format!("audio {} non ammesso in .{}: convertito in AAC", codec, ext));
+                    notes.push(trf!("audio {} non ammesso in .{}: convertito in AAC", "audio {} not allowed in .{}: converted to AAC", codec, ext));
                 }
             }
         }
@@ -488,10 +483,10 @@ impl EngineJob<'_> {
             }
         }
         if self.probe.streams.iter().any(|s| s.kind == StreamKind::CoverArt) {
-            notes.push("la copertina incorporata non viene conservata".into());
+            notes.push(tr("la copertina incorporata non viene conservata", "the embedded cover art is not kept").into());
         }
         if self.options.engine == UpscaleEngine::Nvidia && self.source.is_hdr() {
-            notes.push("i metadati di luminosità HDR non vengono conservati: con ArtCNN restano".into());
+            notes.push(tr("i metadati di luminosità HDR non vengono conservati: con ArtCNN restano", "HDR brightness metadata is lost: ArtCNN keeps it").into());
         }
         let i = input.to_string();
         a.extend(strings(&["-map_metadata", &i, "-map_chapters", &i]));
@@ -675,8 +670,9 @@ impl EngineJob<'_> {
                 let show = |c: &[String]| {
                     CommandSpec { program: c[0].clone(), args: c[1..].to_vec() }.display()
                 };
-                format!(
+                trf!(
                     "{}\n  | NVIDIA VSR (livello {}, {}×{} ▶ {}×{})\n  | {}",
+                    "{}\n  | NVIDIA VSR (level {}, {}×{} ▶ {}×{})\n  | {}",
                     show(&job.decoder),
                     job.quality,
                     job.in_width,
@@ -716,13 +712,13 @@ pub fn explain_failure(log: &[String]) -> Option<String> {
     }
     let has = |needles: &[&str]| log.iter().any(|l| needles.iter().any(|n| l.contains(n)));
     if has(&["No such filter: 'libplacebo'", "Option 'custom_shader_path' not found"]) {
-        Some("il tuo ffmpeg non ha il filtro libplacebo: installa una versione completa di ffmpeg".into())
+        Some(tr("il tuo ffmpeg non ha il filtro libplacebo: installa una versione completa di ffmpeg", "your ffmpeg lacks the libplacebo filter: install a full ffmpeg build").into())
     } else if has(&["Device creation failed", "Failed creating Vulkan device", "Failed initializing vulkan device", "No supported Vulkan device", "vkCreateInstance"]) {
-        Some("Vulkan non è disponibile: aggiorna il driver della scheda video".into())
+        Some(tr("Vulkan non è disponibile: aggiorna il driver della scheda video", "Vulkan is not available: update the GPU driver").into())
     } else if has(&["No space left on device"]) {
-        Some("spazio su disco esaurito".into())
+        Some(tr("spazio su disco esaurito", "no disk space left").into())
     } else if has(&["Permission denied"]) {
-        Some("non ho il permesso di scrivere nella cartella di uscita".into())
+        Some(tr("non ho il permesso di scrivere nella cartella di uscita", "no permission to write to the output folder").into())
     } else {
         None
     }
@@ -767,11 +763,11 @@ pub fn validate(opts: &UpscaleOptions, codec: &str, source: Option<&SourceVideo>
         };
         if w > limit || h > limit {
             let advice = if limit == 4096 {
-                "scegli H.265 o AV1, oppure un ingrandimento minore"
+                tr("scegli H.265 o AV1, oppure un ingrandimento minore", "choose H.265 or AV1, or a smaller upscale")
             } else {
-                "scegli un ingrandimento minore"
+                tr("scegli un ingrandimento minore", "choose a smaller upscale")
             };
-            errs.push(format!("Il risultato ({}×{}) supera il massimo di {} pixel di {}: {}.", w, h, limit, codec, advice));
+            errs.push(trf!("Il risultato ({}×{}) supera il massimo di {} pixel di {}: {}.", "The result ({}×{}) exceeds the maximum of {} pixels for {}: {}.", w, h, limit, codec, advice));
         }
     }
     errs
@@ -798,15 +794,15 @@ pub fn start(
         .options
         .engine
         .component()
-        .ok_or("Video2X si avvia con il suo comando")?;
+        .ok_or(tr("Video2X si avvia con il suo comando", "Video2X starts with its own command"))?;
     if !component.is_installed() {
-        return Err("Il motore scelto non è installato: usa «Installa» in alto nella pagina.".into());
+        return Err(tr("Il motore scelto non è installato: usa «Installa» in alto nella pagina.", "The chosen engine is not installed: use “Install” at the top of the page.").into());
     }
     if !job.input.is_file() {
-        return Err(format!("file di input non trovato: {}", job.input.display()));
+        return Err(trf!("file di input non trovato: {}", "input file not found: {}", job.input.display()));
     }
     if crate::validate::paths_refer_to_same_file(&job.input, &job.output) {
-        return Err("Il file di uscita coincide con il sorgente: scegli un file di uscita diverso.".into());
+        return Err(tr("Il file di uscita coincide con il sorgente: scegli un file di uscita diverso.", "The output file is the same as the source: choose a different output file.").into());
     }
     let problems = validate(&job.options, &job.codec, Some(&job.source));
     if !problems.is_empty() {
@@ -822,7 +818,7 @@ pub fn start(
                 job.source.duration_s,
                 ProgressParser::Ffmpeg,
             )
-            .map_err(|e| format!("avvio del motore NVIDIA: {}", e))
+            .map_err(|e| trf!("avvio del motore NVIDIA: {}", "failed to start the NVIDIA engine: {}", e))
         }
         _ => start_first_working(job.artcnn_commands(&component.dir()), job.source.duration_s),
     }
@@ -845,7 +841,7 @@ fn start_first_working(
             let (inner, inner_rx) = match started {
                 Ok(x) => x,
                 Err(e) => {
-                    let _ = tx.send(Event::Failed { reason: format!("avvio di ffmpeg: {}", e) });
+                    let _ = tx.send(Event::Failed { reason: trf!("avvio di ffmpeg: {}", "failed to start ffmpeg: {}", e) });
                     return;
                 }
             };
@@ -870,7 +866,7 @@ fn start_first_working(
                 return;
             }
             let _ = tx.send(Event::Log {
-                line: "Percorso tutto su scheda video non disponibile: riprovo con quello compatibile.".into(),
+                line: tr("Percorso tutto su scheda video non disponibile: riprovo con quello compatibile.", "All-GPU path not available: retrying with the compatible one.").into(),
                 is_stderr: false,
             });
         }

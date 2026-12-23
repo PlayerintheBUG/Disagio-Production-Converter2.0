@@ -9,6 +9,9 @@ use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
+use crate::i18n::tr;
+use crate::trf;
+
 pub struct WhisperBackend;
 
 impl WhisperBackend {
@@ -62,12 +65,12 @@ impl WhisperBackend {
 
             if is_cancelled.load(std::sync::atomic::Ordering::SeqCst) {
                 let _ = tx.send(Event::Failed {
-                    reason: "Installazione annullata dall'utente".to_string(),
+                    reason: tr("Installazione annullata dall'utente", "Installation cancelled by the user").to_string(),
                 });
                 return;
             }
 
-            tx_log(format!("Creazione ambiente virtuale Python in {}...", venv_dir.display()));
+            tx_log(trf!("Creazione ambiente virtuale Python in {}...", "Creating Python virtual environment in {}...", venv_dir.display()));
 
             let py_cmd = if cfg!(windows) { "python" } else { "python3" };
             let mut venv_cmd = Command::new(py_cmd);
@@ -79,7 +82,7 @@ impl WhisperBackend {
                 Ok(c) => c,
                 Err(e) => {
                     let _ = tx.send(Event::Failed {
-                        reason: format!("Impossibile avviare {} per creare l'ambiente virtuale: {}", py_cmd, e),
+                        reason: trf!("Impossibile avviare {} per creare l'ambiente virtuale: {}", "Cannot start {} to create the virtual environment: {}", py_cmd, e),
                     });
                     return;
                 }
@@ -115,24 +118,24 @@ impl WhisperBackend {
 
             if is_cancelled.load(std::sync::atomic::Ordering::SeqCst) {
                 let _ = tx.send(Event::Failed {
-                    reason: "Installazione annullata dall'utente".to_string(),
+                    reason: tr("Installazione annullata dall'utente", "Installation cancelled by the user").to_string(),
                 });
                 return;
             }
 
             match venv_status {
                 Ok(s) if s.success() => {
-                    tx_log("Ambiente virtuale creato con successo. Installazione di faster-whisper in corso...".to_string());
+                    tx_log(tr("Ambiente virtuale creato con successo. Installazione di faster-whisper in corso...", "Virtual environment created successfully. Installing faster-whisper...").to_string());
                 }
                 Ok(s) => {
                     let _ = tx.send(Event::Failed {
-                        reason: format!("Creazione ambiente virtuale fallita con codice {:?}", s.code()),
+                        reason: trf!("Creazione ambiente virtuale fallita con codice {:?}", "Failed to create the virtual environment, exit code {:?}", s.code()),
                     });
                     return;
                 }
                 Err(e) => {
                     let _ = tx.send(Event::Failed {
-                        reason: format!("Errore durante la creazione dell'ambiente virtuale: {}", e),
+                        reason: trf!("Errore durante la creazione dell'ambiente virtuale: {}", "Error while creating the virtual environment: {}", e),
                     });
                     return;
                 }
@@ -150,7 +153,7 @@ impl WhisperBackend {
                 Ok(c) => c,
                 Err(e) => {
                     let _ = tx.send(Event::Failed {
-                        reason: format!("Errore esecuzione pip tramite {}: {}", python_bin.display(), e),
+                        reason: trf!("Errore esecuzione pip tramite {}: {}", "Error running pip via {}: {}", python_bin.display(), e),
                     });
                     return;
                 }
@@ -222,14 +225,14 @@ impl WhisperBackend {
 
             if is_cancelled.load(std::sync::atomic::Ordering::SeqCst) {
                 let _ = tx.send(Event::Failed {
-                    reason: "Installazione annullata dall'utente".to_string(),
+                    reason: tr("Installazione annullata dall'utente", "Installation cancelled by the user").to_string(),
                 });
                 return;
             }
 
             match wait_res {
                 Ok(s) if s.success() => {
-                    tx_log("Installazione di faster-whisper completata con successo!".to_string());
+                    tx_log(tr("Installazione di faster-whisper completata con successo!", "faster-whisper installed successfully!").to_string());
                     let _ = tx.send(Event::Finished { exit_code: 0 });
                 }
                 Ok(s) => {
@@ -238,7 +241,7 @@ impl WhisperBackend {
                 }
                 Err(e) => {
                     let _ = tx.send(Event::Failed {
-                        reason: format!("Installazione fallita: {}", e),
+                        reason: trf!("Installazione fallita: {}", "Installation failed: {}", e),
                     });
                 }
             }

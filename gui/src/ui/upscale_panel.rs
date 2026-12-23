@@ -17,7 +17,8 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use std::time::Instant;
 
-use super::i18n::Lang;
+use ffgui_core::i18n::tr;
+use ffgui_core::trf;
 use super::upscale_engines::{self, EngineState};
 use super::widgets::{self, ERR, OK, WARN};
 use crate::app::FfGuiApp;
@@ -110,13 +111,6 @@ impl UpscaleState {
     }
 }
 
-fn tr(l: Lang, it: &'static str, en: &'static str) -> &'static str {
-    match l {
-        Lang::It => it,
-        Lang::En => en,
-    }
-}
-
 fn binary(app: &FfGuiApp) -> String {
     app.settings
         .video2x_path
@@ -194,11 +188,8 @@ fn video2x_ready(app: &mut FfGuiApp) -> bool {
 
 /// Riquadro di Video2X: spiegazione, percorso del programma, come installarlo.
 fn render_video2x_bar(ui: &mut egui::Ui, app: &mut FfGuiApp, available: bool) {
-    let l = app.lang();
     widgets::card(ui, |ui| {
-        ui.label(tr(
-            l,
-            "Programma separato con Real-ESRGAN, Real-CUGAN, Anime4K e RIFE, che aggiunge fotogrammi per un movimento più fluido. Serve una scheda con Vulkan.",
+        ui.label(tr("Programma separato con Real-ESRGAN, Real-CUGAN, Anime4K e RIFE, che aggiunge fotogrammi per un movimento più fluido. Serve una scheda con Vulkan.",
             "Separate program with Real-ESRGAN, Real-CUGAN, Anime4K and RIFE, which adds frames for smoother motion. Needs a Vulkan GPU.",
         ));
         ui.horizontal(|ui| {
@@ -207,14 +198,14 @@ fn render_video2x_bar(ui: &mut egui::Ui, app: &mut FfGuiApp, available: bool) {
                 .video2x_path
                 .as_ref()
                 .map(|p| p.display().to_string())
-                .unwrap_or_else(|| tr(l, "video2x (dal PATH di sistema)", "video2x (from system PATH)").to_string());
+                .unwrap_or_else(|| tr("video2x (dal PATH di sistema)", "video2x (from system PATH)").to_string());
             ui.label(RichText::new(shown).monospace().weak());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if app.settings.video2x_path.is_some() && ui.button(tr(l, "Usa PATH", "Use PATH")).clicked() {
+                if app.settings.video2x_path.is_some() && ui.button(tr("Usa PATH", "Use PATH")).clicked() {
                     app.settings.video2x_path = None;
                     save_settings(app);
                 }
-                if ui.button(tr(l, "📂 Scegli eseguibile…", "📂 Choose executable…")).clicked() {
+                if ui.button(tr("📂 Scegli eseguibile…", "📂 Choose executable…")).clicked() {
                     let mut dlg = rfd::FileDialog::new();
                     if cfg!(windows) {
                         dlg = dlg.add_filter("video2x", &["exe"]);
@@ -232,9 +223,7 @@ fn render_video2x_bar(ui: &mut egui::Ui, app: &mut FfGuiApp, available: bool) {
             widgets::callout(
                 ui,
                 WARN,
-                tr(
-                    l,
-                    "Video2X non è installato o non è nel PATH. Scaricalo da github.com/k4yt3x/video2x/releases (Windows: installer o .zip; Linux: AppImage o pacchetto) e poi indica l'eseguibile con «Scegli eseguibile…».",
+                tr("Video2X non è installato o non è nel PATH. Scaricalo da github.com/k4yt3x/video2x/releases (Windows: installer o .zip; Linux: AppImage o pacchetto) e poi indica l'eseguibile con «Scegli eseguibile…».",
                     "Video2X is not installed or not on PATH. Download it from github.com/k4yt3x/video2x/releases (Windows: installer or .zip; Linux: AppImage or package), then point to the executable with “Choose executable…”.",
                 ),
             );
@@ -244,16 +233,15 @@ fn render_video2x_bar(ui: &mut egui::Ui, app: &mut FfGuiApp, available: bool) {
 
 /// Passaggio 1: video sorgente.
 fn render_source(ui: &mut egui::Ui, app: &mut FfGuiApp) {
-    let l = app.lang();
     widgets::card(ui, |ui| {
-        widgets::step_title(ui, 1, tr(l, "Video sorgente", "Source video"));
+        widgets::step_title(ui, 1, tr("Video sorgente", "Source video"));
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             let busy = app.upscale.running;
             if ui
                 .add_enabled(
                     !busy,
-                    egui::Button::new(tr(l, "📁 Scegli video…", "📁 Choose video…")),
+                    egui::Button::new(tr("📁 Scegli video…", "📁 Choose video…")),
                 )
                 .clicked()
             {
@@ -264,7 +252,7 @@ fn render_source(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                             "mp4", "mkv", "mov", "avi", "webm", "m4v", "ts", "wmv", "flv", "gif",
                         ],
                     )
-                    .add_filter(tr(l, "Tutti i file", "All files"), &["*"])
+                    .add_filter(tr("Tutti i file", "All files"), &["*"])
                     .pick_file()
                 {
                     let ffprobe = app.ffprobe_bin();
@@ -276,7 +264,7 @@ fn render_source(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                     && ui
                         .add_enabled(
                             !busy,
-                            egui::Button::new(tr(l, "Usa il file aperto", "Use the open file")),
+                            egui::Button::new(tr("Usa il file aperto", "Use the open file")),
                         )
                         .on_hover_text(path.display().to_string())
                         .clicked()
@@ -290,9 +278,7 @@ fn render_source(ui: &mut egui::Ui, app: &mut FfGuiApp) {
         match &app.upscale.input {
             None => widgets::hint(
                 ui,
-                tr(
-                    l,
-                    "Nessun video scelto. Puoi anche trascinarlo nella finestra.",
+                tr("Nessun video scelto. Puoi anche trascinarlo nella finestra.",
                     "No video chosen. You can also drag it onto the window.",
                 ),
             ),
@@ -306,7 +292,7 @@ fn render_source(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                 if app.upscale.probing {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        widgets::hint(ui, tr(l, "Analisi con ffprobe…", "Analysing with ffprobe…"));
+                        widgets::hint(ui, tr("Analisi con ffprobe…", "Analyzing with ffprobe…"));
                     });
                 } else if let Some(src) = &app.upscale.source {
                     ui.horizontal_wrapped(|ui| {
@@ -330,7 +316,7 @@ fn render_source(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                         WARN,
                         &format!(
                             "{}: {}",
-                            tr(l, "Impossibile leggere il video", "Cannot read the video"),
+                            tr("Impossibile leggere il video", "Cannot read the video"),
                             err
                         ),
                     );
@@ -340,37 +326,31 @@ fn render_source(ui: &mut egui::Ui, app: &mut FfGuiApp) {
     });
 }
 
-fn profile_text(l: Lang, id: &str) -> (&'static str, &'static str) {
+fn profile_text(id: &str) -> (&'static str, &'static str) {
     match id {
         "anime_fast" => (
-            tr(l, "🎌 Anime · veloce", "🎌 Anime · fast"),
-            tr(
-                l,
-                "Real-ESRGAN animevideov3, 2×",
+            tr("🎌 Anime · veloce", "🎌 Anime · fast"),
+            tr("Real-ESRGAN animevideov3, 2×",
                 "Real-ESRGAN animevideov3, 2×",
             ),
         ),
         "anime_quality" => (
-            tr(l, "✨ Anime · qualità", "✨ Anime · quality"),
-            tr(
-                l,
-                "Real-CUGAN SE, 2×, riduce il rumore",
+            tr("✨ Anime · qualità", "✨ Anime · quality"),
+            tr("Real-CUGAN SE, 2×, riduce il rumore",
                 "Real-CUGAN SE, 2×, denoise",
             ),
         ),
         "live_action" => (
-            tr(l, "🎥 Film e video reali", "🎥 Live action"),
-            tr(l, "Real-ESRGAN generalv3, 4×", "Real-ESRGAN generalv3, 4×"),
+            tr("🎥 Film e video reali", "🎥 Live action"),
+            tr("Real-ESRGAN generalv3, 4×", "Real-ESRGAN generalv3, 4×"),
         ),
         "shader_4k" => (
-            tr(l, "⚡ Anime in 4K · rapido", "⚡ Anime in 4K · fast"),
-            tr(l, "Shader Anime4K, 3840×2160", "Anime4K shader, 3840×2160"),
+            tr("⚡ Anime in 4K · rapido", "⚡ Anime in 4K · fast"),
+            tr("Shader Anime4K, 3840×2160", "Anime4K shader, 3840×2160"),
         ),
         "smooth_fps" => (
-            tr(l, "🌊 Più fluido (2× FPS)", "🌊 Smoother (2× FPS)"),
-            tr(
-                l,
-                "RIFE v4.26, raddoppia i fotogrammi",
+            tr("🌊 Più fluido (2× FPS)", "🌊 Smoother (2× FPS)"),
+            tr("RIFE v4.26, raddoppia i fotogrammi",
                 "RIFE v4.26, doubles frame rate",
             ),
         ),
@@ -380,21 +360,18 @@ fn profile_text(l: Lang, id: &str) -> (&'static str, &'static str) {
 
 /// Passaggio 2: profili rapidi.
 fn render_profiles(ui: &mut egui::Ui, app: &mut FfGuiApp) {
-    let l = app.lang();
     widgets::card(ui, |ui| {
-        widgets::step_title(ui, 2, tr(l, "Cosa vuoi ottenere?", "What do you want?"));
+        widgets::step_title(ui, 2, tr("Cosa vuoi ottenere?", "What do you want?"));
         widgets::hint(
             ui,
-            tr(
-                l,
-                "Un clic imposta algoritmo e modello; poi puoi rifinire sotto.",
+            tr("Un clic imposta algoritmo e modello; poi puoi rifinire sotto.",
                 "One click sets algorithm and model; fine-tune below.",
             ),
         );
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
             for id in PROFILES {
-                let (title, desc) = profile_text(l, id);
+                let (title, desc) = profile_text(id);
                 let mut probe = app.settings.video2x.clone();
                 upscaler::apply_profile(&mut probe, id);
                 upscaler::normalize_options(&mut probe);
@@ -414,66 +391,63 @@ fn render_profiles(ui: &mut egui::Ui, app: &mut FfGuiApp) {
     });
 }
 
-fn processor_text(l: Lang, p: Processor) -> (&'static str, &'static str) {
+fn processor_text(p: Processor) -> (&'static str, &'static str) {
     match p {
         Processor::RealEsrgan => (
             "Real-ESRGAN",
-            tr(l, "Upscaling AI di alta qualità. Ottimo per anime e video generici; più lento.", "High-quality AI upscaling. Great for anime and general video; slower."),
+            tr("Upscaling AI di alta qualità. Ottimo per anime e video generici; più lento.", "High-quality AI upscaling. Great for anime and general video; slower."),
         ),
         Processor::RealCugan => (
             "Real-CUGAN",
-            tr(l, "Upscaling AI pensato per anime, con riduzione del rumore regolabile.", "AI upscaling tuned for anime, with adjustable denoise."),
+            tr("Upscaling AI pensato per anime, con riduzione del rumore regolabile.", "AI upscaling tuned for anime, with adjustable denoise."),
         ),
         Processor::Libplacebo => (
             "Anime4K",
-            tr(l, "Shader GPU (libplacebo): molto veloce, qualunque risoluzione di uscita.", "GPU shaders (libplacebo): very fast, any output resolution."),
+            tr("Shader GPU (libplacebo): molto veloce, qualunque risoluzione di uscita.", "GPU shaders (libplacebo): very fast, any output resolution."),
         ),
         Processor::Rife => (
-            tr(l, "RIFE (FPS)", "RIFE (FPS)"),
-            tr(l, "Interpolazione: aggiunge fotogrammi per un movimento più fluido. Non cambia la risoluzione.", "Interpolation: adds frames for smoother motion. Does not change resolution."),
+            tr("RIFE (FPS)", "RIFE (FPS)"),
+            tr("Interpolazione: aggiunge fotogrammi per un movimento più fluido. Non cambia la risoluzione.", "Interpolation: adds frames for smoother motion. Does not change resolution."),
         ),
     }
 }
 
-fn model_desc(l: Lang, id: &str) -> &'static str {
+fn model_desc(id: &str) -> &'static str {
     match id {
-        "realesr-animevideov3" => tr(
-            l,
-            "anime/video, veloce · 2×/3×/4×",
+        "realesr-animevideov3" => tr("anime/video, veloce · 2×/3×/4×",
             "anime/video, fast · 2×/3×/4×",
         ),
-        "realesrgan-plus-anime" => tr(l, "anime, dettaglio massimo · 4×", "anime, max detail · 4×"),
-        "realesrgan-plus" => tr(l, "generico/foto · 4×", "general/photo · 4×"),
-        "realesr-generalv3" => tr(l, "video reali · 4×", "live action · 4×"),
-        "models-se" => tr(l, "standard · 2×/3×/4×", "standard · 2×/3×/4×"),
-        "models-pro" => tr(l, "pro, più nitido · 2×/3×", "pro, sharper · 2×/3×"),
-        "models-nose" => tr(l, "senza denoise · 2×", "no denoise · 2×"),
+        "realesrgan-plus-anime" => tr("anime, dettaglio massimo · 4×", "anime, max detail · 4×"),
+        "realesrgan-plus" => tr("generico/foto · 4×", "general/photo · 4×"),
+        "realesr-generalv3" => tr("video reali · 4×", "live action · 4×"),
+        "models-se" => tr("standard · 2×/3×/4×", "standard · 2×/3×/4×"),
+        "models-pro" => tr("pro, più nitido · 2×/3×", "pro, sharper · 2×/3×"),
+        "models-nose" => tr("senza denoise · 2×", "no denoise · 2×"),
         _ => "",
     }
 }
 
-fn noise_label(l: Lang, n: i32) -> &'static str {
+fn noise_label(n: i32) -> &'static str {
     match n {
-        -1 => tr(l, "Nessuna", "None"),
-        0 => tr(l, "Conservativa", "Conservative"),
-        1 => tr(l, "Leggera", "Light"),
-        2 => tr(l, "Media", "Medium"),
-        _ => tr(l, "Forte", "Strong"),
+        -1 => tr("Nessuna", "None"),
+        0 => tr("Conservativa", "Conservative"),
+        1 => tr("Leggera", "Light"),
+        2 => tr("Media", "Medium"),
+        _ => tr("Forte", "Strong"),
     }
 }
 
 /// Passaggio 3: algoritmo, modello e parametri specifici.
 fn render_algorithm(ui: &mut egui::Ui, app: &mut FfGuiApp) {
-    let l = app.lang();
     let enabled = !app.upscale.running;
     widgets::card(ui, |ui| {
-        widgets::step_title(ui, 3, tr(l, "Algoritmo", "Algorithm"));
+        widgets::step_title(ui, 3, tr("Algoritmo", "Algorithm"));
         ui.add_space(6.0);
         ui.add_enabled_ui(enabled, |ui| {
             let opts = &mut app.settings.video2x;
-            let options: Vec<(Processor, &str)> = Processor::ALL.iter().map(|p| (*p, processor_text(l, *p).0)).collect();
+            let options: Vec<(Processor, &str)> = Processor::ALL.iter().map(|p| (*p, processor_text(*p).0)).collect();
             widgets::segmented(ui, &mut opts.processor, &options);
-            widgets::hint(ui, processor_text(l, opts.processor).1);
+            widgets::hint(ui, processor_text(opts.processor).1);
             ui.add_space(6.0);
 
             egui::Grid::new("v2x_algo").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
@@ -484,19 +458,19 @@ fn render_algorithm(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                         } else {
                             (REALCUGAN_MODELS, &mut opts.realcugan_model)
                         };
-                        widgets::grid_label(ui, tr(l, "Modello", "Model"));
+                        widgets::grid_label(ui, tr("Modello", "Model"));
                         egui::ComboBox::from_id_salt("v2x_model")
                             .selected_text(model.as_str())
                             .width(220.0)
                             .show_ui(ui, |ui| {
                                 for (id, _) in table {
-                                    ui.selectable_value(model, id.to_string(), format!("{}  —  {}", id, model_desc(l, id)));
+                                    ui.selectable_value(model, id.to_string(), format!("{}  —  {}", id, model_desc(id)));
                                 }
                             });
                         ui.end_row();
 
                         let scales = upscaler::supported_scales(opts).unwrap_or(&[2, 3, 4]);
-                        widgets::grid_label(ui, tr(l, "Ingrandimento", "Scale"));
+                        widgets::grid_label(ui, tr("Ingrandimento", "Scale"));
                         ui.horizontal(|ui| {
                             for s in [2u32, 3, 4] {
                                 let ok = scales.contains(&s);
@@ -509,14 +483,14 @@ fn render_algorithm(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                         ui.end_row();
 
                         if opts.processor == Processor::RealCugan {
-                            widgets::grid_label(ui, tr(l, "Riduzione rumore", "Denoise"));
+                            widgets::grid_label(ui, tr("Riduzione rumore", "Denoise"));
                             let levels = upscaler::realcugan_noise_levels(&opts.realcugan_model, opts.scale);
                             egui::ComboBox::from_id_salt("v2x_noise")
-                                .selected_text(noise_label(l, opts.realcugan_noise))
+                                .selected_text(noise_label(opts.realcugan_noise))
                                 .width(220.0)
                                 .show_ui(ui, |ui| {
                                     for n in levels {
-                                        ui.selectable_value(&mut opts.realcugan_noise, *n, format!("{} ({})", noise_label(l, *n), n));
+                                        ui.selectable_value(&mut opts.realcugan_noise, *n, format!("{} ({})", noise_label(*n), n));
                                     }
                                 });
                             ui.end_row();
@@ -534,15 +508,15 @@ fn render_algorithm(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                             });
                         ui.end_row();
 
-                        widgets::grid_label(ui, tr(l, "Dimensione", "Size"));
+                        widgets::grid_label(ui, tr("Dimensione", "Size"));
                         ui.horizontal(|ui| {
-                            ui.radio_value(&mut opts.libplacebo_size_mode, SizeMode::Scale, tr(l, "Fattore", "Factor"));
-                            ui.radio_value(&mut opts.libplacebo_size_mode, SizeMode::Resolution, tr(l, "Risoluzione", "Resolution"));
+                            ui.radio_value(&mut opts.libplacebo_size_mode, SizeMode::Scale, tr("Fattore", "Factor"));
+                            ui.radio_value(&mut opts.libplacebo_size_mode, SizeMode::Resolution, tr("Risoluzione", "Resolution"));
                         });
                         ui.end_row();
 
                         if opts.libplacebo_size_mode == SizeMode::Scale {
-                            widgets::grid_label(ui, tr(l, "Ingrandimento", "Scale"));
+                            widgets::grid_label(ui, tr("Ingrandimento", "Scale"));
                             ui.horizontal(|ui| {
                                 for s in [2u32, 3, 4] {
                                     if ui.add(egui::Button::new(format!("{}×", s)).selected(opts.scale == s)).clicked() {
@@ -551,13 +525,13 @@ fn render_algorithm(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                                 }
                             });
                         } else {
-                            widgets::grid_label(ui, tr(l, "Larghezza × altezza", "Width × height"));
+                            widgets::grid_label(ui, tr("Larghezza × altezza", "Width × height"));
                             ui.horizontal(|ui| {
                                 ui.add(egui::DragValue::new(&mut opts.width).range(16..=16384).speed(8));
                                 ui.label("×");
                                 ui.add(egui::DragValue::new(&mut opts.height).range(16..=16384).speed(8));
                                 egui::ComboBox::from_id_salt("v2x_res_preset")
-                                    .selected_text(tr(l, "Preset", "Preset"))
+                                    .selected_text(tr("Preset", "Preset"))
                                     .width(90.0)
                                     .show_ui(ui, |ui| {
                                         for (name, w, h) in [("1080p", 1920, 1080), ("1440p", 2560, 1440), ("4K UHD", 3840, 2160), ("8K", 7680, 4320)] {
@@ -572,7 +546,7 @@ fn render_algorithm(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                         ui.end_row();
                     }
                     Processor::Rife => {
-                        widgets::grid_label(ui, tr(l, "Modello", "Model"));
+                        widgets::grid_label(ui, tr("Modello", "Model"));
                         egui::ComboBox::from_id_salt("v2x_rife")
                             .selected_text(opts.rife_model.as_str())
                             .width(220.0)
@@ -583,7 +557,7 @@ fn render_algorithm(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                             });
                         ui.end_row();
 
-                        widgets::grid_label(ui, tr(l, "Moltiplica FPS", "FPS multiplier"));
+                        widgets::grid_label(ui, tr("Moltiplica FPS", "FPS multiplier"));
                         ui.horizontal(|ui| {
                             for m in [2u32, 3, 4] {
                                 if ui.add(egui::Button::new(format!("{}×", m)).selected(opts.frame_rate_mul == m)).clicked() {
@@ -593,11 +567,9 @@ fn render_algorithm(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                         });
                         ui.end_row();
 
-                        widgets::grid_label(ui, tr(l, "Rilevamento cambi scena", "Scene-cut detection"));
+                        widgets::grid_label(ui, tr("Rilevamento cambi scena", "Scene-cut detection"));
                         ui.add(egui::Slider::new(&mut opts.scene_thresh, 0.0..=100.0).step_by(1.0).suffix(" %"))
-                            .on_hover_text(tr(
-                                l,
-                                "Differenza tra fotogrammi oltre la quale si considera un cambio scena (e non si interpola). 100 = disattivato. Consigliato 10–20.",
+                            .on_hover_text(tr("Differenza tra fotogrammi oltre la quale si considera un cambio scena (e non si interpola). 100 = disattivato. Consigliato 10–20.",
                                 "Frame difference above which a scene cut is assumed (no interpolation). 100 = disabled. 10–20 recommended.",
                             ));
                         ui.end_row();
@@ -638,23 +610,22 @@ fn output_summary(app: &FfGuiApp) -> Option<String> {
 
 /// Uscita, codifica e opzioni avanzate.
 fn render_output(ui: &mut egui::Ui, app: &mut FfGuiApp, step: u32) {
-    let l = app.lang();
     let enabled = !app.upscale.running;
     let auto_out = auto_output(app);
     widgets::card(ui, |ui| {
-        widgets::step_title(ui, step, tr(l, "Uscita e codifica", "Output and encoding"));
+        widgets::step_title(ui, step, tr("Uscita e codifica", "Output and encoding"));
         ui.add_space(6.0);
 
         if let Some(summary) = output_summary(app) {
             ui.horizontal(|ui| {
-                widgets::grid_label(ui, tr(l, "Risultato:", "Result:"));
+                widgets::grid_label(ui, tr("Risultato:", "Result:"));
                 ui.label(RichText::new(summary).strong().monospace());
             });
         }
 
         // ---- file di uscita
         ui.horizontal(|ui| {
-            widgets::grid_label(ui, tr(l, "File:", "File:"));
+            widgets::grid_label(ui, tr("File:", "File:"));
             let shown = app.upscale.output_path.clone().or(auto_out.clone());
             match shown {
                 Some(p) => {
@@ -670,13 +641,13 @@ fn render_output(ui: &mut egui::Ui, app: &mut FfGuiApp, step: u32) {
                 }
                 None => widgets::hint(
                     ui,
-                    tr(l, "(scegli prima il video)", "(choose the video first)"),
+                    tr("(scegli prima il video)", "(choose the video first)"),
                 ),
             }
         });
         ui.add_enabled_ui(enabled, |ui| {
             ui.horizontal(|ui| {
-                if ui.button(tr(l, "💾 Salva come…", "💾 Save as…")).clicked() {
+                if ui.button(tr("💾 Salva come…", "💾 Save as…")).clicked() {
                     let mut dlg =
                         rfd::FileDialog::new().add_filter("Video", &["mkv", "mp4", "mov"]);
                     if let Some(p) = &auto_out {
@@ -693,7 +664,7 @@ fn render_output(ui: &mut egui::Ui, app: &mut FfGuiApp, step: u32) {
                 }
                 if app.upscale.output_path.is_some()
                     && ui
-                        .button(tr(l, "Nome automatico", "Automatic name"))
+                        .button(tr("Nome automatico", "Automatic name"))
                         .clicked()
                 {
                     app.upscale.output_path = None;
@@ -712,29 +683,29 @@ fn render_output(ui: &mut egui::Ui, app: &mut FfGuiApp, step: u32) {
             }
             let opts = &mut app.settings.video2x;
             egui::Grid::new("v2x_enc").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                widgets::grid_label(ui, tr(l, "Encoder", "Encoder"));
-                let current_desc = ENCODERS.iter().find(|(c, _)| *c == opts.codec).map(|(_, d)| *d).unwrap_or("");
+                widgets::grid_label(ui, tr("Encoder", "Encoder"));
+                let current_desc = ENCODERS.iter().find(|(c, _)| *c == opts.codec).map(|(_, d)| ffgui_core::i18n::lookup(d)).unwrap_or("");
                 egui::ComboBox::from_id_salt("v2x_codec")
                     .selected_text(format!("{}  ·  {}", opts.codec, current_desc))
                     .width(280.0)
                     .show_ui(ui, |ui| {
                         for (c, d) in ENCODERS {
-                            ui.selectable_value(&mut opts.codec, c.to_string(), format!("{}  —  {}", c, d));
+                            ui.selectable_value(&mut opts.codec, c.to_string(), format!("{}  —  {}", c, ffgui_core::i18n::lookup(d)));
                         }
                     });
                 ui.end_row();
 
                 let (qmin, qmax) = upscaler::quality_range(&opts.codec);
-                widgets::grid_label(ui, tr(l, "Qualità", "Quality"));
+                widgets::grid_label(ui, tr("Qualità", "Quality"));
                 ui.vertical(|ui| {
-                    ui.add(egui::Slider::new(&mut opts.quality, qmin..=qmax).text(tr(l, "CRF/CQ", "CRF/CQ")));
-                    widgets::hint(ui, tr(l, "Più basso = qualità migliore e file più grande (16–20 consigliato).", "Lower = better quality and bigger file (16–20 recommended)."));
+                    ui.add(egui::Slider::new(&mut opts.quality, qmin..=qmax).text(tr("CRF/CQ", "CRF/CQ")));
+                    widgets::hint(ui, tr("Più basso = qualità migliore e file più grande (16–20 consigliato).", "Lower = better quality and bigger file (16–20 recommended)."));
                 });
                 ui.end_row();
 
                 let presets = upscaler::encoder_presets(&opts.codec);
                 if !presets.is_empty() {
-                    widgets::grid_label(ui, tr(l, "Velocità", "Speed"));
+                    widgets::grid_label(ui, tr("Velocità", "Speed"));
                     egui::ComboBox::from_id_salt("v2x_preset")
                         .selected_text(opts.preset.as_str())
                         .width(140.0)
@@ -744,20 +715,20 @@ fn render_output(ui: &mut egui::Ui, app: &mut FfGuiApp, step: u32) {
                             }
                         })
                         .response
-                        .on_hover_text(tr(l, "Preset più lenti = file più piccoli a parità di qualità.", "Slower presets = smaller files at the same quality."));
+                        .on_hover_text(tr("Preset più lenti = file più piccoli a parità di qualità.", "Slower presets = smaller files at the same quality."));
                     ui.end_row();
                 }
 
-                widgets::grid_label(ui, tr(l, "Copia tracce", "Copy tracks"));
+                widgets::grid_label(ui, tr("Copia tracce", "Copy tracks"));
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut opts.copy_audio, tr(l, "Audio", "Audio"));
-                    ui.checkbox(&mut opts.copy_subtitles, tr(l, "Sottotitoli", "Subtitles"));
+                    ui.checkbox(&mut opts.copy_audio, tr("Audio", "Audio"));
+                    ui.checkbox(&mut opts.copy_subtitles, tr("Sottotitoli", "Subtitles"));
                 });
                 ui.end_row();
             });
 
             ui.add_space(4.0);
-            egui::CollapsingHeader::new(RichText::new(tr(l, "⚙ Avanzate: GPU, decodifica, argomenti extra", "⚙ Advanced: GPU, decoding, extra arguments")).strong())
+            egui::CollapsingHeader::new(RichText::new(tr("⚙ Avanzate: GPU, decodifica, argomenti extra", "⚙ Advanced: GPU, decoding, extra arguments")).strong())
                 .id_salt("v2x_advanced")
                 .show(ui, |ui| render_advanced(ui, app));
         });
@@ -765,7 +736,6 @@ fn render_output(ui: &mut egui::Ui, app: &mut FfGuiApp, step: u32) {
 }
 
 fn render_advanced(ui: &mut egui::Ui, app: &mut FfGuiApp) {
-    let l = app.lang();
     // Risultato della ricerca GPU (in background).
     if let Some(rx) = &app.upscale.devices_rx {
         if let Ok(res) = rx.try_recv() {
@@ -779,7 +749,7 @@ fn render_advanced(ui: &mut egui::Ui, app: &mut FfGuiApp) {
         .num_columns(2)
         .spacing([12.0, 8.0])
         .show(ui, |ui| {
-            widgets::grid_label(ui, tr(l, "GPU (Vulkan)", "GPU (Vulkan)"));
+            widgets::grid_label(ui, tr("GPU (Vulkan)", "GPU (Vulkan)"));
             ui.horizontal(|ui| {
                 match &app.upscale.devices {
                     Some(Ok(list)) if !list.is_empty() => {
@@ -807,7 +777,7 @@ fn render_advanced(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                 let searching = app.upscale.devices_rx.is_some();
                 if searching {
                     ui.spinner();
-                } else if ui.button(tr(l, "🔍 Rileva", "🔍 Detect")).clicked() {
+                } else if ui.button(tr("🔍 Rileva", "🔍 Detect")).clicked() {
                     let (tx, rx) = std::sync::mpsc::channel();
                     app.upscale.devices_rx = Some(rx);
                     std::thread::spawn(move || {
@@ -822,7 +792,7 @@ fn render_advanced(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                 ui.end_row();
             }
 
-            widgets::grid_label(ui, tr(l, "Decodifica HW", "HW decoding"));
+            widgets::grid_label(ui, tr("Decodifica HW", "HW decoding"));
             let hw: &[&str] = if cfg!(windows) {
                 &["none", "d3d11va", "dxva2", "cuda", "qsv", "vulkan"]
             } else {
@@ -838,15 +808,15 @@ fn render_advanced(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                 });
             ui.end_row();
 
-            widgets::grid_label(ui, tr(l, "Formato pixel", "Pixel format"));
+            widgets::grid_label(ui, tr("Formato pixel", "Pixel format"));
             ui.add(
                 egui::TextEdit::singleline(&mut opts.pix_fmt)
                     .desired_width(140.0)
-                    .hint_text(tr(l, "automatico", "automatic")),
+                    .hint_text(tr("automatico", "automatic")),
             );
             ui.end_row();
 
-            widgets::grid_label(ui, tr(l, "Argomenti extra", "Extra arguments"));
+            widgets::grid_label(ui, tr("Argomenti extra", "Extra arguments"));
             ui.add(
                 egui::TextEdit::singleline(&mut opts.extra_args)
                     .desired_width(260.0)
@@ -858,13 +828,12 @@ fn render_advanced(ui: &mut egui::Ui, app: &mut FfGuiApp) {
 
 /// Avvio, progresso, anteprima comando e log.
 fn render_run(ui: &mut egui::Ui, app: &mut FfGuiApp) {
-    let l = app.lang();
     let mut problems = match app.settings.upscale.engine.component() {
         Some(c) => upscale_engines::problems(app, c),
         None => {
             let mut p = upscaler::validate_options(&app.settings.video2x);
             if !video2x_ready(app) {
-                p.push(tr(l, "Video2X non disponibile.", "Video2X not available.").to_string());
+                p.push(tr("Video2X non disponibile.", "Video2X not available.").to_string());
             }
             p
         }
@@ -873,20 +842,18 @@ fn render_run(ui: &mut egui::Ui, app: &mut FfGuiApp) {
     if app.upscale.input.is_none() {
         problems.insert(
             0,
-            tr(
-                l,
-                "Scegli il video sorgente (passaggio 1).",
+            tr("Scegli il video sorgente (passaggio 1).",
                 "Choose the source video (step 1).",
             )
             .to_string(),
         );
     }
     if let (Some(_), Some(e)) = (&app.upscale.input, &app.upscale.source_error) {
-        problems.push(format!("{}: {}", tr(l, "Il video non si può leggere", "The video cannot be read"), e));
+        problems.push(format!("{}: {}", tr("Il video non si può leggere", "The video cannot be read"), e));
     }
 
     widgets::card(ui, |ui| {
-        widgets::section_title(ui, tr(l, "Avvio", "Run"));
+        widgets::section_title(ui, tr("Avvio", "Run"));
         ui.add_space(6.0);
 
         if app.upscale.running {
@@ -898,9 +865,9 @@ fn render_run(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                 text = format!(
                     "{:.1}%  ·  {} {}  ·  {} {}",
                     p,
-                    tr(l, "trascorso", "elapsed"),
+                    tr("trascorso", "elapsed"),
                     format_duration(el),
-                    tr(l, "rimanente ~", "remaining ~"),
+                    tr("rimanente ~", "remaining ~"),
                     format_duration(eta)
                 );
                 if let Some(f) = app.upscale.speed_fps.filter(|f| *f >= 1.0) {
@@ -914,7 +881,7 @@ fn render_run(ui: &mut egui::Ui, app: &mut FfGuiApp) {
             );
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                if widgets::danger_button(ui, tr(l, "⏹ Ferma", "⏹ Stop")).clicked() {
+                if widgets::danger_button(ui, tr("⏹ Ferma", "⏹ Stop")).clicked() {
                     app.upscale.stop();
                 }
             });
@@ -926,7 +893,7 @@ fn render_run(ui: &mut egui::Ui, app: &mut FfGuiApp) {
             ui.horizontal(|ui| {
                 if widgets::primary_button(
                     ui,
-                    tr(l, "▶ Avvia upscaling", "▶ Start upscaling"),
+                    tr("▶ Avvia upscaling", "▶ Start upscaling"),
                     problems.is_empty(),
                 )
                 .clicked()
@@ -935,7 +902,7 @@ fn render_run(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                 }
                 if let Some(done) = app.upscale.last_done.clone() {
                     if ui
-                        .button(tr(l, "🎬 Apri in File Singolo", "🎬 Open in Single File"))
+                        .button(tr("🎬 Apri in Converti", "🎬 Open in Convert"))
                         .on_hover_text(done.display().to_string())
                         .clicked()
                     {
@@ -953,7 +920,7 @@ fn render_run(ui: &mut egui::Ui, app: &mut FfGuiApp) {
         if let (Some(done), false) = (&app.upscale.last_done, app.upscale.running) {
             ui.add_space(4.0);
             let name = done.file_name().unwrap_or_default().to_string_lossy();
-            ui.scope(|ui| widgets::callout(ui, OK, &format!("✔ {} {}", tr(l, "Completato:", "Done:"), name)))
+            ui.scope(|ui| widgets::callout(ui, OK, &format!("✔ {} {}", tr("Completato:", "Done:"), name)))
                 .response
                 .on_hover_text(done.display().to_string());
         }
@@ -961,7 +928,7 @@ fn render_run(ui: &mut egui::Ui, app: &mut FfGuiApp) {
         // ---- anteprima del comando
         if let Some(cmd) = &command {
             ui.add_space(6.0);
-            egui::CollapsingHeader::new(RichText::new(tr(l, "Comando", "Command")).strong())
+            egui::CollapsingHeader::new(RichText::new(tr("Comando", "Command")).strong())
                 .id_salt("upscale_cmd")
                 .default_open(app.upscale.expand)
                 .show(ui, |ui| {
@@ -973,7 +940,7 @@ fn render_run(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                             ui.set_width(ui.available_width());
                             ui.add(egui::Label::new(RichText::new(cmd).monospace().size(12.0)).wrap());
                         });
-                    if ui.button(tr(l, "📋 Copia", "📋 Copy")).clicked() {
+                    if ui.button(tr("📋 Copia", "📋 Copy")).clicked() {
                         ui.ctx().copy_text(cmd.clone());
                     }
                 });
@@ -998,7 +965,7 @@ fn render_run(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                         .stick_to_bottom(true)
                         .show(ui, |ui| {
                             if app.upscale.log_tail.is_empty() {
-                                widgets::hint(ui, tr(l, "(vuoto)", "(empty)"));
+                                widgets::hint(ui, tr("(vuoto)", "(empty)"));
                             }
                             for line in &app.upscale.log_tail {
                                 ui.label(RichText::new(line).small().monospace());
@@ -1075,19 +1042,7 @@ pub fn auto_output(app: &FfGuiApp) -> Option<PathBuf> {
         .default_output_dir
         .clone()
         .unwrap_or_else(|| input.parent().unwrap_or(Path::new(".")).to_path_buf());
-    Some(free_name(&dir, &format!("{}_{}", stem, suffix), &ext))
-}
-
-/// Primo nome libero tra `base.ext`, `base (2).ext`, `base (3).ext`…
-fn free_name(dir: &Path, base: &str, ext: &str) -> PathBuf {
-    let first = dir.join(format!("{}.{}", base, ext));
-    if !first.exists() {
-        return first;
-    }
-    (2..1000)
-        .map(|n| dir.join(format!("{} ({}).{}", base, n, ext)))
-        .find(|p| !p.exists())
-        .unwrap_or(first)
+    Some(app.free_output(&dir.join(format!("{}_{}.{}", stem, suffix, ext))))
 }
 
 fn current_params(app: &FfGuiApp) -> Option<Video2xParams> {
@@ -1109,7 +1064,7 @@ fn current_params(app: &FfGuiApp) -> Option<Video2xParams> {
 fn save_settings(app: &mut FfGuiApp) {
     match ffgui_core::storage::Storage::save_settings(&app.settings) {
         Ok(()) => app.upscale.settings_dirty = false,
-        Err(e) => app.set_toast(format!("Impossibile salvare le impostazioni: {}", e)),
+        Err(e) => app.set_toast(trf!("Impossibile salvare le impostazioni: {}", "Cannot save settings: {}", e)),
     }
 }
 
@@ -1186,7 +1141,7 @@ pub fn poll_events(ctx: &egui::Context, app: &mut FfGuiApp) {
                             codec: v.codec_name.clone(),
                         })
                     }
-                    None => st.source_error = Some("nessuna traccia video".into()),
+                    None => st.source_error = Some(tr("nessuna traccia video", "no video track").into()),
                     }
                     st.probe = Some(probe);
                 }
@@ -1218,14 +1173,14 @@ pub fn poll_events(ctx: &egui::Context, app: &mut FfGuiApp) {
             }
             Event::Finished { exit_code } => {
                 if exit_code == 0 {
-                    push_log(st, "terminato con successo".to_string());
+                    push_log(st, tr("terminato con successo", "finished successfully").to_string());
                     st.last_done = st.output_used.clone();
-                    app.toast_message = Some(("Upscaling completato".into(), Instant::now()));
+                    app.toast_message = Some((tr("Upscaling completato", "Upscaling completed").into(), Instant::now()));
                 } else {
                     // Uscita != 0: il file può essere incompleto, lo
                     // marchiamo per non confonderlo con un output finito.
                     st.error = Some(engines::explain_failure(&st.log_tail).unwrap_or_else(|| {
-                        format!("l'elaborazione è terminata con errore (exit {}): controlla il log", exit_code)
+                        trf!("l'elaborazione è terminata con errore (exit {}): controlla il log", "processing ended with error (exit {}): check the log", exit_code)
                     }));
                     mark_output_partial(st, &mut app.toast_message, exit_code);
                 }
@@ -1237,11 +1192,11 @@ pub fn poll_events(ctx: &egui::Context, app: &mut FfGuiApp) {
                 // da mostrare in rosso, è l'azione dell'utente.
                 let cancelled = st.ctrl.as_ref().map(|c| c.is_cancelled()).unwrap_or(false);
                 if cancelled {
-                    push_log(st, "elaborazione annullata dall'utente".to_string());
+                    push_log(st, tr("elaborazione annullata dall'utente", "processing cancelled by user").to_string());
                     mark_output_partial(st, &mut app.toast_message, 0);
                 } else {
                     st.error = Some(reason.clone());
-                    push_log(st, format!("ERRORE: {}", reason));
+                    push_log(st, trf!("ERRORE: {}", "ERROR: {}", reason));
                 }
                 st.percent = None;
                 st.running = false;
@@ -1268,20 +1223,20 @@ fn mark_output_partial(
             ));
             match std::fs::rename(out, &partial) {
                 Ok(()) => {
-                    let msg = format!("Output incompleto rinominato in {}", partial.display());
+                    let msg = trf!("Output incompleto rinominato in {}", "Incomplete output renamed to {}", partial.display());
                     push_log(st, msg.clone());
                     *toast = Some((
                         if exit_code == 0 {
-                            format!("Elaborazione annullata: {}", msg)
+                            trf!("Elaborazione annullata: {}", "Processing cancelled: {}", msg)
                         } else {
-                            format!("Upscaling non riuscito: {}", msg)
+                            trf!("Upscaling non riuscito: {}", "Upscaling failed: {}", msg)
                         },
                         Instant::now(),
                     ));
                 }
                 Err(e) => push_log(
                     st,
-                    format!("ATTENZIONE: l'output {} potrebbe essere incompleto (rinominare in .partial: {})", out.display(), e),
+                    trf!("ATTENZIONE: l'output {} potrebbe essere incompleto (rinominare in .partial: {})", "WARNING: output {} might be incomplete (rename to .partial: {})", out.display(), e),
                 ),
             }
         }
@@ -1293,21 +1248,4 @@ fn push_log(state: &mut UpscaleState, line: String) {
         state.log_tail.remove(0);
     }
     state.log_tail.push(line);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_free_name_never_reuses_existing_files() {
-        let dir = std::env::temp_dir().join(format!("ffgui_free_name_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        assert_eq!(free_name(&dir, "film_x2", "mkv"), dir.join("film_x2.mkv"));
-        std::fs::write(dir.join("film_x2.mkv"), b"").unwrap();
-        std::fs::write(dir.join("film_x2 (2).mkv"), b"").unwrap();
-        assert_eq!(free_name(&dir, "film_x2", "mkv"), dir.join("film_x2 (3).mkv"));
-        assert_eq!(free_name(&dir, "film_x2", "mp4"), dir.join("film_x2.mp4"));
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
 }

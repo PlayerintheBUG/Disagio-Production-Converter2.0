@@ -20,6 +20,7 @@ use crate::builder::CommandBuilder;
 use crate::catalog::Catalog;
 use crate::model::{CodecConfig, Job, StreamKind};
 use crate::probe::MediaStream;
+use crate::trf;
 
 pub const INPUT_PLACEHOLDER: &str = "{INPUT}";
 
@@ -54,9 +55,21 @@ impl Token {
         match self.kind {
             TokenKind::Program | TokenKind::Output => self.text.clone(),
             _ if self.text == INPUT_PLACEHOLDER => self.text.clone(),
+            TokenKind::Filter => shell_quote(&shorten_tiles(&self.text)),
             _ => shell_quote(&self.text),
         }
     }
+}
+
+/// Il grafo che ricompone una foto a riquadri li elenca tutti (48 in una foto da iPhone):
+/// a schermo basta dire quanti sono. Il comando copiato resta completo.
+fn shorten_tiles(filter: &str) -> String {
+    let short = filter.split_once("xstack=inputs=").and_then(|(_, rest)| {
+        let (count, rest) = rest.split_once(':')?;
+        let (_, after) = rest.split_once(',')?;
+        Some(trf!("[{} riquadri]xstack,{}", "[{} tiles]xstack,{}", count, after))
+    });
+    short.unwrap_or_else(|| filter.to_string())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -305,6 +318,10 @@ fn can_hide_map(job: &Job, input: Option<&InputSummary>) -> bool {
     if inp.other != 0 || c.attachment != 0 || c.data != 0 {
         return false;
     }
+    // Una foto a riquadri esce da un grafo di filtri: va indicata per nome.
+    if job.output.streams.iter().any(|s| s.tiles.is_some()) {
+        return false;
+    }
     if inp.video_like > 1 || inp.audio > 1 || inp.subtitle > 1 {
         return false;
     }
@@ -389,6 +406,10 @@ pub fn build_compact(
                     tokens.push(Token::new("-map", TokenKind::Map));
                     tokens.push(Token::new(value, TokenKind::Map));
                 }
+            }
+            "-filter_complex" => {
+                tokens.push(Token::new(a, TokenKind::Filter));
+                tokens.push(Token::new(value, TokenKind::Filter));
             }
             "-ss" | "-t" => {
                 tokens.push(Token::new(a, TokenKind::Input));

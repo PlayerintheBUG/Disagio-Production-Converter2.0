@@ -1,6 +1,8 @@
 use crate::app::{AppMode, FfGuiApp};
 use eframe::egui::{self, Color32, RichText};
+use ffgui_core::i18n::tr;
 use ffgui_core::model::StreamKind;
+use ffgui_core::trf;
 
 /// Elenco delle tracce del file (attivabili una per una), analisi in corso ed errori.
 pub fn render_tracks(ui: &mut egui::Ui, app: &mut FfGuiApp) {
@@ -8,7 +10,7 @@ pub fn render_tracks(ui: &mut egui::Ui, app: &mut FfGuiApp) {
         if app.is_probing {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.colored_label(Color32::from_rgb(100, 200, 255), "Analisi file con ffprobe in corso...");
+                ui.colored_label(Color32::from_rgb(100, 200, 255), tr("Analisi file con ffprobe in corso...", "Analyzing the file with ffprobe..."));
             });
         }
 
@@ -33,11 +35,11 @@ pub fn render_tracks(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                 .show(ui, |ui| {
                     for (i, stream) in probe.streams.iter().enumerate() {
                         let unsupported_warning = if stream.kind == StreamKind::CoverArt && !caps.cover_art {
-                            Some(format!("⚠️ Copertina non supportata da .{}", out_ext))
+                            Some(trf!("⚠️ Copertina non supportata da .{}", "⚠️ Cover art not supported by .{}", out_ext))
                         } else if stream.kind == StreamKind::Subtitle && !caps.subtitles {
-                            Some(format!("⚠️ Sottotitoli non supportati da .{}", out_ext))
+                            Some(trf!("⚠️ Sottotitoli non supportati da .{}", "⚠️ Subtitles not supported by .{}", out_ext))
                         } else if stream.kind == StreamKind::Video && !caps.video {
-                            Some(format!("⚠️ Video non supportato da .{}", out_ext))
+                            Some(trf!("⚠️ Video non supportato da .{}", "⚠️ Video not supported by .{}", out_ext))
                         } else {
                             None
                         };
@@ -61,12 +63,12 @@ pub fn render_tracks(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                                 }
 
                                 let (badge_text, badge_color) = match stream.kind {
-                                    StreamKind::Video => ("VIDEO", Color32::from_rgb(33, 150, 243)),
-                                    StreamKind::Audio => ("AUDIO", Color32::from_rgb(76, 175, 80)),
+                                    StreamKind::Video => (tr("VIDEO", "VIDEO"), Color32::from_rgb(33, 150, 243)),
+                                    StreamKind::Audio => (tr("AUDIO", "AUDIO"), Color32::from_rgb(76, 175, 80)),
                                     StreamKind::Subtitle => ("SUB", Color32::from_rgb(255, 152, 0)),
                                     StreamKind::Image => ("IMG", Color32::from_rgb(156, 39, 176)),
                                     StreamKind::Attachment => ("ATTACH", Color32::from_rgb(120, 144, 156)),
-                                    StreamKind::CoverArt => ("COPERTINA", Color32::from_rgb(233, 30, 99)),
+                                    StreamKind::CoverArt => (tr("COPERTINA", "COVER"), Color32::from_rgb(233, 30, 99)),
                                     StreamKind::Data => ("DATA", Color32::from_rgb(158, 158, 158)),
                                 };
 
@@ -111,13 +113,12 @@ pub fn render_output(ui: &mut egui::Ui, app: &mut FfGuiApp) {
     ui.horizontal_wrapped(|ui| {
         // Output file configuration
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Salva come").weak());
-            if let Some(ref out) = app.output_path {
-                let name = out.file_name().and_then(|n| n.to_str()).unwrap_or("out");
-                ui.label(RichText::new(name).strong())
+            ui.label(RichText::new(tr("Salva come", "Save as")).weak());
+            if let Some(out) = app.final_output() {
+                ui.label(RichText::new(file_name(&out)).strong())
                     .on_hover_text(out.display().to_string());
             }
-            if ui.button("Cambia…").clicked() {
+            if ui.button(tr("Cambia…", "Change…")).clicked() {
                 let mut dialog = rfd::FileDialog::new();
                 if let Some(ref current_out) = app.output_path {
                     if let Some(parent) = current_out.parent() {
@@ -128,6 +129,8 @@ pub fn render_output(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                     }
                 }
                 if let Some(file) = dialog.save_file() {
+                    // Se il file c'era già, la finestra ha appena chiesto conferma
+                    app.overwrite_ok = Some(file.clone());
                     app.output_path = Some(file);
                 }
             }
@@ -156,9 +159,9 @@ pub fn render_output(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                             ui.selectable_value(&mut selected_ext, "mpg".to_string(), ".mpg (MPEG-PS, DVD)");
                             ui.selectable_value(&mut selected_ext, "ts".to_string(), ".ts (MPEG-TS)");
                             ui.separator();
-                            ui.selectable_value(&mut selected_ext, "srt".to_string(), ".srt (solo sottotitoli)");
-                            ui.selectable_value(&mut selected_ext, "ass".to_string(), ".ass (solo sottotitoli)");
-                            ui.selectable_value(&mut selected_ext, "vtt".to_string(), ".vtt (solo sottotitoli)");
+                            ui.selectable_value(&mut selected_ext, "srt".to_string(), tr(".srt (solo sottotitoli)", ".srt (subtitles only)"));
+                            ui.selectable_value(&mut selected_ext, "ass".to_string(), tr(".ass (solo sottotitoli)", ".ass (subtitles only)"));
+                            ui.selectable_value(&mut selected_ext, "vtt".to_string(), tr(".vtt (solo sottotitoli)", ".vtt (subtitles only)"));
                         }
                         AppMode::Audio => {
                             ui.selectable_value(&mut selected_ext, "mp3".to_string(), ".mp3 (MP3)");
@@ -180,7 +183,7 @@ pub fn render_output(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                             ui.selectable_value(&mut selected_ext, "jxl".to_string(), ".jxl (JPEG XL)");
                             ui.selectable_value(&mut selected_ext, "tif".to_string(), ".tif (TIFF)");
                             ui.selectable_value(&mut selected_ext, "gif".to_string(), ".gif (GIF)");
-                            ui.selectable_value(&mut selected_ext, "apng".to_string(), ".apng (PNG animato)");
+                            ui.selectable_value(&mut selected_ext, "apng".to_string(), tr(".apng (PNG animato)", ".apng (animated PNG)"));
                             ui.selectable_value(&mut selected_ext, "bmp".to_string(), ".bmp (BMP)");
                         }
                     }
@@ -191,6 +194,37 @@ pub fn render_output(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                 new_path.set_extension(&selected_ext);
                 app.output_path = Some(new_path);
             }
+        }
+    });
+    render_existing_file(ui, app);
+}
+
+fn file_name(path: &std::path::Path) -> String {
+    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// Se il nome scelto è già occupato lo dice, e lascia decidere se sostituire il file.
+fn render_existing_file(ui: &mut egui::Ui, app: &mut FfGuiApp) {
+    let (Some(wanted), Some(actual)) = (app.output_path.clone(), app.final_output()) else {
+        return;
+    };
+    let on_disk = wanted.exists();
+    if !on_disk && wanted == actual {
+        return;
+    }
+    ui.horizontal_wrapped(|ui| {
+        if wanted == actual {
+            ui.colored_label(crate::ui::widgets::WARN, tr("Il file che c'è già verrà sostituito.", "The existing file will be replaced."));
+            if ui.small_button(tr("Tieni entrambi", "Keep both")).clicked() {
+                app.overwrite_ok = None;
+            }
+        } else if on_disk {
+            ui.label(RichText::new(trf!("«{}» esiste già.", "“{}” already exists.", file_name(&wanted))).weak());
+            if ui.small_button(tr("Sostituiscilo", "Replace it")).clicked() {
+                app.overwrite_ok = Some(wanted.clone());
+            }
+        } else {
+            ui.label(RichText::new(trf!("«{}» è già in lavorazione.", "“{}” is already being created.", file_name(&wanted))).weak());
         }
     });
 }

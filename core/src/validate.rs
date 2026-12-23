@@ -2,6 +2,8 @@ use crate::catalog::{values_equal, Catalog};
 use crate::model::{CodecConfig, Job, StreamKind};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use crate::i18n::tr;
+use crate::trf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -94,7 +96,7 @@ pub fn validate_job(job: &Job, catalog: &Catalog) -> Vec<ValidationIssue> {
         issues.push(ValidationIssue::error(
             None,
             None,
-            "Il file di output non può coincidere con il file di input",
+            tr("Il file di output non può coincidere con il file di input", "The output file cannot be the same as the input file"),
         ));
     }
 
@@ -105,16 +107,30 @@ pub fn validate_job(job: &Job, catalog: &Catalog) -> Vec<ValidationIssue> {
                 issues.push(ValidationIssue::error(
                     None,
                     None,
-                    format!("Impossibile aprire il file di input in lettura: {:?}", job.input.path),
+                    trf!("Impossibile aprire il file di input in lettura: {:?}", "Cannot open the input file for reading: {:?}", job.input.path),
                 ));
             }
         } else {
             issues.push(ValidationIssue::warning(
                 None,
                 None,
-                format!("Il file di input non è stato trovato sul disco: {:?}", job.input.path),
+                trf!("Il file di input non è stato trovato sul disco: {:?}", "Input file not found on disk: {:?}", job.input.path),
             ));
         }
+    }
+
+    // Foto RAW: il risultato avrebbe i colori sbagliati, meglio dirlo prima.
+    let input_ext = job.input.path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    if crate::batch::is_raw_ext(input_ext) {
+        issues.push(ValidationIssue::error(
+            None,
+            None,
+            trf!(
+                "Questa è una foto RAW (.{}) e va prima sviluppata: ffmpeg ne sbaglierebbe i colori. Esportala in TIFF o JPEG con darktable, RawTherapee o Lightroom, poi convertila qui.",
+                "This is a RAW photo (.{}) and must be developed first: ffmpeg would get the colors wrong. Export it as TIFF or JPEG with darktable, RawTherapee or Lightroom, then convert it here.",
+                input_ext.to_lowercase()
+            ),
+        ));
     }
 
     // Input trim bounds
@@ -123,7 +139,7 @@ pub fn validate_job(job: &Job, catalog: &Catalog) -> Vec<ValidationIssue> {
             issues.push(ValidationIssue::error(
                 None,
                 None,
-                "Il tempo di inizio (-ss) non può essere negativo o non valido",
+                tr("Il tempo di inizio (-ss) non può essere negativo o non valido", "The start time (-ss) cannot be negative or invalid"),
             ));
         }
     }
@@ -132,7 +148,7 @@ pub fn validate_job(job: &Job, catalog: &Catalog) -> Vec<ValidationIssue> {
             issues.push(ValidationIssue::error(
                 None,
                 None,
-                "La durata (-t) deve essere un valore strettamente positivo",
+                tr("La durata (-t) deve essere un valore strettamente positivo", "The duration (-t) must be a strictly positive value"),
             ));
         }
     }
@@ -150,8 +166,9 @@ pub fn validate_job(job: &Job, catalog: &Catalog) -> Vec<ValidationIssue> {
                     issues.push(ValidationIssue::warning(
                         None,
                         None,
-                        format!(
+                        trf!(
                             "Spazio libero su disco molto ridotto ({:.1} MB) nella cartella di destinazione",
+                            "Very little free disk space ({:.1} MB) in the destination folder",
                             free_bytes as f64 / (1024.0 * 1024.0)
                         ),
                     ));
@@ -165,7 +182,7 @@ pub fn validate_job(job: &Job, catalog: &Catalog) -> Vec<ValidationIssue> {
         issues.push(ValidationIssue::error(
             None,
             None,
-            "Nessuno stream selezionato per l'output",
+            tr("Nessuno stream selezionato per l'output", "No stream selected for the output"),
         ));
     }
 
@@ -186,8 +203,9 @@ pub fn validate_job(job: &Job, catalog: &Catalog) -> Vec<ValidationIssue> {
             issues.push(ValidationIssue::error(
                 None,
                 None,
-                format!(
+                trf!(
                     "Il contenitore .{} accetta una sola traccia audio, ma ne hai selezionate {}",
+                    "The .{} container accepts only one audio track, but you selected {}",
                     ext, audio_count
                 ),
             ));
@@ -197,7 +215,7 @@ pub fn validate_job(job: &Job, catalog: &Catalog) -> Vec<ValidationIssue> {
                 issues.push(ValidationIssue::error(
                     Some(i),
                     None,
-                    format!("Il contenitore .{} non supporta allegati (per esempio i font dei sottotitoli)", ext),
+                    trf!("Il contenitore .{} non supporta allegati (per esempio i font dei sottotitoli)", "The .{} container does not support attachments (for example subtitle fonts)", ext),
                 ));
             }
         }
@@ -211,44 +229,63 @@ pub fn validate_job(job: &Job, catalog: &Catalog) -> Vec<ValidationIssue> {
                 issues.push(ValidationIssue::error(
                     Some(i),
                     None,
-                    format!("Il contenitore .{} non supporta copertine/cover art (lo stream video verrebbe rifiutato dal muxer)", ext),
+                    trf!("Il contenitore .{} non supporta copertine/cover art (lo stream video verrebbe rifiutato dal muxer)", "The .{} container does not support cover art (the video stream would be rejected by the muxer)", ext),
                 ));
             } else if stream.kind == StreamKind::Subtitle && !caps.subtitles {
                 issues.push(ValidationIssue::error(
                     Some(i),
                     None,
-                    format!("Il contenitore .{} non supporta tracce di sottotitoli", ext),
+                    trf!("Il contenitore .{} non supporta tracce di sottotitoli", "The .{} container does not support subtitle tracks", ext),
                 ));
             } else if stream.kind == StreamKind::Video && !caps.video {
                 issues.push(ValidationIssue::error(
                     Some(i),
                     None,
-                    format!("Il contenitore .{} è un formato solo audio e non supporta flussi video", ext),
+                    trf!("Il contenitore .{} è un formato solo audio e non supporta flussi video", "The .{} container is an audio-only format and does not support video streams", ext),
                 ));
             }
         }
 
         match &stream.codec {
+            CodecConfig::Copy if stream.tiles.is_some() => {
+                issues.push(ValidationIssue::error(
+                    Some(i),
+                    None,
+                    tr("Questa foto è salvata a riquadri e non si può copiare così com'è: scegli un formato immagine", "This photo is stored in tiles and cannot be copied as is: choose an image format"),
+                ));
+            }
             CodecConfig::Copy => {
                 // Copy together with filters is invalid
                 if !stream.filters.is_empty() {
                     issues.push(ValidationIssue::error(
                         Some(i),
                         None,
-                        "Impossibile applicare filtri quando lo stream è in modalità Copia (Copy)",
+                        tr("Impossibile applicare filtri quando lo stream è in modalità Copia (Copy)", "Cannot apply filters when the stream is in Copy mode"),
                     ));
                 }
             }
             CodecConfig::Encode { id, params } => {
                 if let Some(codec_def) = catalog.get_codec(id) {
+                    if !catalog.is_available(id) {
+                        issues.push(ValidationIssue::error(
+                            Some(i),
+                            None,
+                            trf!(
+                                "Il tuo ffmpeg non ha «{}»: scegli un altro codec o installa una versione completa di ffmpeg",
+                                "Your ffmpeg does not have “{}”: choose another codec or install a full version of ffmpeg",
+                                crate::i18n::lookup(&codec_def.label)
+                            ),
+                        ));
+                    }
                     // Check container compatibility
                     if let Some(ref ext) = out_ext {
                         if !codec_def.containers.iter().any(|c| c.eq_ignore_ascii_case(ext)) {
                             issues.push(ValidationIssue::error(
                                 Some(i),
                                 None,
-                                format!(
+                                trf!(
                                     "Il codec '{}' non è compatibile con il contenitore .{} (supportati: {})",
+                                    "Codec '{}' is not compatible with the .{} container (supported: {})",
                                     id,
                                     ext,
                                     codec_def.containers.join(", ")
@@ -262,6 +299,10 @@ pub fn validate_job(job: &Job, catalog: &Catalog) -> Vec<ValidationIssue> {
                     sorted_params.sort_by_key(|(k, _)| (*k).clone());
 
                     for (param_name, param_val) in sorted_params {
+                        // Null = parametro spento di proposito (es. il CRF quando si lavora a bitrate)
+                        if param_val.is_null() {
+                            continue;
+                        }
                         if let Some(param_def) = codec_def.get_param(param_name) {
                             if !param_def.is_active(params, &codec_def.params) {
                                 continue;
@@ -274,9 +315,10 @@ pub fn validate_job(job: &Job, catalog: &Catalog) -> Vec<ValidationIssue> {
                                         issues.push(ValidationIssue::error(
                                             Some(i),
                                             Some(param_name.clone()),
-                                            format!(
+                                            trf!(
                                                 "Il valore {} per '{}' è inferiore al minimo consentito ({})",
-                                                num, param_def.label, min
+                                                "The value {} for '{}' is below the minimum allowed ({})",
+                                                num, crate::i18n::lookup(&param_def.label), min
                                             ),
                                         ));
                                     }
@@ -286,9 +328,10 @@ pub fn validate_job(job: &Job, catalog: &Catalog) -> Vec<ValidationIssue> {
                                         issues.push(ValidationIssue::error(
                                             Some(i),
                                             Some(param_name.clone()),
-                                            format!(
+                                            trf!(
                                                 "Il valore {} per '{}' è superiore al massimo consentito ({})",
-                                                num, param_def.label, max
+                                                "The value {} for '{}' is above the maximum allowed ({})",
+                                                num, crate::i18n::lookup(&param_def.label), max
                                             ),
                                         ));
                                     }
@@ -302,10 +345,11 @@ pub fn validate_job(job: &Job, catalog: &Catalog) -> Vec<ValidationIssue> {
                                         issues.push(ValidationIssue::error(
                                             Some(i),
                                             Some(param_name.clone()),
-                                            format!(
+                                            trf!(
                                                 "Valore '{}' non valido per '{}'. Scelte possibili: {}",
+                                                "Value '{}' is not valid for '{}'. Possible choices: {}",
                                                 s,
-                                                param_def.label,
+                                                crate::i18n::lookup(&param_def.label),
                                                 choices.join(", ")
                                             ),
                                         ));
@@ -316,7 +360,7 @@ pub fn validate_job(job: &Job, catalog: &Catalog) -> Vec<ValidationIssue> {
                             issues.push(ValidationIssue::warning(
                                 Some(i),
                                 Some(param_name.clone()),
-                                format!("Parametro '{}' sconosciuto per il codec '{}'", param_name, id),
+                                trf!("Parametro '{}' sconosciuto per il codec '{}'", "Unknown parameter '{}' for codec '{}'", param_name, id),
                             ));
                         }
                     }
@@ -357,14 +401,14 @@ pub fn validate_job(job: &Job, catalog: &Catalog) -> Vec<ValidationIssue> {
                                         issues.push(ValidationIssue::error(
                                             Some(i),
                                             Some(rule.when.param.clone()),
-                                            err_msg.clone(),
+                                            crate::i18n::lookup(err_msg),
                                         ));
                                     }
                                     if let Some(ref warn_msg) = rule.then.warn {
                                         issues.push(ValidationIssue::warning(
                                             Some(i),
                                             Some(rule.when.param.clone()),
-                                            warn_msg.clone(),
+                                            crate::i18n::lookup(warn_msg),
                                         ));
                                     }
                                 }
@@ -375,7 +419,7 @@ pub fn validate_job(job: &Job, catalog: &Catalog) -> Vec<ValidationIssue> {
                     issues.push(ValidationIssue::warning(
                         Some(i),
                         None,
-                        format!("Codec '{}' non trovato nel catalogo", id),
+                        trf!("Codec '{}' non trovato nel catalogo", "Codec '{}' not found in the catalog", id),
                     ));
                 }
             }

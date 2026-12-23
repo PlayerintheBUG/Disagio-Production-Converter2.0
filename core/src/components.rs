@@ -30,6 +30,8 @@ use sha2::{Digest, Sha256};
 
 use crate::runner::{Event, ProcessController};
 use crate::storage::Storage;
+use crate::i18n::tr;
+use crate::trf;
 
 // ============================================================ tipo file ====
 
@@ -424,7 +426,7 @@ pub fn is_complete(dir: &Path, files: &[RemoteFile<'_>]) -> bool {
 /// Rifiuta nomi vuoti o che potrebbero uscire dalla cartella di destinazione.
 fn validate_name(name: &str) -> Result<(), String> {
     if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains("..") {
-        return Err(format!("Nome file non valido: '{}'", name));
+        return Err(trf!("Nome file non valido: '{}'", "Invalid file name: '{}'", name));
     }
     Ok(())
 }
@@ -463,8 +465,9 @@ pub fn install(
     component: Component,
 ) -> Result<(ProcessController, Receiver<Event>), String> {
     if !component.supported() {
-        return Err(format!(
+        return Err(trf!(
             "Il componente '{}' non è supportato su questa piattaforma.",
+            "The component '{}' is not supported on this platform.",
             component.id()
         ));
     }
@@ -482,7 +485,7 @@ pub fn install(
             Err(reason) => {
                 if ctrl_thread.is_cancelled() {
                     let _ = tx_thread.send(Event::Failed {
-                        reason: "Installazione annullata".to_string(),
+                        reason: tr("Installazione annullata", "Installation cancelled").to_string(),
                     });
                 } else {
                     let _ = tx_thread.send(Event::Failed { reason });
@@ -516,11 +519,11 @@ fn install_files(
     tx: &Sender<Event>,
 ) -> Result<(), String> {
     if ctrl.is_cancelled() {
-        return Err("Installazione annullata".to_string());
+        return Err(tr("Installazione annullata", "Installation cancelled").to_string());
     }
     let partial = partial_dir(dir);
     fs::create_dir_all(&partial)
-        .map_err(|e| format!("Impossibile creare la cartella di lavoro: {}", e))?;
+        .map_err(|e| trf!("Impossibile creare la cartella di lavoro: {}", "Cannot create the working folder: {}", e))?;
 
     let total_download: u64 = files.iter().map(|f| f.download).sum();
     let mut done_download: u64 = 0;
@@ -528,7 +531,7 @@ fn install_files(
 
     for file in files {
         if ctrl.is_cancelled() {
-            return Err("Installazione annullata".to_string());
+            return Err(tr("Installazione annullata", "Installation cancelled").to_string());
         }
         validate_name(file.name)?;
         let final_path = partial.join(file.name);
@@ -536,34 +539,34 @@ fn install_files(
         // Ripresa: file già verificato non si riscarica.
         if is_verified(&final_path, file) {
             done_download += file.download;
-            send_log(tx, &format!("{} verificato", file.name));
+            send_log(tx, &trf!("{} verificato", "{} verified", file.name));
             maybe_send_progress(tx, &mut progress, done_download, 0, total_download);
             continue;
         }
 
         send_log(
             tx,
-            &format!("Scarico {} ({})…", file.name, human_size(file.download)),
+            &trf!("Scarico {} ({})…", "Downloading {} ({})…", file.name, human_size(file.download)),
         );
         download_one(file, &partial, ctrl, tx, &mut progress, done_download, total_download)?;
         done_download += file.download;
-        send_log(tx, &format!("{} verificato", file.name));
+        send_log(tx, &trf!("{} verificato", "{} verified", file.name));
         maybe_send_progress(tx, &mut progress, done_download, 0, total_download);
     }
 
     if !is_complete(&partial, files) {
-        return Err("Installazione incompleta: alcuni file non sono presenti.".to_string());
+        return Err(tr("Installazione incompleta: alcuni file non sono presenti.", "Installation incomplete: some files are missing.").to_string());
     }
     // Pubblicazione: la cartella parziale diventa quella definitiva.
     if dir.exists() {
         fs::remove_dir_all(dir)
-            .map_err(|e| format!("Impossibile sostituire la cartella di installazione: {}", e))?;
+            .map_err(|e| trf!("Impossibile sostituire la cartella di installazione: {}", "Cannot replace the installation folder: {}", e))?;
     }
     fs::rename(&partial, dir)
-        .map_err(|e| format!("Impossibile pubblicare la cartella definitiva: {}", e))?;
+        .map_err(|e| trf!("Impossibile pubblicare la cartella definitiva: {}", "Cannot publish the final folder: {}", e))?;
     send_log(
         tx,
-        &format!("Installazione completata: {} file installati.", files.len()),
+        &trf!("Installazione completata: {} file installati.", "Installation completed: {} files installed.", files.len()),
     );
     Ok(())
 }
@@ -596,8 +599,9 @@ fn download_one(
     let part_len = fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
     if part_len != file.download {
         let _ = fs::remove_file(&part_path);
-        return Err(format!(
+        return Err(trf!(
             "Download incompleto per {}: attesi {} byte, ne ho ricevuti {}.",
+            "Incomplete download for {}: expected {} bytes, received {}.",
             file.name, file.download, part_len
         ));
     }
@@ -605,7 +609,7 @@ fn download_one(
     expand_and_verify(file, &part_path, &tmp_path)?;
 
     fs::rename(&tmp_path, &final_path)
-        .map_err(|e| format!("Impossibile installare {}: {}", file.name, e))?;
+        .map_err(|e| trf!("Impossibile installare {}: {}", "Cannot install {}: {}", file.name, e))?;
     let _ = fs::remove_file(&part_path);
     Ok(())
 }
@@ -631,7 +635,7 @@ fn run_downloader(
     total_download: u64,
 ) -> Result<(), String> {
     if ctrl.is_cancelled() {
-        return Err("Installazione annullata".to_string());
+        return Err(tr("Installazione annullata", "Installation cancelled").to_string());
     }
     // wget rifiuta le risposte parziali: va bene solo per i file interi.
     let programs: &[&str] = if file.offset.is_some() { &["curl"] } else { &["curl", "wget"] };
@@ -651,7 +655,7 @@ fn run_downloader(
             Err(DownError::Failed(msg)) => return Err(msg),
         }
     }
-    Err("Per scaricare serve curl: installalo e riprova, oppure segui l'installazione manuale".to_string())
+    Err(tr("Per scaricare serve curl: installalo e riprova, oppure segui l'installazione manuale", "To download you need curl: install it and retry, or follow the manual installation").to_string())
 }
 
 /// Avvia il programma di download in un gruppo proprio e attende la fine,
@@ -694,7 +698,7 @@ fn spawn_and_wait(
             cmd.args(["-q", "--tries=3", "--timeout=20"]);
             cmd.arg("-O").arg(part_path).arg(file.url);
         }
-        _ => return Err(DownError::Failed("Programma di download sconosciuto".to_string())),
+        _ => return Err(DownError::Failed(tr("Programma di download sconosciuto", "Unknown download program").to_string())),
     }
     // Process group dedicato: il cancel può portarsi dietro i subprocess.
     #[cfg(unix)]
@@ -712,7 +716,7 @@ fn spawn_and_wait(
         Ok(c) => c,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(DownError::NotFound),
         Err(e) => {
-            return Err(DownError::Failed(format!("Avvio di {} fallito: {}", program, e)))
+            return Err(DownError::Failed(trf!("Avvio di {} fallito: {}", "Failed to start {}: {}", program, e)))
         }
     };
 
@@ -721,7 +725,7 @@ fn spawn_and_wait(
         let mut lock = ctrl
             .child
             .lock()
-            .map_err(|_| DownError::Failed("Controller non disponibile".to_string()))?;
+            .map_err(|_| DownError::Failed(tr("Controller non disponibile", "Controller unavailable").to_string()))?;
         *lock = Some(child);
     }
 
@@ -735,12 +739,12 @@ fn spawn_and_wait(
                 }
                 *lock = None;
             }
-            return Err(DownError::Failed("Installazione annullata".to_string()));
+            return Err(DownError::Failed(tr("Installazione annullata", "Installation cancelled").to_string()));
         }
         let mut outcome = None;
         {
             let mut lock = ctrl.child.lock().map_err(|_| {
-                DownError::Failed("Controller non disponibile".to_string())
+                DownError::Failed(tr("Controller non disponibile", "Controller unavailable").to_string())
             })?;
             if let Some(ref mut c) = *lock {
                 match c.try_wait() {
@@ -749,7 +753,7 @@ fn spawn_and_wait(
                     Err(e) => outcome = Some(Err(e)),
                 }
             } else {
-                outcome = Some(Err(std::io::Error::other("Handle del processo non trovato")));
+                outcome = Some(Err(std::io::Error::other(tr("Handle del processo non trovato", "Process handle not found"))));
             }
         }
         match outcome {
@@ -762,8 +766,9 @@ fn spawn_and_wait(
                     }
                     *lock = None;
                 }
-                return Err(DownError::Failed(format!(
+                return Err(DownError::Failed(trf!(
                     "Errore durante l'attesa di {}: {}",
+                    "Error while waiting for {}: {}",
                     program, e
                 )));
             }
@@ -781,7 +786,7 @@ fn spawn_and_wait(
         let mut lock = ctrl
             .child
             .lock()
-            .map_err(|_| DownError::Failed("Controller non disponibile".to_string()))?;
+            .map_err(|_| DownError::Failed(tr("Controller non disponibile", "Controller unavailable").to_string()))?;
         lock.take()
     };
     let mut stderr_text = String::new();
@@ -796,8 +801,9 @@ fn spawn_and_wait(
     } else {
         let detail = stderr_text.trim();
         if detail.is_empty() {
-            Err(DownError::Failed(format!(
+            Err(DownError::Failed(trf!(
                 "{} terminato con stato {}",
+                "{} exited with status {}",
                 program, status
             )))
         } else {
@@ -817,9 +823,9 @@ fn expand_and_verify(
     tmp_path: &Path,
 ) -> Result<(), String> {
     let part = fs::File::open(part_path)
-        .map_err(|e| format!("Lettura del download di {}: {}", file.name, e))?;
+        .map_err(|e| trf!("Lettura del download di {}: {}", "Cannot read download of {}: {}", file.name, e))?;
     let tmp = fs::File::create(tmp_path)
-        .map_err(|e| format!("Scrittura di {}: {}", file.name, e))?;
+        .map_err(|e| trf!("Scrittura di {}: {}", "Cannot write {}: {}", file.name, e))?;
     let mut hasher = Sha256::new();
     let mut written: u64 = 0;
     let limit = file.size + 1;
@@ -834,15 +840,16 @@ fn expand_and_verify(
     if let Err(e) = result {
         let _ = fs::remove_file(tmp_path);
         let _ = fs::remove_file(part_path);
-        return Err(format!("Elaborazione di {} fallita: {}", file.name, e));
+        return Err(trf!("Elaborazione di {} fallita: {}", "Failed to process {}: {}", file.name, e));
     }
 
     let hash = format!("{:x}", hasher.finalize());
     if written != file.size || hash != file.sha256 {
         let _ = fs::remove_file(tmp_path);
         let _ = fs::remove_file(part_path);
-        return Err(format!(
+        return Err(trf!(
             "Verifica fallita per {}: il file scaricato non corrisponde a quello atteso",
+            "Verification failed for {}: the downloaded file does not match the expected one",
             file.name
         ));
     }

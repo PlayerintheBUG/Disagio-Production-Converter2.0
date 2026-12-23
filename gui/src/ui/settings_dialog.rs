@@ -1,5 +1,6 @@
 use crate::app::FfGuiApp;
 use eframe::egui::{self, Color32, RichText};
+use ffgui_core::i18n::tr;
 use ffgui_core::storage::Storage;
 
 use super::i18n::{Lang, LANGUAGES};
@@ -11,7 +12,7 @@ fn theme_label(id: &str) -> &'static str {
     THEMES
         .iter()
         .find(|(tid, _)| *tid == id)
-        .map(|(_, label)| *label)
+        .map(|(_, label)| ffgui_core::i18n::lookup(label))
         .unwrap_or("🎨 Studio")
 }
 
@@ -49,12 +50,11 @@ pub fn render(ctx: &egui::Context, app: &mut FfGuiApp) {
                 // ---- navigazione
                 ui.vertical(|ui| {
                     ui.set_width(190.0);
-                    let en = app.lang() == Lang::En;
                     let pages = [
-                        (Page::Appearance, if en { "🎨 Appearance" } else { "🎨 Aspetto" }),
-                        (Page::General, if en { "📂 General & paths" } else { "📂 Generali e percorsi" }),
-                        (Page::Gpu, if en { "⚡ GPU" } else { "⚡ GPU" }),
-                        (Page::Queue, if en { "📋 Queue" } else { "📋 Coda" }),
+                        (Page::Appearance, tr("🎨 Aspetto", "🎨 Appearance")),
+                        (Page::General, tr("📂 Generali e percorsi", "📂 General & paths")),
+                        (Page::Gpu, "⚡ GPU"),
+                        (Page::Queue, tr("📋 Coda", "📋 Queue")),
                         (Page::Upscaling, "✨ Upscaling"),
                     ];
                     for (p, label) in pages {
@@ -97,6 +97,7 @@ pub fn render(ctx: &egui::Context, app: &mut FfGuiApp) {
                                                         .clicked()
                                                     {
                                                         app.settings.ui_language = sel.clone();
+                                                        ffgui_core::i18n::set_english(Lang::from_setting(&sel) == Lang::En);
                                                         *modified = true;
                                                     }
                                                 }
@@ -113,7 +114,7 @@ pub fn render(ctx: &egui::Context, app: &mut FfGuiApp) {
                                                         .selectable_value(
                                                             &mut app.settings.theme,
                                                             (*id).to_string(),
-                                                            *label,
+                                                            ffgui_core::i18n::lookup(label),
                                                         )
                                                         .clicked()
                                                     {
@@ -157,8 +158,7 @@ pub fn render(ctx: &egui::Context, app: &mut FfGuiApp) {
                                     ui.label(app.t("settings.ffmpeg_path"));
                                     if ui.button(app.t("settings.browse")).clicked() {
                                         if let Some(file) = rfd::FileDialog::new().pick_file() {
-                                            app.settings.ffmpeg_path = Some(file);
-                                            *modified = true;
+                                            app.use_ffmpeg_at(file);
                                         }
                                     }
                                     if let Some(ref f) = app.settings.ffmpeg_path {
@@ -168,6 +168,7 @@ pub fn render(ctx: &egui::Context, app: &mut FfGuiApp) {
                                         );
                                         if ui.small_button("✖").clicked() {
                                             app.settings.ffmpeg_path = None;
+                                            app.check_ffmpeg();
                                             *modified = true;
                                         }
                                     } else {
@@ -181,6 +182,7 @@ pub fn render(ctx: &egui::Context, app: &mut FfGuiApp) {
                                     if ui.button(app.t("settings.browse")).clicked() {
                                         if let Some(file) = rfd::FileDialog::new().pick_file() {
                                             app.settings.ffprobe_path = Some(file);
+                                            app.check_ffmpeg();
                                             *modified = true;
                                         }
                                     }
@@ -191,6 +193,7 @@ pub fn render(ctx: &egui::Context, app: &mut FfGuiApp) {
                                         );
                                         if ui.small_button("✖").clicked() {
                                             app.settings.ffprobe_path = None;
+                                            app.check_ffmpeg();
                                             *modified = true;
                                         }
                                     } else {
@@ -266,6 +269,7 @@ pub fn render(ctx: &egui::Context, app: &mut FfGuiApp) {
                                                     )
                                                     .clicked()
                                                 {
+                                                    app.subtitle_options.model = m.to_string();
                                                     *modified = true;
                                                 }
                                             }
@@ -343,9 +347,9 @@ pub fn render(ctx: &egui::Context, app: &mut FfGuiApp) {
                                             .selectable_value(
                                                 &mut app.settings.gpu_mode,
                                                 "vulkan".to_string(),
-                                                "Vulkan (tutte)",
+                                                tr("Vulkan (tutte)", "Vulkan (all)"),
                                             )
-                                            .on_hover_text("Vulkan Video: funziona con NVIDIA, AMD e Intel con driver recenti")
+                                            .on_hover_text(tr("Vulkan Video: funziona con NVIDIA, AMD e Intel con driver recenti", "Vulkan Video: works with NVIDIA, AMD and Intel with recent drivers"))
                                             .clicked()
                                         {
                                             *modified = true;
@@ -477,7 +481,7 @@ pub fn render(ctx: &egui::Context, app: &mut FfGuiApp) {
                                                 &mut app.settings.parallel_jobs,
                                                 1..=8,
                                             )
-                                            .text("processi"),
+                                            .text(tr("processi", "processes")),
                                         )
                                         .changed()
                                     {
@@ -495,7 +499,7 @@ pub fn render(ctx: &egui::Context, app: &mut FfGuiApp) {
                                                 &mut app.settings.max_gpu_sessions,
                                                 1..=4,
                                             )
-                                            .text("sessioni GPU"),
+                                            .text(tr("sessioni GPU", "GPU sessions")),
                                         )
                                         .changed()
                                     {

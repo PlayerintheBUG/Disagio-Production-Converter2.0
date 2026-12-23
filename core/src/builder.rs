@@ -1,7 +1,10 @@
 use crate::catalog::Catalog;
-use crate::model::{CodecConfig, Job, StreamKind};
+use crate::model::{CodecConfig, Job, OutStream, StreamKind};
 
 pub struct CommandBuilder;
+
+/// Nome dell'uscita del grafo che ricompone una foto a riquadri.
+const PHOTO_LABEL: &str = "ffgui_foto";
 
 impl CommandBuilder {
     pub fn build(job: &Job, catalog: &Catalog) -> Vec<String> {
@@ -43,8 +46,10 @@ impl CommandBuilder {
         // Inject hw input_args before seek options (they must come first)
         args.extend(hw_input_args);
 
-        // Hardware decoding acceleration (before -i)
-        if let Some(hwaccel) = hwaccel_decode {
+        // Hardware decoding acceleration (before -i). Per le immagini non serve: preparare la
+        // scheda costa più che leggere un fotogramma.
+        let is_picture = job.output.streams.iter().any(|s| s.kind == StreamKind::Image);
+        if let Some(hwaccel) = hwaccel_decode.filter(|_| !is_picture) {
             let hw_lower = hwaccel.to_lowercase();
             if !hw_lower.is_empty() && hw_lower != "disabled" && hw_lower != "none" {
                 args.push("-hwaccel".to_string());
@@ -70,10 +75,26 @@ impl CommandBuilder {
             args.push(extra.to_string_lossy().to_string());
         }
 
-        // 5. -map for each output stream
-        for stream in &job.output.streams {
+        // 5. Foto a riquadri: si ricompone in un grafo, con in coda i filtri del flusso
+        for (i, stream) in job.output.streams.iter().enumerate() {
+            if let Some(grid) = &stream.tiles {
+                let mut graph = grid.filter(stream.input_index);
+                for f in Self::video_filters(stream, catalog) {
+                    graph.push(',');
+                    graph.push_str(&f);
+                }
+                args.push("-filter_complex".to_string());
+                args.push(format!("{}[{}{}]", graph, PHOTO_LABEL, i));
+            }
+        }
+
+        // 6. -map for each output stream
+        for (i, stream) in job.output.streams.iter().enumerate() {
             args.push("-map".to_string());
-            args.push(format!("{}:{}", stream.input_index, stream.source_index));
+            args.push(match stream.tiles {
+                Some(_) => format!("[{}{}]", PHOTO_LABEL, i),
+                None => format!("{}:{}", stream.input_index, stream.source_index),
+            });
         }
         if job.output.strip_metadata {
             args.push("-map_metadata".to_string());
@@ -84,7 +105,7 @@ impl CommandBuilder {
             args.push(format!("{}={}", k, v));
         }
 
-        // 6. Per-stream codec settings and filters
+        // 7. Per-stream codec settings and filters
         let mut video_idx = 0;
         let mut audio_idx = 0;
         let mut sub_idx = 0;
@@ -238,23 +259,11 @@ impl CommandBuilder {
                 }
             }
 
-            // Stream filters (append hw filter_suffix ONLY if this specific stream is actively encoded with an HW codec declaring filter_suffix)
-            let is_video_like = matches!(stream.kind, StreamKind::Video | StreamKind::Image);
-            let stream_hw_suffix = match &stream.codec {
-                CodecConfig::Encode { id, .. } => {
-                    catalog.get_codec(id).and_then(|def| def.filter_suffix.clone())
-                }
-                _ => None,
-            };
-
-            let effective_filters: Vec<String> = if is_video_like {
-                let mut f = stream.filters.clone();
-                if let Some(suffix) = stream_hw_suffix {
-                    f.push(suffix);
-                }
-                f
-            } else {
-                stream.filters.clone()
+            // Stream filters (quelli di una foto a riquadri sono già nel grafo)
+            let effective_filters = match (&stream.tiles, stream.kind) {
+                (Some(_), _) => Vec::new(),
+                (None, StreamKind::Video | StreamKind::Image) => Self::video_filters(stream, catalog),
+                _ => stream.filters.clone(),
             };
 
             if !effective_filters.is_empty() {
@@ -286,10 +295,20 @@ impl CommandBuilder {
             args.push("1".to_string());
         }
 
-        // 7. Output file always last
+        // 8. Output file always last
         args.push(job.output.path.to_string_lossy().to_string());
 
         args
+    }
+
+    /// Filtri di un flusso video, con in fondo quello richiesto dal suo encoder hardware
+    /// (solo se il flusso viene davvero codificato con quell'encoder).
+    fn video_filters(stream: &OutStream, catalog: &Catalog) -> Vec<String> {
+        let mut f = stream.filters.clone();
+        if let CodecConfig::Encode { id, .. } = &stream.codec {
+            f.extend(catalog.get_codec(id).and_then(|def| def.filter_suffix.clone()));
+        }
+        f
     }
 
     /// Format command safely for shell display and copy-pasting.

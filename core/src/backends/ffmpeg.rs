@@ -177,9 +177,14 @@ impl FfmpegBackend {
             .extension()
             .and_then(|e| e.to_str())
             .unwrap_or("srt");
-        let safe_path = Storage::cache_dir().join(format!("sub_burn_safe_{}.{}", unique_id, ext));
+        let safe_path = Self::safe_subtitle_path(ext, unique_id);
         fs::copy(original_path, &safe_path)?;
         Ok(safe_path)
+    }
+
+    /// Dove [`Self::prepare_safe_subtitle_file`] mette la copia.
+    pub fn safe_subtitle_path(ext: &str, unique_id: &str) -> PathBuf {
+        Storage::cache_dir().join(format!("sub_burn_safe_{}.{}", unique_id, ext))
     }
 
     /// Escape file path for use inside ffmpeg filter string (e.g. subtitles='...')
@@ -234,6 +239,8 @@ mod tests {
         let filter = FfmpegBackend::burn_subtitles_filter(&safe);
         assert!(!filter.contains("it's cool"));
         assert!(filter.contains("sub_burn_safe_123.srt"));
+        crate::temp_files::discard(&safe);
+        assert!(!safe.exists(), "la copia provvisoria va tolta dalla cache dell'utente");
     }
 
     #[test]

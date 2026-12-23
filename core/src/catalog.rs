@@ -5,6 +5,8 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
+use crate::trf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -169,11 +171,12 @@ impl CodecDef {
         let mut ids = HashSet::new();
         for param in &self.params {
             if !ids.insert(&param.id) {
-                return Err(format!("Parametro duplicato '{}' nel codec '{}'", param.id, self.id));
+                return Err(trf!("Parametro duplicato '{}' nel codec '{}'", "Duplicate parameter '{}' in codec '{}'", param.id, self.id));
             }
             if !param.flag.is_empty() && !param.flag.starts_with('-') {
-                return Err(format!(
+                return Err(trf!(
                     "Il flag '{}' del parametro '{}' nel codec '{}' deve iniziare con '-'",
+                    "The flag '{}' of parameter '{}' in codec '{}' must start with '-'",
                     param.flag, param.id, self.id
                 ));
             }
@@ -183,16 +186,18 @@ impl CodecDef {
                         if let Some(num) = def.as_f64() {
                             if let Some(min) = param.min {
                                 if num < min {
-                                    return Err(format!(
+                                    return Err(trf!(
                                         "Default {} inferiore al minimo {} per '{}' in '{}'",
+                                        "Default {} below minimum {} for '{}' in '{}'",
                                         num, min, param.id, self.id
                                     ));
                                 }
                             }
                             if let Some(max) = param.max {
                                 if num > max {
-                                    return Err(format!(
+                                    return Err(trf!(
                                         "Default {} superiore al massimo {} per '{}' in '{}'",
+                                        "Default {} above maximum {} for '{}' in '{}'",
                                         num, max, param.id, self.id
                                     ));
                                 }
@@ -203,8 +208,9 @@ impl CodecDef {
                         if let Some(s) = def.as_str() {
                             if let Some(ref ch) = param.choices {
                                 if !ch.iter().any(|c| c == s) {
-                                    return Err(format!(
+                                    return Err(trf!(
                                         "Default '{}' non è tra le scelte per '{}' in '{}'",
+                                        "Default '{}' is not among the choices for '{}' in '{}'",
                                         s, param.id, self.id
                                     ));
                                 }
@@ -217,7 +223,7 @@ impl CodecDef {
         }
 
         if self.containers.is_empty() {
-            return Err(format!("Il codec '{}' non ha specificato nessun contenitore supportato", self.id));
+            return Err(trf!("Il codec '{}' non ha specificato nessun contenitore supportato", "Codec '{}' does not specify any supported container", self.id));
         }
 
         Ok(())
@@ -247,11 +253,25 @@ impl CodecDef {
 #[derive(Debug, Clone, Default)]
 pub struct Catalog {
     pub codecs: Vec<CodecDef>,
+    /// Codec il cui codificatore manca nel ffmpeg installato: restano noti (nomi, preset
+    /// salvati), ma non si propongono più.
+    missing: HashSet<String>,
 }
 
 impl Catalog {
     pub fn new() -> Self {
-        Self { codecs: Vec::new() }
+        Self::default()
+    }
+
+    /// Dice al catalogo quali codificatori ha davvero il ffmpeg installato.
+    pub fn set_available_encoders(&mut self, encoders: &HashSet<String>) {
+        self.missing =
+            self.codecs.iter().filter(|c| !encoders.contains(c.ffmpeg_encoder())).map(|c| c.id.clone()).collect();
+    }
+
+    /// `true` se il codec esiste e il ffmpeg installato lo sa usare.
+    pub fn is_available(&self, id: &str) -> bool {
+        self.get_codec(id).is_some() && !self.missing.contains(id)
     }
 
     pub fn add_or_replace(&mut self, codec: CodecDef) {
@@ -266,8 +286,9 @@ impl Catalog {
         self.codecs.iter().find(|c| c.id == id)
     }
 
+    /// Codec di un tipo che si possono usare con il ffmpeg installato.
     pub fn by_kind(&self, kind: StreamKind) -> Vec<&CodecDef> {
-        self.codecs.iter().filter(|c| c.kind == kind).collect()
+        self.codecs.iter().filter(|c| c.kind == kind && !self.missing.contains(&c.id)).collect()
     }
 
     pub fn default_for_kind(&self, kind: StreamKind) -> Option<&CodecDef> {
@@ -374,26 +395,36 @@ impl Catalog {
     }
 }
 
-/// Il ffmpeg di sistema dispone del filtro indicato (es. `zscale`, `libvmaf`)? Risultato in cache.
+/// Il ffmpeg in uso e i suoi filtri (letti alla prima richiesta).
+static FILTERS: Mutex<(Option<PathBuf>, Option<HashSet<String>>)> = Mutex::new((None, None));
+
+/// Indica quale ffmpeg interrogare in [`has_ffmpeg_filter`]: quello scelto nelle
+/// impostazioni può averne di diversi da quello di sistema.
+pub fn set_ffmpeg_program(program: &Path) {
+    *FILTERS.lock().unwrap_or_else(|e| e.into_inner()) = (Some(program.to_path_buf()), None);
+}
+
+/// Il ffmpeg in uso dispone del filtro indicato (es. `zscale`, `libvmaf`)?
 pub fn has_ffmpeg_filter(name: &str) -> bool {
-    static FILTERS: std::sync::OnceLock<HashSet<String>> = std::sync::OnceLock::new();
-    let set = FILTERS.get_or_init(|| {
-        let mut cmd = Command::new("ffmpeg");
-        cmd.args(["-hide_banner", "-filters"]);
-        crate::hide_console_window(&mut cmd);
-        let mut out = HashSet::new();
-        if let Ok(o) = cmd.output() {
-            for line in String::from_utf8_lossy(&o.stdout).lines() {
-                let mut parts = line.split_whitespace();
-                // formato: " TS. zscale   V->V   descrizione"
-                if let (Some(_flags), Some(n)) = (parts.next(), parts.next()) {
-                    out.insert(n.to_string());
-                }
-            }
-        }
-        out
-    });
-    set.contains(name)
+    let mut guard = FILTERS.lock().unwrap_or_else(|e| e.into_inner());
+    let (program, filters) = &mut *guard;
+    filters
+        .get_or_insert_with(|| query_ffmpeg_filters(program.as_deref().unwrap_or(Path::new("ffmpeg"))))
+        .contains(name)
+}
+
+fn query_ffmpeg_filters(ffmpeg: &Path) -> HashSet<String> {
+    let mut cmd = Command::new(ffmpeg);
+    cmd.args(["-hide_banner", "-filters"]);
+    crate::hide_console_window(&mut cmd);
+    let Ok(o) = cmd.output() else {
+        return HashSet::new();
+    };
+    String::from_utf8_lossy(&o.stdout)
+        .lines()
+        // formato: " TS. zscale   V->V   descrizione"
+        .filter_map(|line| line.split_whitespace().nth(1).map(str::to_string))
+        .collect()
 }
 
 pub fn query_available_ffmpeg_encoders_with(ffmpeg_bin: &Path) -> Result<HashSet<String>, Box<dyn std::error::Error>> {

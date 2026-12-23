@@ -4,7 +4,7 @@
 //! `t(lang, key)` restituisce la traduzione; chiave mancante → italiano (fallback),
 //! chiave assente anche in italiano → la chiave stessa.
 
-pub const LANGUAGES: &[(&str, &str)] = &[("it", "🇮🇹 Italiano"), ("en", "🇬🇧 English")];
+pub const LANGUAGES: &[(&str, &str)] = &[("it", "Italiano"), ("en", "English")];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Lang {
@@ -31,8 +31,8 @@ impl Lang {
 
     pub fn label(self) -> &'static str {
         match self {
-            Lang::It => "🇮🇹 Italiano",
-            Lang::En => "🇬🇧 English",
+            Lang::It => "Italiano",
+            Lang::En => "English",
         }
     }
 }

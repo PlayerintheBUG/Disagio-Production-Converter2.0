@@ -17,6 +17,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::runner::{ProcessController, ProgressParser, Runner};
+use crate::i18n::tr;
+use crate::trf;
 
 // ============================================================ processori ====
 
@@ -392,8 +394,9 @@ pub fn validate_options(opts: &Video2xOptions) -> Vec<String> {
     let mut errs = Vec::new();
     if let Some(scales) = supported_scales(opts) {
         if !scales.contains(&opts.scale) {
-            errs.push(format!(
+            errs.push(trf!(
                 "Il modello scelto supporta solo i fattori {}.",
+                "The chosen model only supports scale factors {}.",
                 scales
                     .iter()
                     .map(|s| format!("{}×", s))
@@ -406,8 +409,9 @@ pub fn validate_options(opts: &Video2xOptions) -> Vec<String> {
         Processor::RealCugan => {
             let levels = realcugan_noise_levels(&opts.realcugan_model, opts.scale);
             if !levels.contains(&opts.realcugan_noise) {
-                errs.push(format!(
+                errs.push(trf!(
                     "Riduzione rumore {} non ammessa con {} a {}×.",
+                    "Noise reduction {} not allowed with {} at {}×.",
                     opts.realcugan_noise, opts.realcugan_model, opts.scale
                 ));
             }
@@ -416,21 +420,21 @@ pub fn validate_options(opts: &Video2xOptions) -> Vec<String> {
             if opts.libplacebo_size_mode == SizeMode::Resolution
                 && (opts.width == 0 || opts.height == 0)
             {
-                errs.push("Imposta larghezza e altezza di uscita.".into());
+                errs.push(tr("Imposta larghezza e altezza di uscita.", "Set the output width and height.").into());
             }
             if opts.libplacebo_shader.trim().is_empty() {
-                errs.push("Scegli uno shader libplacebo.".into());
+                errs.push(tr("Scegli uno shader libplacebo.", "Choose a libplacebo shader.").into());
             }
         }
         Processor::Rife => {
             if opts.frame_rate_mul < 2 {
-                errs.push("Il moltiplicatore FPS deve essere almeno 2.".into());
+                errs.push(tr("Il moltiplicatore FPS deve essere almeno 2.", "The FPS multiplier must be at least 2.").into());
             }
         }
         Processor::RealEsrgan => {}
     }
     if opts.codec.trim().is_empty() {
-        errs.push("Scegli un encoder video.".into());
+        errs.push(tr("Scegli un encoder video.", "Choose a video encoder.").into());
     }
     if let Err(e) = split_args(&opts.extra_args) {
         errs.push(e);
@@ -492,7 +496,7 @@ pub fn split_args(s: &str) -> Result<Vec<String>, String> {
         }
     }
     if quote.is_some() {
-        return Err("Argomenti extra: virgolette non chiuse.".into());
+        return Err(tr("Argomenti extra: virgolette non chiuse.", "Extra arguments: unclosed quotes.").into());
     }
     if has_token {
         out.push(cur);
@@ -602,7 +606,7 @@ pub fn list_devices(binary: &str) -> Result<Vec<String>, String> {
     let mut cmd = std::process::Command::new(binary);
     cmd.arg("--list-devices");
     crate::hide_console_window(&mut cmd);
-    let out = cmd.output().map_err(|e| format!("avvio video2x: {}", e))?;
+    let out = cmd.output().map_err(|e| trf!("avvio video2x: {}", "failed to start video2x: {}", e))?;
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
@@ -614,7 +618,7 @@ pub fn list_devices(binary: &str) -> Result<Vec<String>, String> {
         .filter(|l| !l.is_empty())
         .collect();
     if lines.is_empty() {
-        Err("video2x non ha elencato nessun dispositivo Vulkan".into())
+        Err(tr("video2x non ha elencato nessun dispositivo Vulkan", "video2x did not list any Vulkan device").into())
     } else {
         Ok(lines)
     }
@@ -622,10 +626,13 @@ pub fn list_devices(binary: &str) -> Result<Vec<String>, String> {
 
 /// Messaggio d'aiuto quando Video2X non è installato.
 pub fn not_found_message(binary: &str) -> String {
-    format!(
+    trf!(
         "Video2X non trovato (cercato: \"{}\"). È un componente OPZIONALE: \
 il programma funziona anche senza. Per usarlo, installa video2x \
 (https://github.com/K4yt3x/video2x) e indica il percorso nel pannello Upscaling.",
+        "Video2X not found (searched: \"{}\"). It is an OPTIONAL component: \
+         the program also works without it. To use it, install video2x \
+         (https://github.com/K4yt3x/video2x) and set the path in the Upscaling panel.",
         binary
     )
 }
@@ -646,29 +653,34 @@ pub fn start_video2x(
         return Err(not_found_message(&params.binary));
     }
     if !params.input.is_file() {
-        return Err(format!(
+        return Err(trf!(
             "file di input non trovato: {}",
+            "input file not found: {}",
             params.input.display()
         ));
     }
     // Stessa regola del resto del progetto (validate.rs): l'output non può
     // coincidere con il sorgente — video2x troncherebbe l'input.
     if crate::validate::paths_refer_to_same_file(&params.input, &params.output) {
-        return Err(
+        return Err(tr(
             "Il file di uscita coincide con il sorgente: l'upscaling sovrascriverebbe \
-             il video originale in modo irreversibile. Scegli un file di uscita diverso."
-                .into(),
-        );
+             il video originale in modo irreversibile. Scegli un file di uscita diverso.",
+            "The output file is the same as the source: upscaling would irreversibly overwrite \
+             the original video. Choose a different output file.",
+        )
+        .into());
     }
     if params.options.processor == Processor::Libplacebo
         && params.options.libplacebo_size_mode == SizeMode::Scale
         && params.source_size.is_none()
     {
-        return Err(
+        return Err(tr(
             "libplacebo con fattore di scala richiede la risoluzione del sorgente \
-             (ffprobe non l'ha rilevata): imposta una risoluzione esplicita."
-                .into(),
-        );
+             (ffprobe non l'ha rilevata): imposta una risoluzione esplicita.",
+            "libplacebo with a scale factor requires the source resolution \
+             (ffprobe did not detect it): set an explicit resolution.",
+        )
+        .into());
     }
     let problems = validate_options(&params.options);
     if !problems.is_empty() {
@@ -676,7 +688,7 @@ pub fn start_video2x(
     }
     let args = build_video2x_args(params);
     Runner::start_process(&params.binary, &args, None, ProgressParser::Percent)
-        .map_err(|e| format!("avvio video2x: {}", e))
+        .map_err(|e| trf!("avvio video2x: {}", "failed to start video2x: {}", e))
 }
 
 #[cfg(test)]

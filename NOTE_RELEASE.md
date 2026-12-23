@@ -1,3 +1,25 @@
+# DPC 2.0 — v1.6.1 (23/12/2026) · correzioni
+
+## 🛠 Correzioni
+- **Foto da iPhone (HEIC) intere**: prima ne usciva solo un angolo di 512×512, dato per riuscito. Ora sono complete e raddrizzate.
+- **Foto RAW** (DNG, CR2, NEF, ARW…): non vengono più convertite, perché FFmpeg ne sbaglia i colori. Il programma lo dice e spiega cosa fare.
+- **Video a 10 bit**: con «stessa qualità» restano a 10 bit anche nel Batch, se il codec lo permette.
+- **Profilo «Compatibile»**: un H.264 a 10 bit viene ricodificato invece che copiato, così si apre davvero su telefoni e TV.
+- **Nessun file sovrascritto senza chiedere**, in Converti, Strumenti e coda: il nuovo diventa «… (2)», e «Sostituiscilo» se lo vuoi proprio lì.
+- **Limite in MB rispettato** anche quando è stretto, contando tutte le tracce audio e il pezzo tagliato. Se la qualità ne risente un avviso lo dice prima di avviare, con la risoluzione consigliata.
+- **«Apri con»** dal gestore file apre il file scelto; una cartella va nel Batch.
+- **Se manca FFmpeg** compare un riquadro con il comando per installarlo.
+- **Codec non disponibili**: quelli che il tuo FFmpeg non ha non vengono più proposti. Tolto DSD, che FFmpeg non sa creare; aggiunti all'elenco i codec Vulkan.
+- **Inglese completo** in tutto il programma.
+- **Sottotitoli che andrebbero persi** (quelli a immagini verso MP4): avviso prima di avviare.
+- **Whisper**: i file temporanei si cancellano da soli, anche quelli rimasti dalle versioni precedenti. Il modello scelto nelle impostazioni viene usato davvero.
+- **Chiusura durante una conversione**: il programma chiede conferma e ferma tutto. Prima ffmpeg continuava di nascosto e lasciava un file `.part` inutilizzabile.
+- **Unione di file**: con due unioni in coda la seconda cambiava i file della prima.
+- **«Copia anche i file non multimediali»** nel Batch ora copia davvero; è spenta di partenza.
+- **Guida rapida** riscritta.
+
+---
+
 # DPC 2.0 — v1.6.0 (22/12/2026) · upscaling più veloce
 
 > Installazione su Linux e Windows: **GUIDA_UPSCALING.md**. Dettagli tecnici: **DOCUMENTAZIONE.md** §7.

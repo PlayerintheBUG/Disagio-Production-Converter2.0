@@ -8,6 +8,8 @@ use crate::probe::ProbeResult;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
+use crate::i18n::tr;
+use crate::trf;
 
 /// Durata di ciascun campione per la stima precisa.
 pub const SAMPLE_SECONDS: f64 = 8.0;
@@ -27,12 +29,12 @@ fn run_ffmpeg(ffmpeg: &Path, args: &[String]) -> Result<(), String> {
     let mut cmd = Command::new(ffmpeg);
     cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error"]).args(args);
     crate::hide_console_window(&mut cmd);
-    let o = cmd.output().map_err(|e| format!("avvio ffmpeg: {}", e))?;
+    let o = cmd.output().map_err(|e| trf!("avvio ffmpeg: {}", "ffmpeg failed to start: {}", e))?;
     if o.status.success() {
         Ok(())
     } else {
         let err = String::from_utf8_lossy(&o.stderr);
-        Err(err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("errore ffmpeg").to_string())
+        Err(err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or(tr("errore ffmpeg", "ffmpeg error")).to_string())
     }
 }
 
@@ -68,11 +70,11 @@ pub fn sample_estimate(
     probe: &ProbeResult,
     vaapi_device: Option<&str>,
 ) -> Result<SampleEstimate, String> {
-    let full = probe.duration_s.ok_or("durata del sorgente sconosciuta")?;
+    let full = probe.duration_s.ok_or(tr("durata del sorgente sconosciuta", "unknown source duration").to_string())?;
     let start = job.input.start_time.unwrap_or(0.0);
     let total = job.input.duration.unwrap_or(full - start).min(full - start).max(0.0);
     if total <= 0.0 {
-        return Err("durata nulla".to_string());
+        return Err(tr("durata nulla", "zero duration").to_string());
     }
     let positions: Vec<(f64, f64)> = if total <= SAMPLE_SECONDS * 3.0 {
         vec![(0.0, total)]
@@ -129,7 +131,7 @@ fn grab_rgba(ffmpeg: &Path, pre_input: &[String], filter: &str, w: usize, h: usi
     let need = w * h * 4;
     if !o.status.success() || o.stdout.len() < need {
         let err = String::from_utf8_lossy(&o.stderr);
-        return Err(format!("estrazione fotogramma: {}", err.lines().last().unwrap_or("dati insufficienti")));
+        return Err(trf!("estrazione fotogramma: {}", "frame extraction: {}", err.lines().last().unwrap_or(tr("dati insufficienti", "insufficient data"))));
     }
     Ok(RgbaFrame { width: w, height: h, pixels: o.stdout[..need].to_vec() })
 }
@@ -147,7 +149,7 @@ pub fn compare_frame(
     max_width: usize,
 ) -> Result<Comparison, String> {
     if !job.output.streams.iter().any(|s| matches!(s.kind, StreamKind::Video | StreamKind::Image)) {
-        return Err("nessuna traccia video da confrontare".to_string());
+        return Err(tr("nessuna traccia video da confrontare", "no video track to compare").to_string());
     }
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let image_job = job.output.streams.iter().any(|s| s.kind == StreamKind::Image);
@@ -161,7 +163,7 @@ pub fn compare_frame(
         .streams
         .iter()
         .find(|s| s.kind == StreamKind::Video)
-        .ok_or("il risultato non ha video")?;
+        .ok_or(tr("il risultato non ha video", "the result has no video").to_string())?;
     let (ow, oh) = (v.width.unwrap_or(640) as usize, v.height.unwrap_or(360) as usize);
     let w = ow.min(max_width).max(16) & !1;
     let h = ((w as f64 * oh as f64 / ow as f64).round() as usize).max(16) & !1;
@@ -175,12 +177,19 @@ pub fn compare_frame(
     both.extend(in_before.iter().cloned());
 
     let scale = format!("scale={}:{}:flags=bicubic", w, h);
+    // Una foto a riquadri va ricomposta anche per il confronto.
+    let tiles = job.output.streams.iter().find_map(|s| s.tiles.as_ref());
+    let source = |input: usize| match tiles {
+        Some(grid) => format!("{},", grid.filter(input)),
+        None => format!("[{}:v]", input),
+    };
     let after = grab_rgba(ffmpeg, &in_after, &format!("[0:v]{},format=rgba", scale), w, h)?;
-    let before = grab_rgba(ffmpeg, &in_before, &format!("[0:v]{},format=rgba", scale), w, h)?;
+    let before = grab_rgba(ffmpeg, &in_before, &format!("{}{},format=rgba", source(0), scale), w, h)?;
     let colorize = if crate::catalog::has_ffmpeg_filter("pseudocolor") { ",pseudocolor=p=turbo" } else { "" };
     let heat_graph = format!(
-        "[0:v]{s},format=gbrp[a];[1:v]{s},format=gbrp[b];[a][b]blend=all_mode=difference,format=gray,lut=c0='clip(val*8,0,255)'{c},format=rgba",
+        "[0:v]{s},format=gbrp[a];{src}{s},format=gbrp[b];[a][b]blend=all_mode=difference,format=gray,lut=c0='clip(val*8,0,255)'{c},format=rgba",
         s = scale,
+        src = source(1),
         c = colorize
     );
     let heatmap = grab_rgba(ffmpeg, &both, &heat_graph, w, h)?;
@@ -189,7 +198,7 @@ pub fn compare_frame(
     let mut cmd = Command::new(ffmpeg);
     cmd.args(["-hide_banner", "-nostdin", "-nostats"])
         .args(&both)
-        .args(["-filter_complex", &format!("[0:v]{s}[a];[1:v]{s}[b];[a][b]psnr", s = scale)])
+        .args(["-filter_complex", &format!("[0:v]{s}[a];{src}{s}[b];[a][b]psnr", s = scale, src = source(1))])
         .args(["-frames:v", "1", "-f", "null", "-"]);
     crate::hide_console_window(&mut cmd);
     let psnr_db = cmd.output().ok().and_then(|o| {
