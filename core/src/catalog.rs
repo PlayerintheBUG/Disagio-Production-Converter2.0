@@ -256,6 +256,9 @@ pub struct Catalog {
     /// Codec il cui codificatore manca nel ffmpeg installato: restano noti (nomi, preset
     /// salvati), ma non si propongono più.
     missing: HashSet<String>,
+    /// Codec per schede video che questo computer non ha: restano validi (un preset salvato
+    /// altrove li può usare, e ripiega sulla CPU), ma non riempiono gli elenchi.
+    hidden: HashSet<String>,
 }
 
 impl Catalog {
@@ -267,6 +270,11 @@ impl Catalog {
     pub fn set_available_encoders(&mut self, encoders: &HashSet<String>) {
         self.missing =
             self.codecs.iter().filter(|c| !encoders.contains(c.ffmpeg_encoder())).map(|c| c.id.clone()).collect();
+    }
+
+    /// Sceglie quali codec togliere dagli elenchi (vedi `hidden`).
+    pub fn hide(&mut self, ids: impl IntoIterator<Item = String>) {
+        self.hidden = ids.into_iter().collect();
     }
 
     /// `true` se il codec esiste e il ffmpeg installato lo sa usare.
@@ -286,9 +294,9 @@ impl Catalog {
         self.codecs.iter().find(|c| c.id == id)
     }
 
-    /// Codec di un tipo che si possono usare con il ffmpeg installato.
+    /// Codec di un tipo da proporre: ci sono nel ffmpeg installato e servono su questo computer.
     pub fn by_kind(&self, kind: StreamKind) -> Vec<&CodecDef> {
-        self.codecs.iter().filter(|c| c.kind == kind && !self.missing.contains(&c.id)).collect()
+        self.codecs.iter().filter(|c| c.kind == kind && !self.missing.contains(&c.id) && !self.hidden.contains(&c.id)).collect()
     }
 
     pub fn default_for_kind(&self, kind: StreamKind) -> Option<&CodecDef> {
@@ -532,6 +540,50 @@ mod tests {
         }
     }
 
+    /// Un nome sbagliato in un TOML farebbe sparire il codec dagli elenchi senza un errore
+    /// (era successo a DNxHR). Serve un ffmpeg completo, come per gli altri test reali.
+    #[test]
+    fn test_every_cpu_codec_names_a_real_encoder() {
+        let encoders = query_available_ffmpeg_encoders().unwrap();
+        let wrong: Vec<_> = Catalog::load_default(false)
+            .codecs
+            .iter()
+            .filter(|c| c.hw.is_none() && !encoders.contains(c.ffmpeg_encoder()))
+            .map(|c| format!("{} → {}", c.id, c.ffmpeg_encoder()))
+            .collect();
+        assert!(wrong.is_empty(), "codificatori che ffmpeg non conosce: {:?}", wrong);
+    }
+
+    #[test]
+    fn test_dnxhr_presets_encode() {
+        use crate::model::{Job, OutStream};
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src.mkv");
+        let run = |args: &[String]| Command::new("ffmpeg").args(["-v", "error"]).args(args).status().unwrap().success();
+        let make = ["-f", "lavfi", "-i", "testsrc=duration=0.2:size=640x360:rate=10", "-c:v", "ffv1"].map(String::from);
+        assert!(run(&[&make[..], &[src.to_string_lossy().into_owned()]].concat()));
+        let catalog = Catalog::load_default(false);
+        for preset in &catalog.get_codec("dnxhr").unwrap().presets {
+            let out = dir.path().join(format!("{}.mov", preset.id));
+            let mut job = Job::new(&src, &out);
+            let params = preset.values.clone().into_iter().collect();
+            job.output.streams.push(OutStream::new_encode(StreamKind::Video, 0, "dnxhr", params));
+            assert!(run(&crate::builder::CommandBuilder::build(&job, &catalog)), "{}", preset.id);
+            let p = crate::probe::probe_file(&out).unwrap();
+            assert_eq!(p.streams[0].codec_name.as_deref(), Some("dnxhd"), "{}", preset.id);
+        }
+    }
+
+    #[test]
+    fn test_hidden_codecs_leave_the_lists_but_stay_valid() {
+        let mut c = Catalog::load_default(false);
+        c.hide(["hevc_amf".to_string()]);
+        let listed = |c: &Catalog| c.by_kind(StreamKind::Video).iter().any(|d| d.id == "hevc_amf");
+        assert!(!listed(&c) && c.is_available("hevc_amf"));
+        c.hide([]);
+        assert!(listed(&c));
+    }
+
     #[test]
     fn test_encode_synthetic_sample_for_each_codec() {
         let catalog = Catalog::load_default(true);
@@ -545,7 +597,8 @@ mod tests {
             }
             // DNxHD accetta solo risoluzioni/bitrate broadcast fissi (es. 1920x1080):
             // il campione sintetico 160x120 non è valido per lui.
-            if codec.id == "dnxhd" {
+            // DNxHR parte da 256x120 e ha un test suo.
+            if codec.id == "dnxhd" || codec.id == "dnxhr" {
                 continue;
             }
 

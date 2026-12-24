@@ -1,4 +1,5 @@
 id = "dnxhr"
+encoder = "dnxhd"   # in ffmpeg DNxHR è un profilo di dnxhd
 kind = "video"
 label = "DNxHR (Avid)"
 is_default = false

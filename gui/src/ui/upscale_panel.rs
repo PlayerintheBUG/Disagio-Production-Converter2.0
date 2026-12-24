@@ -681,6 +681,10 @@ fn render_output(ui: &mut egui::Ui, app: &mut FfGuiApp, step: u32) {
                 upscale_engines::render_encoder(ui, app);
                 return;
             }
+            let offered: Vec<_> = ENCODERS
+                .iter()
+                .filter(|(c, _)| c.starts_with("lib") || c.rsplit('_').next().is_some_and(|hw| app.offers_gpu(hw)))
+                .collect();
             let opts = &mut app.settings.video2x;
             egui::Grid::new("v2x_enc").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
                 widgets::grid_label(ui, tr("Encoder", "Encoder"));
@@ -689,7 +693,7 @@ fn render_output(ui: &mut egui::Ui, app: &mut FfGuiApp, step: u32) {
                     .selected_text(format!("{}  ·  {}", opts.codec, current_desc))
                     .width(280.0)
                     .show_ui(ui, |ui| {
-                        for (c, d) in ENCODERS {
+                        for (c, d) in offered {
                             ui.selectable_value(&mut opts.codec, c.to_string(), format!("{}  —  {}", c, ffgui_core::i18n::lookup(d)));
                         }
                     });

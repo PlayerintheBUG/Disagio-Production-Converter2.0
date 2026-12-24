@@ -712,8 +712,24 @@ impl FfGuiApp {
                 self.is_detecting_gpu = false;
                 self.rx_gpu_detection = None;
                 self.gpu_detection = Some(res);
+                self.update_codec_lists();
             }
         }
+    }
+
+    /// Toglie dagli elenchi i codec per schede video che questo computer non ha.
+    pub fn update_codec_lists(&mut self) {
+        let hidden: Vec<String> = match &self.gpu_detection {
+            Some(d) if !self.settings.show_all_gpu_codecs => d.unusable().map(String::from).collect(),
+            _ => Vec::new(),
+        };
+        self.catalog.hide(hidden);
+    }
+
+    /// Vale la pena mostrare le opzioni di questo tipo di scheda (`nvenc`, `qsv`, `amf`…)?
+    /// Sì finché il rilevamento non è finito, se funziona, o se si è chiesto di vedere tutto.
+    pub fn offers_gpu(&self, hw: &str) -> bool {
+        self.settings.show_all_gpu_codecs || self.gpu_detection.as_ref().is_none_or(|d| d.has_type(hw))
     }
 
     /// File che i lavori in coda o in corso devono ancora scrivere.
