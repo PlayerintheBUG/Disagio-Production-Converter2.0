@@ -27,6 +27,11 @@ enum Page {
     Upscaling,
 }
 
+/// Apre la finestra sulla sezione GPU (per gli screenshot di prova).
+pub fn open_gpu_page(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new("settings_page"), Page::Gpu));
+}
+
 pub fn render(ctx: &egui::Context, app: &mut FfGuiApp) {
     if !app.show_settings_window {
         return;
@@ -303,7 +308,7 @@ pub fn render(ctx: &egui::Context, app: &mut FfGuiApp) {
                                         {
                                             *modified = true;
                                         }
-                                        if ui
+                                        if (app.offers_gpu("nvenc") || app.settings.gpu_mode == "cuda") && ui
                                             .selectable_value(
                                                 &mut app.settings.gpu_mode,
                                                 "cuda".to_string(),
@@ -313,7 +318,7 @@ pub fn render(ctx: &egui::Context, app: &mut FfGuiApp) {
                                         {
                                             *modified = true;
                                         }
-                                        if ui
+                                        if (app.offers_gpu("qsv") || app.settings.gpu_mode == "qsv") && ui
                                             .selectable_value(
                                                 &mut app.settings.gpu_mode,
                                                 "qsv".to_string(),
@@ -323,7 +328,7 @@ pub fn render(ctx: &egui::Context, app: &mut FfGuiApp) {
                                         {
                                             *modified = true;
                                         }
-                                        if ui
+                                        if (app.offers_gpu("amf") || app.settings.gpu_mode == "amf") && ui
                                             .selectable_value(
                                                 &mut app.settings.gpu_mode,
                                                 "amf".to_string(),
@@ -333,7 +338,7 @@ pub fn render(ctx: &egui::Context, app: &mut FfGuiApp) {
                                         {
                                             *modified = true;
                                         }
-                                        if ui
+                                        if (app.offers_gpu("vaapi") || app.settings.gpu_mode == "vaapi") && ui
                                             .selectable_value(
                                                 &mut app.settings.gpu_mode,
                                                 "vaapi".to_string(),
@@ -343,7 +348,7 @@ pub fn render(ctx: &egui::Context, app: &mut FfGuiApp) {
                                         {
                                             *modified = true;
                                         }
-                                        if ui
+                                        if (app.offers_gpu("vulkan") || app.settings.gpu_mode == "vulkan") && ui
                                             .selectable_value(
                                                 &mut app.settings.gpu_mode,
                                                 "vulkan".to_string(),
@@ -356,8 +361,23 @@ pub fn render(ctx: &egui::Context, app: &mut FfGuiApp) {
                                         }
                                     });
 
+                                    if ui
+                                        .checkbox(
+                                            &mut app.settings.show_all_gpu_codecs,
+                                            tr("Mostra anche i codec per altre schede video", "Also show codecs for other GPUs"),
+                                        )
+                                        .on_hover_text(tr(
+                                            "Di norma si vedono solo quelli che funzionano su questo computer",
+                                            "Normally only the ones that work on this computer are listed",
+                                        ))
+                                        .changed()
+                                    {
+                                        app.update_codec_lists();
+                                        *modified = true;
+                                    }
+
                                     // VAAPI custom device
-                                    ui.horizontal(|ui| {
+                                    if app.offers_gpu("vaapi") { ui.horizontal(|ui| {
                                         ui.label(app.t("settings.vaapi_device"));
                                         let mut dev_str =
                                             app.settings.vaapi_device.clone().unwrap_or_else(
@@ -367,7 +387,7 @@ pub fn render(ctx: &egui::Context, app: &mut FfGuiApp) {
                                             app.settings.vaapi_device = Some(dev_str);
                                             *modified = true;
                                         }
-                                    });
+                                    }); }
 
                                     // Hardware Decoding (-hwaccel)
                                     ui.add_space(4.0);
@@ -398,7 +418,7 @@ pub fn render(ctx: &egui::Context, app: &mut FfGuiApp) {
                                                 {
                                                     *modified = true;
                                                 }
-                                                if ui
+                                                if (app.offers_gpu("nvenc") || app.settings.hwaccel_decode == "cuda") && ui
                                                     .selectable_value(
                                                         &mut app.settings.hwaccel_decode,
                                                         "cuda".to_string(),
@@ -408,7 +428,7 @@ pub fn render(ctx: &egui::Context, app: &mut FfGuiApp) {
                                                 {
                                                     *modified = true;
                                                 }
-                                                if ui
+                                                if (app.offers_gpu("vaapi") || app.settings.hwaccel_decode == "vaapi") && ui
                                                     .selectable_value(
                                                         &mut app.settings.hwaccel_decode,
                                                         "vaapi".to_string(),
@@ -418,7 +438,7 @@ pub fn render(ctx: &egui::Context, app: &mut FfGuiApp) {
                                                 {
                                                     *modified = true;
                                                 }
-                                                if ui
+                                                if (app.offers_gpu("qsv") || app.settings.hwaccel_decode == "qsv") && ui
                                                     .selectable_value(
                                                         &mut app.settings.hwaccel_decode,
                                                         "qsv".to_string(),
@@ -456,7 +476,7 @@ pub fn render(ctx: &egui::Context, app: &mut FfGuiApp) {
                                             RichText::new(app.t("settings.detection_title"))
                                                 .strong(),
                                         );
-                                        for enc in &det.encoders {
+                                        for enc in det.encoders.iter().filter(|e| e.is_available || app.settings.show_all_gpu_codecs) {
                                             let (badge, color) = if enc.is_available {
                                                 (app.t("settings.ok"), widgets::OK)
                                             } else {

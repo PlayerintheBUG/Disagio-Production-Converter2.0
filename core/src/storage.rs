@@ -32,6 +32,9 @@ pub struct AppSettings {
     /// Maximum concurrent conversion jobs
     #[serde(default = "default_parallel_jobs")]
     pub parallel_jobs: usize,
+    /// Mostra negli elenchi anche i codec per schede video che questo computer non ha.
+    #[serde(default)]
+    pub show_all_gpu_codecs: bool,
     /// Whether to automatically fallback to CPU encoding if GPU fails
     #[serde(default = "default_auto_cpu_fallback")]
     pub auto_cpu_fallback: bool,
@@ -125,6 +128,7 @@ impl Default for AppSettings {
             vaapi_device: None,
             hwaccel_decode: default_hwaccel_decode(),
             parallel_jobs: default_parallel_jobs(),
+            show_all_gpu_codecs: false,
             auto_cpu_fallback: default_auto_cpu_fallback(),
             max_gpu_sessions: default_max_gpu_sessions(),
             video_quality: QualityMode::default(),

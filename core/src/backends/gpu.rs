@@ -46,6 +46,16 @@ impl GpuDetectionResult {
             .any(|e| e.id == codec_id && e.is_available)
     }
 
+    /// Codificatori che su questo computer non partono (schede di altre marche).
+    pub fn unusable(&self) -> impl Iterator<Item = &str> {
+        self.encoders.iter().filter(|e| !e.is_available).map(|e| e.id.as_str())
+    }
+
+    /// Almeno un codificatore di questo tipo funziona? `hw` come nei TOML (`nvenc`, `qsv`…).
+    pub fn has_type(&self, hw: &str) -> bool {
+        self.encoders.iter().any(|e| e.is_available && e.id.ends_with(&format!("_{}", hw)))
+    }
+
     pub fn has_any_cuda(&self) -> bool {
         self.encoders
             .iter()
@@ -221,36 +231,36 @@ impl GpuBackend {
         let render_devs = Self::list_render_devices();
         let first_dev_str = render_devs.first().map(|d| d.to_string_lossy().to_string());
 
-        let mut statuses = Vec::new();
-
-        for (id, label, hw) in candidates {
-            let (is_avail, dev) = match hw {
-                GpuHwType::Nvenc | GpuHwType::Qsv | GpuHwType::Amf | GpuHwType::Vulkan => {
-                    let ok = Self::probe_encoder(ffmpeg_bin, id, hw, None);
-                    (ok, None)
-                }
-                GpuHwType::Vaapi => {
-                    let mut working_dev = None;
-                    for dev in &render_devs {
-                        let dev_str = dev.to_string_lossy();
-                        if Self::probe_encoder(ffmpeg_bin, id, hw, Some(&dev_str)) {
-                            working_dev = Some(dev_str.to_string());
-                            break;
-                        }
-                    }
-                    let ok = working_dev.is_some();
-                    (ok, working_dev)
-                }
+        let check = |id: &str, label: &str, hw: GpuHwType| {
+            let device = match hw {
+                GpuHwType::Vaapi => render_devs
+                    .iter()
+                    .map(|d| d.to_string_lossy().to_string())
+                    .find(|d| Self::probe_encoder(ffmpeg_bin, id, hw, Some(d))),
+                _ => None,
             };
-
-            statuses.push(GpuEncoderStatus {
+            GpuEncoderStatus {
                 id: id.to_string(),
                 label: label.to_string(),
                 hw_type: hw,
-                is_available: is_avail,
-                device: dev,
+                is_available: device.is_some() || (hw != GpuHwType::Vaapi && Self::probe_encoder(ffmpeg_bin, id, hw, None)),
+                device,
+            }
+        };
+        // Un filo per tipo di scheda: le prove della stessa scheda restano una dopo l'altra, per
+        // non esaurirne le sessioni, ma nessun tipo aspetta gli altri.
+        let types = [GpuHwType::Nvenc, GpuHwType::Qsv, GpuHwType::Amf, GpuHwType::Vaapi, GpuHwType::Vulkan];
+        let mut statuses: Vec<GpuEncoderStatus> = std::thread::scope(|scope| {
+            let (candidates, check) = (&candidates, &check);
+            let threads = types.map(|t| {
+                scope.spawn(move || {
+                    candidates.iter().filter(|(_, _, hw)| *hw == t).map(|(id, label, hw)| check(id, label, *hw)).collect::<Vec<_>>()
+                })
             });
-        }
+            threads.into_iter().flat_map(|t| t.join().unwrap_or_default()).collect()
+        });
+        // L'ordine dei candidati è quello di preferenza
+        statuses.sort_by_key(|s| candidates.iter().position(|(id, _, _)| *id == s.id));
 
         GpuDetectionResult {
             encoders: statuses,

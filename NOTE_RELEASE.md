@@ -1,3 +1,12 @@
+# DPC 2.0 — prossima versione (non ancora pubblicata)
+
+## 🛠 Correzioni
+- **DNxHR funziona**: il programma lo chiedeva a FFmpeg con il nome sbagliato, e dalla 1.6.1 non compariva più.
+- **Solo i codec della tua scheda video**: quelli per altre marche non compaiono più negli elenchi. Per rivederli: Impostazioni, GPU, «Mostra anche i codec per altre schede video».
+- Il rilevamento della scheda video all'avvio è più rapido.
+
+---
+
 # DPC 2.0 — v1.6.1 (23/12/2026) · correzioni
 
 ## 🛠 Correzioni

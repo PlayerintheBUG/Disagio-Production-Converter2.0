@@ -214,7 +214,10 @@ fn debug_screenshot(ctx: &egui::Context, app: &mut FfGuiApp) {
         if std::env::var("FFGUI_EXPAND").is_ok() {
             app.upscale.expand = true;
         }
-        if std::env::var("FFGUI_SETTINGS").is_ok() {
+        if let Ok(page) = std::env::var("FFGUI_SETTINGS") {
+            if page == "gpu" {
+                ui::settings_dialog::open_gpu_page(ctx);
+            }
             app.show_settings_window = true;
         }
         if let Ok(t) = std::env::var("FFGUI_THEME") {

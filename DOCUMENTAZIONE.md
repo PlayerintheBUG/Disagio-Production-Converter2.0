@@ -181,6 +181,8 @@ then   = { warn = "Il profilo 4444 richiede un formato 4:4:4..." }
 
 **Codec che il ffmpeg installato non ha**: `ffmpeg_status::check` legge i codificatori all'avvio e `Catalog::set_available_encoders` segna i mancanti. Restano nel catalogo (nomi, preset salvati) ma `by_kind` e `is_available` li escludono dagli elenchi, e `validate_job` blocca un lavoro che ne usa uno.
 
+**Codec per altre schede video**: finito il rilevamento, `FfGuiApp::update_codec_lists` passa a `Catalog::hide` gli encoder che non partono. Spariscono dagli elenchi ma restano validi: un preset salvato altrove si carica e ripiega sulla CPU. `AppSettings.show_all_gpu_codecs` li mostra tutti.
+
 **Esempio emblematico** — `hevc_nvenc.toml` implementa il rate control a tre modalità: `rc ∈ {vbr, cbr, constqp}` con `cq` / `b_v` / `qp` ciascuno attivo solo nella propria modalità. Il builder sfrutta questo schema (§5.4).
 
 ---

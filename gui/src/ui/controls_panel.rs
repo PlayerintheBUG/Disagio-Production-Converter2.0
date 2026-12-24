@@ -347,8 +347,10 @@ fn render_video_controls(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                 let (gpu_codecs, cpu_codecs): (Vec<_>, Vec<_>) = video_codecs.into_iter().partition(|c| c.hw.is_some());
 
                 // 1. GPU Encoders - grouped by backend and prioritizing CUDA / NVENC
-                ui.separator();
-                ui.colored_label(Color32::from_rgb(100, 220, 150), RichText::new(tr("⚡ Accelerazione GPU / Hardware", "⚡ GPU / Hardware acceleration")).strong());
+                if !gpu_codecs.is_empty() {
+                    ui.separator();
+                    ui.colored_label(Color32::from_rgb(100, 220, 150), RichText::new(tr("⚡ Accelerazione GPU / Hardware", "⚡ GPU / Hardware acceleration")).strong());
+                }
 
                 let nvenc: Vec<_> = gpu_codecs.iter().filter(|c| c.id.ends_with("_nvenc")).collect();
                 let qsv: Vec<_> = gpu_codecs.iter().filter(|c| c.id.ends_with("_qsv")).collect();
