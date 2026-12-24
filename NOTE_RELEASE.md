@@ -1,4 +1,4 @@
-# DPC 2.0 — prossima versione (non ancora pubblicata)
+# DPC 2.0 — v1.6.2 (24/12/2026) · codec
 
 ## 🛠 Correzioni
 - **DNxHR funziona**: il programma lo chiedeva a FFmpeg con il nome sbagliato, e dalla 1.6.1 non compariva più.
