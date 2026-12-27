@@ -7,7 +7,9 @@
 
 use eframe::egui::{self, RichText};
 use ffgui_core::engines::{self, SourceVideo, UpscaleEngine};
+use ffgui_core::multi::{self, MultiKind, MultiSelection, Selection};
 use ffgui_core::probe::ProbeResult;
+use ffgui_core::queue::{StepKind, UpscaleJob};
 use ffgui_core::runner::{Event, ProcessController};
 use ffgui_core::upscaler::{
     self, Processor, SizeMode, Video2xParams, ENCODERS, LIBPLACEBO_SHADERS,
@@ -71,6 +73,10 @@ pub struct UpscaleState {
     pub expand: bool,
     /// Le opzioni sono cambiate e non ancora salvate su disco.
     pub settings_dirty: bool,
+    /// Selezione multipla di video (cartella o file). None = upscaling singolo.
+    pub multi: Option<MultiSelection>,
+    /// Ricevitore della scansione multipla in corso (thread).
+    pub multi_rx: Option<Receiver<MultiSelection>>,
 }
 
 impl UpscaleState {
@@ -100,6 +106,8 @@ impl UpscaleState {
         self.source_error = None;
         self.output_path = None;
         self.last_done = None;
+        self.multi = None;
+        self.multi_rx = None;
         self.probing = true;
         let (tx, rx) = std::sync::mpsc::channel();
         self.probe_rx = Some(rx);
@@ -107,6 +115,29 @@ impl UpscaleState {
             let res = ffgui_core::probe::probe_file_with_program(&ffprobe, &path)
                 .map_err(|e| e.to_string());
             let _ = tx.send(res);
+        });
+    }
+
+    /// Avvia la scansione multipla di una cartella o di una lista di file.
+    /// Azzera input/probe/video/source/source_error/output_path/last_done
+    /// e il probe_rx in volo.
+    pub fn start_multi_scan(&mut self, what: Selection, ffprobe: PathBuf) {
+        self.input = None;
+        self.source = None;
+        self.probe = None;
+        self.video = None;
+        self.source_error = None;
+        self.output_path = None;
+        self.last_done = None;
+        self.probe_rx = None;
+        self.probing = false;
+        self.multi = None;
+        self.error = None;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.multi_rx = Some(rx);
+        std::thread::spawn(move || {
+            let result = multi::select(&ffprobe, &what, MultiKind::Upscale);
+            let _ = tx.send(result);
         });
     }
 }
@@ -236,11 +267,12 @@ fn render_source(ui: &mut egui::Ui, app: &mut FfGuiApp) {
     widgets::card(ui, |ui| {
         widgets::step_title(ui, 1, tr("Video sorgente", "Source video"));
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
+        let scanning = app.upscale.multi_rx.is_some();
+        ui.horizontal_wrapped(|ui| {
             let busy = app.upscale.running;
             if ui
                 .add_enabled(
-                    !busy,
+                    !busy && !scanning,
                     egui::Button::new(tr("📁 Scegli video…", "📁 Choose video…")),
                 )
                 .clicked()
@@ -259,11 +291,47 @@ fn render_source(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                     app.upscale.set_input(file, ffprobe);
                 }
             }
+            if ui
+                .add_enabled(
+                    !busy && !scanning,
+                    egui::Button::new(tr("🎞 Scegli più video…", "🎞 Choose multiple videos…")),
+                )
+                .clicked()
+            {
+                if let Some(files) = rfd::FileDialog::new()
+                    .add_filter(
+                        "Video",
+                        &[
+                            "mp4", "mkv", "mov", "avi", "webm", "m4v", "ts", "wmv", "flv", "gif",
+                        ],
+                    )
+                    .add_filter(tr("Tutti i file", "All files"), &["*"])
+                    .pick_files()
+                {
+                    if !files.is_empty() {
+                        let ffprobe = app.ffprobe_bin();
+                        app.upscale.start_multi_scan(Selection::Files(files), ffprobe);
+                    }
+                }
+            }
+            if ui
+                .add_enabled(
+                    !busy && !scanning,
+                    egui::Button::new(tr("📂 Scegli cartella…", "📂 Choose folder…")),
+                )
+                .clicked()
+            {
+                if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                    let ffprobe = app.ffprobe_bin();
+                    app.upscale.start_multi_scan(Selection::Folder(folder), ffprobe);
+                }
+            }
             if let Some(path) = app.input_path.clone() {
                 if app.upscale.input.as_ref() != Some(&path)
+                    && app.upscale.multi.is_none()
                     && ui
                         .add_enabled(
-                            !busy,
+                            !busy && !scanning,
                             egui::Button::new(tr("Usa il file aperto", "Use the open file")),
                         )
                         .on_hover_text(path.display().to_string())
@@ -274,6 +342,19 @@ fn render_source(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                 }
             }
         });
+
+        if scanning {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                widgets::hint(ui, tr("Scansione dei video…", "Scanning videos…"));
+            });
+            return;
+        }
+
+        if app.upscale.multi.is_some() {
+            render_upscale_multi_selection(ui, app);
+            return;
+        }
 
         match &app.upscale.input {
             None => widgets::hint(
@@ -324,6 +405,67 @@ fn render_source(ui: &mut egui::Ui, app: &mut FfGuiApp) {
             }
         }
     });
+}
+
+/// Mostra la selezione multipla: numero di video, saltati, elenco e non leggibili.
+/// Ritorna `true` se l'utente ha chiede di togliere la selezione.
+pub fn render_multi_selection(ui: &mut egui::Ui, multi: &MultiSelection, id_salt: &str) -> bool {
+    let mut clear = false;
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(trf!("{} video", "{} videos", multi.files.len())).strong());
+        if multi.skipped > 0 {
+            widgets::hint(
+                ui,
+                &trf!(
+                    "{} saltati perché già elaborati",
+                    "{} skipped, already processed",
+                    multi.skipped
+                ),
+            );
+        }
+        if ui.button(tr("Togli selezione", "Clear selection")).clicked() {
+            clear = true;
+        }
+    });
+    if !multi.files.is_empty() {
+        egui::ScrollArea::vertical()
+            .id_salt(id_salt)
+            .max_height(140.0)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                for (path, _) in &multi.files {
+                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    ui.label(RichText::new(name).monospace().small());
+                }
+            });
+    }
+    if !multi.unreadable.is_empty() {
+        ui.add_space(4.0);
+        let mut msg = tr("Non leggibili:", "Unreadable:").to_string();
+        let shown = multi.unreadable.len().min(5);
+        for (path, reason) in multi.unreadable.iter().take(shown) {
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            msg.push_str(&format!(" {} — {}", name, reason));
+        }
+        let rest = multi.unreadable.len() - shown;
+        if rest > 0 {
+            msg.push_str(&trf!(" … e altri {}", " … and {} more", rest));
+        }
+        widgets::callout(ui, WARN, &msg);
+    }
+    clear
+}
+
+/// Wrapper per la pagina Upscaling: prende la selezione dallo stato e la
+/// rimette se l'utente non l'ha tolta.
+fn render_upscale_multi_selection(ui: &mut egui::Ui, app: &mut FfGuiApp) {
+    let Some(multi) = app.upscale.multi.take() else {
+        return;
+    };
+    let clear = render_multi_selection(ui, &multi, "upscale_multi_list");
+    if !clear {
+        app.upscale.multi = Some(multi);
+    }
 }
 
 fn profile_text(id: &str) -> (&'static str, &'static str) {
@@ -624,53 +766,63 @@ fn render_output(ui: &mut egui::Ui, app: &mut FfGuiApp, step: u32) {
         }
 
         // ---- file di uscita
-        ui.horizontal(|ui| {
-            widgets::grid_label(ui, tr("File:", "File:"));
-            let shown = app.upscale.output_path.clone().or(auto_out.clone());
-            match shown {
-                Some(p) => {
-                    let name = p
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                    ui.label(RichText::new(name).monospace())
-                        .on_hover_text(p.display().to_string());
-                    if app.upscale.output_path.is_none() {
-                        widgets::badge(ui, "auto", super::theme::accent(ui));
-                    }
-                }
-                None => widgets::hint(
-                    ui,
-                    tr("(scegli prima il video)", "(choose the video first)"),
+        if app.upscale.multi.is_some() {
+            widgets::hint(
+                ui,
+                tr(
+                    "Ogni risultato va accanto all'originale (o nella cartella di uscita predefinita, se impostata) con nome automatico.",
+                    "Each result goes next to the original (or in the default output folder, if set) with an automatic name.",
                 ),
-            }
-        });
-        ui.add_enabled_ui(enabled, |ui| {
+            );
+        } else {
             ui.horizontal(|ui| {
-                if ui.button(tr("💾 Salva come…", "💾 Save as…")).clicked() {
-                    let mut dlg =
-                        rfd::FileDialog::new().add_filter("Video", &["mkv", "mp4", "mov"]);
-                    if let Some(p) = &auto_out {
-                        if let Some(dir) = p.parent() {
-                            dlg = dlg.set_directory(dir);
-                        }
-                        if let Some(n) = p.file_name() {
-                            dlg = dlg.set_file_name(n.to_string_lossy());
+                widgets::grid_label(ui, tr("File:", "File:"));
+                let shown = app.upscale.output_path.clone().or(auto_out.clone());
+                match shown {
+                    Some(p) => {
+                        let name = p
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        ui.label(RichText::new(name).monospace())
+                            .on_hover_text(p.display().to_string());
+                        if app.upscale.output_path.is_none() {
+                            widgets::badge(ui, "auto", super::theme::accent(ui));
                         }
                     }
-                    if let Some(file) = dlg.save_file() {
-                        app.upscale.output_path = Some(file);
-                    }
-                }
-                if app.upscale.output_path.is_some()
-                    && ui
-                        .button(tr("Nome automatico", "Automatic name"))
-                        .clicked()
-                {
-                    app.upscale.output_path = None;
+                    None => widgets::hint(
+                        ui,
+                        tr("(scegli prima il video)", "(choose the video first)"),
+                    ),
                 }
             });
-        });
+            ui.add_enabled_ui(enabled, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.button(tr("💾 Salva come…", "💾 Save as…")).clicked() {
+                        let mut dlg =
+                            rfd::FileDialog::new().add_filter("Video", &["mkv", "mp4", "mov"]);
+                        if let Some(p) = &auto_out {
+                            if let Some(dir) = p.parent() {
+                                dlg = dlg.set_directory(dir);
+                            }
+                            if let Some(n) = p.file_name() {
+                                dlg = dlg.set_file_name(n.to_string_lossy());
+                            }
+                        }
+                        if let Some(file) = dlg.save_file() {
+                            app.upscale.output_path = Some(file);
+                        }
+                    }
+                    if app.upscale.output_path.is_some()
+                        && ui
+                            .button(tr("Nome automatico", "Automatic name"))
+                            .clicked()
+                    {
+                        app.upscale.output_path = None;
+                    }
+                });
+            });
+        }
 
         ui.add_space(4.0);
         ui.separator();
@@ -843,7 +995,9 @@ fn render_run(ui: &mut egui::Ui, app: &mut FfGuiApp) {
         }
     };
     let command = current_command(app);
-    if app.upscale.input.is_none() {
+    let multi_count = app.upscale.multi.as_ref().map(|m| m.files.len()).unwrap_or(0);
+    let has_multi = app.upscale.multi.is_some();
+    if !has_multi && app.upscale.input.is_none() {
         problems.insert(
             0,
             tr("Scegli il video sorgente (passaggio 1).",
@@ -854,6 +1008,17 @@ fn render_run(ui: &mut egui::Ui, app: &mut FfGuiApp) {
     }
     if let (Some(_), Some(e)) = (&app.upscale.input, &app.upscale.source_error) {
         problems.push(format!("{}: {}", tr("Il video non si può leggere", "The video cannot be read"), e));
+    }
+    // Se un Upscale della coda è in corso, non si avvia un upscaling singolo.
+    let queue_upscale_running = app.running_tasks.iter().any(|t| t.exclusive == Some(ffgui_core::queue::Exclusive::Upscale));
+    if !has_multi && queue_upscale_running {
+        problems.push(tr(
+            "È in corso un upscaling della coda: aspetta che finisca.",
+            "An upscaling from the queue is running: wait for it to finish.",
+        ).to_string());
+    }
+    if has_multi && multi_count == 0 {
+        problems.push(tr("Nessun video valido nella selezione.", "No valid videos in the selection.").to_string());
     }
 
     widgets::card(ui, |ui| {
@@ -895,14 +1060,28 @@ fn render_run(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                 ui.add_space(2.0);
             }
             ui.horizontal(|ui| {
-                if widgets::primary_button(
-                    ui,
-                    tr("▶ Avvia upscaling", "▶ Start upscaling"),
-                    problems.is_empty(),
-                )
-                .clicked()
-                {
-                    start(app);
+                let (label, enabled, action) = if has_multi {
+                    (
+                        trf!("▶ Avvia upscaling di {} video", "▶ Start upscaling of {} videos", multi_count),
+                        problems.is_empty() && multi_count > 0,
+                        start_multi as fn(&mut FfGuiApp),
+                    )
+                } else {
+                    (
+                        tr("▶ Avvia upscaling", "▶ Start upscaling").to_string(),
+                        problems.is_empty(),
+                        start as fn(&mut FfGuiApp),
+                    )
+                };
+                if widgets::primary_button(ui, &label, enabled).clicked() {
+                    action(app);
+                }
+                let queue_n = app.queue.items.len();
+                if queue_n > 0 {
+                    let lbl = trf!("Coda ({})", "Queue ({})", queue_n);
+                    if ui.add(egui::Button::new(lbl).selected(app.show_log_panel)).clicked() {
+                        app.show_log_panel = !app.show_log_panel;
+                    }
                 }
                 if let Some(done) = app.upscale.last_done.clone() {
                     if ui
@@ -1015,14 +1194,9 @@ fn command_line(p: &Video2xParams) -> String {
         .join(" ")
 }
 
-/// Nome automatico: `<nome>_<suffisso>.<ext>` nella cartella di output
-/// predefinita o accanto al sorgente. Se il file c'è già aggiunge un numero:
-/// un nome scelto dal programma non deve sovrascrivere un risultato precedente.
-pub fn auto_output(app: &FfGuiApp) -> Option<PathBuf> {
-    if app.upscale.running {
-        return app.upscale.output_used.clone();
-    }
-    let input = app.upscale.input.as_ref()?;
+/// Nome automatico per un input: `<nome>_<suffisso>.<ext>` nella cartella di
+/// output predefinita o accanto al sorgente (senza controllo dei duplicati).
+fn auto_output_for(app: &FfGuiApp, input: &Path) -> PathBuf {
     let o = &app.settings.video2x;
     let stem = input
         .file_stem()
@@ -1046,7 +1220,19 @@ pub fn auto_output(app: &FfGuiApp) -> Option<PathBuf> {
         .default_output_dir
         .clone()
         .unwrap_or_else(|| input.parent().unwrap_or(Path::new(".")).to_path_buf());
-    Some(app.free_output(&dir.join(format!("{}_{}.{}", stem, suffix, ext))))
+    dir.join(format!("{}_{}.{}", stem, suffix, ext))
+}
+
+/// Nome automatico: `<nome>_<suffisso>.<ext>` nella cartella di output
+/// predefinita o accanto al sorgente. Se il file c'è già aggiunge un numero:
+/// un nome scelto dal programma non deve sovrascrivere un risultato precedente.
+pub fn auto_output(app: &FfGuiApp) -> Option<PathBuf> {
+    if app.upscale.running {
+        return app.upscale.output_used.clone();
+    }
+    let input = app.upscale.input.as_ref()?;
+    let wanted = auto_output_for(app, input);
+    Some(app.free_output(&wanted))
 }
 
 fn current_params(app: &FfGuiApp) -> Option<Video2xParams> {
@@ -1116,12 +1302,65 @@ pub fn start(app: &mut FfGuiApp) {
     }
 }
 
+/// Avvia l'upscaling multiplo: un lavoro per file nella coda comune.
+pub fn start_multi(app: &mut FfGuiApp) {
+    flush_settings(app);
+    let Some(multi) = app.upscale.multi.take() else {
+        return;
+    };
+    let options = app.settings.upscale.clone();
+    let video2x = app.settings.video2x.clone();
+    let video2x_binary = binary(app);
+    let codec = upscale_engines::resolved_codec(app);
+
+    for (input, probe) in &multi.files {
+        let output = app.free_output(&auto_output_for(app, input));
+        let job = UpscaleJob {
+            input: input.clone(),
+            output,
+            probe: probe.clone(),
+            options: options.clone(),
+            codec: codec.clone(),
+            video2x: video2x.clone(),
+            video2x_binary: video2x_binary.clone(),
+        };
+        let name = input.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        app.queue.push_with_duration(
+            format!("Upscaling: {}", name),
+            StepKind::Upscale(Box::new(job)),
+            probe.duration_s,
+        );
+    }
+    // Segnala i file non leggibili nel log.
+    for (path, reason) in &multi.unreadable {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        app.logs.push((trf!("Non leggibile: {} — {}", "Unreadable: {} — {}", name, reason), true));
+    }
+    let count = multi.files.len();
+    app.show_log_panel = true;
+    app.dock_tab = crate::app::DockTab::Queue;
+    app.set_toast(trf!(
+        "Aggiunti {} upscaling alla coda",
+        "Added {} upscalings to the queue",
+        count
+    ));
+    app.start_queue();
+}
+
 /// Drena gli eventi del motore e del probe. PUBBLICA e chiamata da `update()`
 /// a ogni frame, NON solo quando la tab è attiva: altrimenti con
 /// un'elaborazione in background i canali mpsc crescono illimitati e lo stato
 /// mostrato resta congelato.
 pub fn poll_events(ctx: &egui::Context, app: &mut FfGuiApp) {
     upscale_engines::poll(ctx, app);
+    // ---- scansione multipla (anche se la pagina non è attiva)
+    if let Some(rx) = &app.upscale.multi_rx {
+        if let Ok(result) = rx.try_recv() {
+            app.upscale.multi = Some(result);
+            app.upscale.multi_rx = None;
+            ctx.request_repaint();
+        }
+    }
     // ---- probe del sorgente
     if let Some(rx) = &app.upscale.probe_rx {
         if let Ok(res) = rx.try_recv() {

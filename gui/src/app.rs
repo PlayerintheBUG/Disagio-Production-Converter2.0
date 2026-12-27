@@ -12,7 +12,7 @@ use ffgui_core::i18n::tr;
 use ffgui_core::model::{CodecConfig, Job, OutStream, StreamKind};
 use ffgui_core::naming;
 use ffgui_core::probe::{MediaStream, ProbeResult};
-use ffgui_core::queue::{JobQueue, StepKind, StepStatus, TranscribeJob};
+use ffgui_core::queue::{Exclusive, JobQueue, StepKind, StepStatus, TranscribeJob};
 use ffgui_core::runner::{Event, ProcessController, Runner};
 use ffgui_core::storage::{AppSettings, Storage, UserPreset};
 use ffgui_core::trf;
@@ -161,6 +161,28 @@ pub struct SubtitleOptions {
     pub selected_audio_track: usize,
 }
 
+/// Sorgente di un lavoro sottotitoli accodato: un video e le sue tracce.
+/// Usata da [`FfGuiApp::enqueue_subtitles`] per il file singolo e per il multi.
+pub struct SubtitleSource {
+    pub input: PathBuf,
+    /// Uscita video (mux/burn); ignorata in TranscribeOnly.
+    pub output: PathBuf,
+    /// .srt esterno: salta la trascrizione Whisper.
+    pub custom_srt: Option<PathBuf>,
+    /// Dove Whisper salva l'SRT, solo per TranscribeOnly.
+    pub srt_output: Option<PathBuf>,
+    pub overwrite: bool,
+    pub duration_s: Option<f64>,
+    pub start_time: Option<f64>,
+    pub duration: Option<f64>,
+    /// MediaStream.index della prima traccia video non copertina.
+    pub video_index: usize,
+    /// MediaStream.index della traccia audio scelta (copia nel burn).
+    pub audio_index: usize,
+    /// Indice 0-based tra le tracce audio (per `-map 0:a:N` in estrazione).
+    pub audio_track: usize,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SubtitleMode {
     ExtractAndTranscribeTrack,
@@ -192,6 +214,8 @@ pub struct RunningTask {
     /// Sostituisci il file finale se c'è già (chiesto dall'utente).
     pub overwrite: bool,
     pub uses_gpu: bool,
+    /// Gruppo di lavori mutuamente esclusivi (es. upscaling).
+    pub exclusive: Option<Exclusive>,
     pub progress: f64,
     pub speed: Option<f64>,
     pub fps: Option<f64>,
@@ -221,6 +245,10 @@ pub struct FfGuiApp {
     pub subtitle_options: SubtitleOptions,
     pub whisper_env_ready: Arc<AtomicBool>,
     pub is_whisper_setup_running: bool,
+    /// Selezione multipla di video per i sottotitoli. None = lavoro singolo.
+    pub subs_multi: Option<ffgui_core::multi::MultiSelection>,
+    /// Ricevitore della scansione multipla dei sottotitoli (thread).
+    pub subs_multi_rx: Option<Receiver<ffgui_core::multi::MultiSelection>>,
 
     // Async probe
     pub is_probing: bool,
@@ -380,6 +408,8 @@ impl FfGuiApp {
             subtitle_options: SubtitleOptions { model: settings_model, ..Default::default() },
             whisper_env_ready,
             is_whisper_setup_running: false,
+            subs_multi: None,
+            subs_multi_rx: None,
             is_probing: false,
             rx_probe: None,
             current_part_file: None,
@@ -735,7 +765,9 @@ impl FfGuiApp {
     /// File che i lavori in coda o in corso devono ancora scrivere.
     pub fn pending_outputs(&self) -> impl Iterator<Item = &Path> {
         let running = self.running_tasks.iter().filter_map(|t| t.part_file.as_ref().map(|(_, f)| f.as_path()));
-        self.queue.pending_outputs().chain(running)
+        // L'upscaling singolo dalla sua pagina ha un output in uso.
+        let single = self.upscale.running.then_some(self.upscale.output_used.as_deref()).flatten();
+        self.queue.pending_outputs().chain(running).chain(single)
     }
 
     /// `path`, o il primo nome libero se quel file c'è già o sta per essere scritto.
@@ -932,14 +964,22 @@ impl FfGuiApp {
         args
     }
 
+    /// Calcola il nome del file provvisorio `.part` per un output definitivo:
+    /// stessa cartella, `<stem>.part.<ext>`.
+    pub fn part_name_for(final_path: &Path) -> (PathBuf, PathBuf) {
+        let parent = final_path.parent().unwrap_or_else(|| Path::new("."));
+        let stem = final_path.file_stem().and_then(|s| s.to_str()).unwrap_or("output");
+        let ext = final_path.extension().and_then(|s| s.to_str()).unwrap_or("mkv");
+        let part = parent.join(format!("{}.part.{}", stem, ext));
+        (part, final_path.to_path_buf())
+    }
+
     /// Prepares atomic .part output path, creating parent directory on disk (A1).
     pub fn prepare_output_part(job: &mut Job) -> std::io::Result<(PathBuf, PathBuf)> {
         let final_path = job.output.path.clone();
         let parent = final_path.parent().unwrap_or_else(|| Path::new("."));
         std::fs::create_dir_all(parent)?;
-        let stem = final_path.file_stem().and_then(|s| s.to_str()).unwrap_or("output");
-        let ext = final_path.extension().and_then(|s| s.to_str()).unwrap_or("mkv");
-        let part = parent.join(format!("{}.part.{}", stem, ext));
+        let (part, final_path) = Self::part_name_for(&final_path);
         job.output.path = part.clone();
         Ok((part, final_path))
     }
@@ -1013,6 +1053,7 @@ impl FfGuiApp {
                     part_file: Some((part_path, final_dest)),
                     overwrite: job.output.overwrite,
                     uses_gpu,
+                    exclusive: None,
                     progress: 0.0,
                     speed: None,
                     fps: None,
@@ -1084,6 +1125,7 @@ impl FfGuiApp {
                     part_file: Some((part_path, final_dest)),
                     overwrite: true, // la prova precedente non serve più
                     uses_gpu,
+                    exclusive: None,
                     progress: 0.0,
                     speed: None,
                     fps: None,
@@ -1151,12 +1193,13 @@ impl FfGuiApp {
 
     /// Prepares and starts an individual queue item as a RunningTask
     fn spawn_queue_item(&mut self, item_id: usize) -> Result<RunningTask, String> {
-        let (step, desc, item_duration_s) = {
+        let (step, desc, item_duration_s, is_mux) = {
             let Some(item) = self.queue.find_mut(item_id) else {
                 return Err(tr("Elemento non trovato", "Item not found").to_string());
             };
             item.status = StepStatus::Running;
-            (item.step.clone(), item.description.clone(), item.duration_s)
+            // L'unico FfmpegArgs che dipende da un altro lavoro è l'inserimento dei sottotitoli.
+            (item.step.clone(), item.description.clone(), item.duration_s, item.depends_on.is_some())
         };
 
         match step {
@@ -1186,6 +1229,7 @@ impl FfGuiApp {
                     part_file: Some((part_path, final_dest)),
                     overwrite: job.output.overwrite,
                     uses_gpu,
+                    exclusive: None,
                     progress: 0.0,
                     speed: None,
                     fps: None,
@@ -1202,13 +1246,20 @@ impl FfGuiApp {
                     part_file: None,
                     overwrite: false,
                     uses_gpu: false,
+                    exclusive: Some(Exclusive::Whisper),
                     progress: 0.0,
                     speed: None,
                     fps: None,
                 })
             }
-            StepKind::FfmpegArgs { args, duration_s } => {
+            StepKind::FfmpegArgs { mut args, duration_s } => {
                 let dur = item_duration_s.or(duration_s);
+                // Si scrive su un file provvisorio: un errore non lascia un video rotto col nome giusto.
+                let part_file = args.last_mut().filter(|_| is_mux).map(|out| {
+                    let (part, final_dest) = Self::part_name_for(Path::new(out.as_str()));
+                    *out = part.to_string_lossy().into_owned();
+                    (part, final_dest)
+                });
                 let cmd_str = format!("$ {} {}", self.ffmpeg_bin().display(), args.join(" "));
                 let (ctrl, rx) = Runner::start_ffmpeg_with_program(&self.ffmpeg_bin(), args, dur)
                     .map_err(|e| e.to_string())?;
@@ -1220,9 +1271,10 @@ impl FfGuiApp {
                     desc,
                     controller: ctrl,
                     rx,
-                    part_file: None,
-                    overwrite: false,
+                    part_file,
+                    overwrite: true, // il nome libero, o il consenso, è già deciso accodando
                     uses_gpu: false,
+                    exclusive: None,
                     progress: 0.0,
                     speed: None,
                     fps: None,
@@ -1265,6 +1317,7 @@ impl FfGuiApp {
                     part_file: Some((part_path, final_dest)),
                     overwrite: burn_job.output.overwrite,
                     uses_gpu,
+                    exclusive: None,
                     progress: 0.0,
                     speed: None,
                     fps: None,
@@ -1533,6 +1586,35 @@ impl FfGuiApp {
                     part_file: Some((part_path, final_dest)),
                     overwrite,
                     uses_gpu,
+                    exclusive: None,
+                    progress: 0.0,
+                    speed: None,
+                    fps: None,
+                })
+            }
+            StepKind::Upscale(upscale_job) => {
+                let final_dest = upscale_job.output.clone();
+                let parent = final_dest.parent().unwrap_or_else(|| Path::new("."));
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| trf!("Errore creazione cartella destinazione: {}", "Error creating destination folder: {}", e))?;
+                let (part_path, final_dest) = Self::part_name_for(&final_dest);
+                let ffmpeg = self.ffmpeg_bin();
+                let worker = std::env::current_exe()
+                    .map_err(|e| trf!("percorso del programma: {}", "program path: {}", e))?;
+                let (ctrl, rx) = upscale_job.start(&ffmpeg, &part_path, &worker)?;
+                self.logs.push((
+                    format!("[#{}] Upscaling: {} -> {}", item_id, upscale_job.input.display(), final_dest.display()),
+                    false,
+                ));
+                Ok(RunningTask {
+                    item_id: Some(item_id),
+                    desc,
+                    controller: ctrl,
+                    rx,
+                    part_file: Some((part_path, final_dest)),
+                    overwrite: false,
+                    uses_gpu: true,
+                    exclusive: Some(Exclusive::Upscale),
                     progress: 0.0,
                     speed: None,
                     fps: None,
@@ -1551,7 +1633,17 @@ impl FfGuiApp {
         let max_gpu = self.settings.max_gpu_sessions.max(1);
 
         while self.running_tasks.len() < max_parallel {
-            let Some(next_id) = self.queue.next_runnable_id() else {
+            // Gruppi già in esecuzione: un lavoro dello stesso gruppo aspetta,
+            // senza fermare i lavori dietro di lui.
+            let running_exclusive: Vec<Exclusive> = self.running_tasks.iter().filter_map(|t| t.exclusive).collect();
+            // Un Upscale aspetta anche se l'upscaling singolo è in corso dalla sua pagina.
+            let single_upscale_running = self.upscale.running;
+            let next_id = self.queue.next_runnable_where(|step| match step.exclusive() {
+                Some(Exclusive::Upscale) => !running_exclusive.contains(&Exclusive::Upscale) && !single_upscale_running,
+                Some(group) => !running_exclusive.contains(&group),
+                None => true,
+            });
+            let Some(next_id) = next_id else {
                 break;
             };
 
@@ -1575,6 +1667,8 @@ impl FfGuiApp {
                             self.catalog.get_codec(&v.codec_id).map(|c| c.hw.is_some()).unwrap_or(false)
                         }).unwrap_or(false)
                     }
+                    // L'upscaling usa la GPU (nessun ripiego CPU).
+                    StepKind::Upscale(_) => true,
                     _ => false,
                 }
             }).unwrap_or(false);
@@ -1609,6 +1703,8 @@ impl FfGuiApp {
             }
         }
 
+        // La coda NON deve spegnersi mentre aspetta: la condizione finale usa
+        // next_runnable_id senza filtro.
         if self.running_tasks.is_empty() && (!self.queue.has_pending() || self.queue.next_runnable_id().is_none()) {
             self.is_queue_running = false;
             self.is_running = false;
@@ -1626,16 +1722,15 @@ impl FfGuiApp {
             return;
         }
 
-        let Some(input_path) = self.input_path.as_ref() else {
+        let Some(input_path) = self.input_path.clone() else {
             self.set_toast(tr("Seleziona prima un file video/audio di input", "Select a video or audio file first"));
             return;
         };
 
-        let (Some(wanted_output), Some(output_path)) = (self.output_path.as_ref(), self.final_output()) else {
+        let (Some(wanted_output), Some(output_path)) = (self.output_path.clone(), self.final_output()) else {
             self.set_toast(tr("Seleziona una destinazione di salvataggio", "Select a save destination"));
             return;
         };
-        let output_path = &output_path;
 
         // Bug 3.1: Check if audio stream exists in input file
         if self.subtitle_options.custom_sub_file.is_none() {
@@ -1651,15 +1746,53 @@ impl FfGuiApp {
             }
         }
 
-        let duration_s = self
-            .duration
-            .or_else(|| self.probe_result.as_ref().and_then(|p| p.duration_s));
+        if self.subtitle_options.custom_sub_file.is_none()
+            && !self.whisper_env_ready.load(Ordering::SeqCst)
+        {
+            self.set_toast(tr("L'ambiente Whisper non è pronto. Clicca su 'Installa ambiente Whisper'!", "The Whisper environment is not ready. Click 'Install Whisper environment'!"));
+            return;
+        }
 
+        // Le tracce da tenere sono quelle attive nella pagina Converti.
+        let enabled_track = |kind: StreamKind| {
+            self.stream_controls.iter().find(|c| c.kind == kind && c.enabled).map(|c| c.source_index).unwrap_or(0)
+        };
+        let video_index = enabled_track(StreamKind::Video);
+        let audio_index = enabled_track(StreamKind::Audio);
+        let audio_track = self.subtitle_options.selected_audio_track;
+
+        let overwrite = self.overwrite_ok.as_ref() == Some(&output_path);
+        let src = SubtitleSource {
+            input: input_path,
+            output: output_path,
+            custom_srt: self.subtitle_options.custom_sub_file.clone(),
+            srt_output: (self.subtitle_options.mode == SubtitleMode::TranscribeOnly)
+                .then(|| self.free_output(&wanted_output.with_extension("srt"))),
+            overwrite,
+            duration_s: self.duration.or_else(|| self.probe_result.as_ref().and_then(|p| p.duration_s)),
+            start_time: self.start_time,
+            duration: self.duration,
+            video_index,
+            audio_index,
+            audio_track,
+        };
+        self.enqueue_subtitles(src);
+
+        self.overwrite_ok = None;
+        self.set_toast(tr("Pipeline sottotitoli accodata ed avviata!", "Subtitle pipeline queued and started!"));
+        self.start_queue();
+    }
+
+    /// Accoda i tre passaggi (estrazione audio, trascrizione, mux/burn) di un
+    /// lavoro sottotitoli. La coda può essere già in esecuzione.
+    fn enqueue_subtitles(&mut self, src: SubtitleSource) {
         let lang_opt = if self.subtitle_options.language == "auto" || self.subtitle_options.language.trim().is_empty() {
             None
         } else {
             Some(self.subtitle_options.language.trim().to_string())
         };
+        let mode = self.subtitle_options.mode;
+        let name = src.input.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
 
         // Bug 3.7: Generate unique pipeline ID for temporary files
         let pipeline_id = format!(
@@ -1673,33 +1806,27 @@ impl FfGuiApp {
 
         let mut transcribe_id: Option<usize> = None;
 
-        let srt_output = if let Some(ref custom_sub) = self.subtitle_options.custom_sub_file {
+        let srt_output = if let Some(ref custom_sub) = src.custom_srt {
             custom_sub.clone()
         } else {
-            if !self.whisper_env_ready.load(Ordering::SeqCst) {
-                self.set_toast(tr("L'ambiente Whisper non è pronto. Clicca su 'Installa ambiente Whisper'!", "The Whisper environment is not ready. Click 'Install Whisper environment'!"));
-                return;
-            }
-
             let _ = Storage::ensure_dirs();
             let cache_dir = Storage::cache_dir();
             let temp_wav = cache_dir.join(format!("sub_audio_{}.wav", pipeline_id));
 
-            let srt_out = match self.subtitle_options.mode {
-                SubtitleMode::TranscribeOnly => self.free_output(&wanted_output.with_extension("srt")),
+            let srt_out = match mode {
+                SubtitleMode::TranscribeOnly => src.srt_output.clone().unwrap_or_else(|| cache_dir.join(format!("sub_transcribed_{}.srt", pipeline_id))),
                 _ => cache_dir.join(format!("sub_transcribed_{}.srt", pipeline_id)),
             };
 
             // Step 1: Extract Audio (Bug 3.1: pass selected_audio_track)
-            let audio_track = self.subtitle_options.selected_audio_track;
-            let extract_args = FfmpegBackend::build_extract_audio_args(input_path, &temp_wav, audio_track);
+            let extract_args = FfmpegBackend::build_extract_audio_args(&src.input, &temp_wav, src.audio_track);
             let extract_id = self.queue.push_with_duration(
-                trf!("1. Estrazione audio #{} per Whisper ({})", "1. Audio extraction #{} for Whisper ({})", audio_track, input_path.file_name().unwrap_or_default().to_string_lossy()),
+                trf!("1. Estrazione audio #{} per Whisper ({})", "1. Audio extraction #{} for Whisper ({})", src.audio_track, name),
                 StepKind::FfmpegArgs {
                     args: extract_args,
-                    duration_s,
+                    duration_s: src.duration_s,
                 },
-                duration_s,
+                src.duration_s,
             );
 
             // Step 2: Transcribe
@@ -1713,9 +1840,9 @@ impl FfGuiApp {
                 vad_filter: self.subtitle_options.vad_filter,
             };
             transcribe_id = Some(self.queue.push_dependent(
-                trf!("2. Trascrizione Whisper ({})", "2. Whisper transcription ({})", self.subtitle_options.model),
+                trf!("2. Trascrizione Whisper ({}) — {}", "2. Whisper transcription ({}) — {}", self.subtitle_options.model, name),
                 StepKind::Transcribe(transcribe_job),
-                duration_s,
+                src.duration_s,
                 extract_id,
             ));
 
@@ -1723,70 +1850,59 @@ impl FfGuiApp {
         };
 
         // Step 3: Mux or Burn
-        match self.subtitle_options.mode {
+        match mode {
             SubtitleMode::ExtractAndTranscribeTrack => {
                 let mux_args = FfmpegBackend::build_mux_subtitles_args(
-                    input_path,
+                    &src.input,
                     &srt_output,
-                    output_path,
+                    &src.output,
                     lang_opt.as_deref(),
                     true,
                 );
                 let mux_step = StepKind::FfmpegArgs {
                     args: mux_args,
-                    duration_s,
+                    duration_s: src.duration_s,
                 };
+                let desc = trf!("3. Mux sottotitoli in {:?}", "3. Mux subtitles into {:?}", src.output.file_name().unwrap_or_default());
                 match transcribe_id {
                     Some(dep) => {
-                        self.queue.push_dependent(
-                            trf!("3. Mux sottotitoli in {:?}", "3. Mux subtitles into {:?}", output_path.file_name().unwrap_or_default()),
-                            mux_step,
-                            duration_s,
-                            dep,
-                        );
+                        self.queue.push_dependent(desc, mux_step, src.duration_s, dep);
                     }
                     None => {
-                        self.queue.push_with_duration(
-                            trf!("3. Mux sottotitoli in {:?}", "3. Mux subtitles into {:?}", output_path.file_name().unwrap_or_default()),
-                            mux_step,
-                            duration_s,
-                        );
+                        self.queue.push_with_duration(desc, mux_step, src.duration_s);
                     }
                 }
             }
             SubtitleMode::BurnIntoVideo => {
-                let mut burn_job = Job::new(input_path, output_path);
-                burn_job.output.overwrite = self.overwrite_ok.as_ref() == Some(output_path);
-                burn_job.input.start_time = self.start_time;
-                burn_job.input.duration = self.duration;
+                let mut burn_job = Job::new(&src.input, &src.output);
+                burn_job.output.overwrite = src.overwrite;
+                burn_job.input.start_time = src.start_time;
+                burn_job.input.duration = src.duration;
 
-                // Find the current video stream's codec (don't force libx264 if user set a different one, and avoid "copy")
-                let video_codec = self.stream_controls.iter()
-                    .find(|c| c.kind == StreamKind::Video && c.enabled)
-                    .map(|c| {
-                        if c.codec_id == "copy" {
-                            self.catalog.default_for_kind(StreamKind::Video)
-                                .map(|d| d.id.clone())
-                                .unwrap_or_else(|| "libx264".to_string())
-                        } else {
-                            c.codec_id.clone()
-                        }
-                    })
-                    .unwrap_or_else(|| "libx264".to_string());
+                // Codec della modalità "impressi": quello scelto nella pagina
+                // Converti se c'è un file aperto, altrimenti il predefinito.
+                let video_codec = if self.input_path.is_some() {
+                    self.stream_controls.iter()
+                        .find(|c| c.kind == StreamKind::Video && c.enabled)
+                        .map(|c| {
+                            if c.codec_id == "copy" {
+                                self.catalog.default_for_kind(StreamKind::Video)
+                                    .map(|d| d.id.clone())
+                                    .unwrap_or_else(|| "libx264".to_string())
+                            } else {
+                                c.codec_id.clone()
+                            }
+                        })
+                        .unwrap_or_else(|| "libx264".to_string())
+                } else {
+                    self.catalog.default_for_kind(StreamKind::Video)
+                        .map(|d| d.id.clone())
+                        .unwrap_or_else(|| "libx264".to_string())
+                };
 
-                let video_src = self.stream_controls.iter()
-                    .find(|c| c.kind == StreamKind::Video && c.enabled)
-                    .map(|c| c.source_index)
-                    .unwrap_or(0);
-
-                let audio_src = self.stream_controls.iter()
-                    .find(|c| c.kind == StreamKind::Audio && c.enabled)
-                    .map(|c| c.source_index)
-                    .unwrap_or(0);
-
-                let v_stream = OutStream::new_encode(StreamKind::Video, video_src, &video_codec, HashMap::new());
+                let v_stream = OutStream::new_encode(StreamKind::Video, src.video_index, &video_codec, HashMap::new());
                 burn_job.output.streams.push(v_stream);
-                burn_job.output.streams.push(OutStream::new_copy(StreamKind::Audio, audio_src));
+                burn_job.output.streams.push(OutStream::new_copy(StreamKind::Audio, src.audio_index));
 
                 // Bug 3.2 & 3.7: Queue BurnSubtitles step for execution-time safe copy
                 let burn_step = StepKind::BurnSubtitles {
@@ -1794,30 +1910,145 @@ impl FfGuiApp {
                     srt: srt_output,
                     pipeline_id,
                 };
+                let desc = trf!("3. Codifica video con sottotitoli impressi in {:?}", "3. Video encoding with burned-in subtitles into {:?}", src.output.file_name().unwrap_or_default());
                 match transcribe_id {
                     Some(dep) => {
-                        self.queue.push_dependent(
-                            trf!("3. Codifica video con sottotitoli impressi in {:?}", "3. Video encoding with burned-in subtitles into {:?}", output_path.file_name().unwrap_or_default()),
-                            burn_step,
-                            duration_s,
-                            dep,
-                        );
+                        self.queue.push_dependent(desc, burn_step, src.duration_s, dep);
                     }
                     None => {
-                        self.queue.push_with_duration(
-                            trf!("3. Codifica video con sottotitoli impressi in {:?}", "3. Video encoding with burned-in subtitles into {:?}", output_path.file_name().unwrap_or_default()),
-                            burn_step,
-                            duration_s,
-                        );
+                        self.queue.push_with_duration(desc, burn_step, src.duration_s);
                     }
                 }
             }
             SubtitleMode::TranscribeOnly => {}
         }
+    }
 
-        self.overwrite_ok = None;
-        self.set_toast(tr("Pipeline sottotitoli accodata ed avviata!", "Subtitle pipeline queued and started!"));
-        self.start_queue();
+    /// Avvia la scansione multipla di una cartella o di una lista di file
+    /// per i sottotitoli. Azzera la selezione precedente.
+    pub fn start_subs_multi_scan(&mut self, what: ffgui_core::multi::Selection) {
+        self.subs_multi = None;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.subs_multi_rx = Some(rx);
+        let ffprobe = self.ffprobe_bin();
+        thread::spawn(move || {
+            let result = ffgui_core::multi::select(&ffprobe, &what, ffgui_core::multi::MultiKind::Subtitles);
+            let _ = tx.send(result);
+        });
+    }
+
+    /// Raccoglie il risultato della scansione multipla, se è pronto.
+    pub fn poll_subs_multi(&mut self, ctx: &eframe::egui::Context) {
+        if let Some(rx) = &self.subs_multi_rx {
+            if let Ok(result) = rx.try_recv() {
+                self.subs_multi = Some(result);
+                self.subs_multi_rx = None;
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    /// Avvia i lavori sottotitoli per tutti i video della selezione multipla.
+    /// Un video senza la traccia audio scelta viene saltato, non blocca gli altri.
+    pub fn start_subtitles_multi(&mut self) {
+        let Some(multi) = self.subs_multi.take() else {
+            return;
+        };
+        let mode = self.subtitle_options.mode;
+        let audio_track = self.subtitle_options.selected_audio_track;
+
+        let default_dir = self.settings.default_output_dir.clone();
+        let mut queued = 0usize;
+        let mut skipped = 0usize;
+
+        for (input, probe) in &multi.files {
+            let name = input.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+
+            // La n-esima traccia audio deve esistere in questo file.
+            let audio_streams = probe.audio_streams();
+            let Some(audio_stream) = audio_streams.get(audio_track) else {
+                self.logs.push((
+                    trf!("{}: manca la traccia audio {}", "{}: missing audio track {}", name, audio_track + 1),
+                    true,
+                ));
+                skipped += 1;
+                continue;
+            };
+            let audio_index = audio_stream.index;
+            let video_index = probe
+                .video_streams()
+                .into_iter()
+                .find(|s| !s.is_attached_pic)
+                .map(|s| s.index)
+                .unwrap_or(0);
+
+            let dir = default_dir
+                .clone()
+                .or_else(|| input.parent().map(|p| p.to_path_buf()))
+                .unwrap_or_else(|| PathBuf::from("."));
+            let wanted = subs_multi_output_path(&dir, input, mode);
+            // Un file alla volta: free_output vede anche gli output già accodati,
+            // così a.mp4 e a.avi non collidono.
+            let output = self.free_output(&wanted);
+
+            let src = SubtitleSource {
+                input: input.clone(),
+                output: output.clone(),
+                custom_srt: None, // il .srt esterno è ignorato nel multi
+                srt_output: (mode == SubtitleMode::TranscribeOnly).then(|| output.clone()),
+                overwrite: false,
+                duration_s: probe.duration_s,
+                start_time: None,
+                duration: None,
+                video_index,
+                audio_index,
+                audio_track,
+            };
+            self.enqueue_subtitles(src);
+            queued += 1;
+        }
+        // Il prossimo file singolo può avere una traccia sola.
+        self.subtitle_options.selected_audio_track = 0;
+
+        // Segnala i file non leggibili nel log.
+        for (path, reason) in &multi.unreadable {
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            self.logs.push((trf!("Non leggibile: {} — {}", "Unreadable: {} — {}", name, reason), true));
+        }
+
+        self.show_log_panel = true;
+        self.dock_tab = DockTab::Queue;
+        self.set_toast(trf!(
+            "Sottotitoli: {} accodati, {} saltati",
+            "Subtitles: {} queued, {} skipped",
+            queued,
+            skipped
+        ));
+        if queued > 0 {
+            self.start_queue();
+        }
+    }
+}
+
+/// Nome d'uscita per un lavoro sottotitoli multiplo: `<nome>.srt` per
+/// TranscribeOnly, `<nome>_sub.<ext>` per le altre modalità. L'estensione è
+/// quella originale minuscola per mp4/mkv/mov/m4v, altrimenti mkv.
+pub fn subs_multi_output_path(dir: &Path, input: &Path, mode: SubtitleMode) -> PathBuf {
+    let stem = input
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "video".into());
+    match mode {
+        SubtitleMode::TranscribeOnly => dir.join(format!("{}.srt", stem)),
+        _ => {
+            let ext = input.extension().and_then(|e| e.to_str()).unwrap_or("");
+            let ext = if matches!(ext.to_lowercase().as_str(), "mp4" | "mkv" | "mov" | "m4v") {
+                ext.to_lowercase()
+            } else {
+                "mkv".to_string()
+            };
+            dir.join(format!("{}_sub.{}", stem, ext))
+        }
     }
 }
 
@@ -1990,8 +2221,18 @@ impl FfGuiApp {
         }
 
         // Handle finished tasks in reverse order to preserve indices
-        for (idx, exit_code_opt, failed_reason) in finished_indices.into_iter().rev() {
+        for (idx, mut exit_code_opt, mut failed_reason) in finished_indices.into_iter().rev() {
             let task = self.running_tasks.remove(idx);
+            // Nessun parlato: la trascrizione è vuota e ffmpeg la rifiuterebbe con un errore oscuro.
+            if exit_code_opt == Some(0) {
+                if let Some(StepKind::Transcribe(t)) = task.item_id.and_then(|id| self.queue.find_mut(id)).map(|i| &i.step) {
+                    if std::fs::metadata(&t.output_file).is_ok_and(|m| m.len() == 0) {
+                        let _ = std::fs::remove_file(&t.output_file);
+                        exit_code_opt = None;
+                        failed_reason = Some(tr("Nessun parlato riconosciuto nel video", "No speech recognized in the video").to_string());
+                    }
+                }
+            }
             let is_success = exit_code_opt == Some(0);
 
             if let Some((part_path, final_path)) = task.part_file {
@@ -2011,14 +2252,33 @@ impl FfGuiApp {
                         }
                     }
                 } else if part_path.exists() {
-                    let verify_failed = failed_reason.as_deref().is_some_and(ffgui_core::verify::is_verify_failure);
-                    if verify_failed {
-                        self.logs.push((
-                            trf!("File non integro lasciato per controllo: {}", "Damaged file kept for inspection: {}", part_path.display()),
-                            true,
+                    if task.exclusive == Some(Exclusive::Upscale) {
+                        // Per l'upscaling il file provvisorio non si cancella:
+                        // si rinomina in <output>.partial, come mark_output_partial.
+                        let partial = final_path.with_extension(format!(
+                            "{}partial",
+                            final_path.extension().map(|e| format!("{}.", e.to_string_lossy())).unwrap_or_default()
                         ));
+                        match std::fs::rename(&part_path, &partial) {
+                            Ok(()) => self.logs.push((
+                                trf!("Output incompleto rinominato in {}", "Incomplete output renamed to {}", partial.display()),
+                                false,
+                            )),
+                            Err(e) => self.logs.push((
+                                trf!("ATTENZIONE: l'output {} potrebbe essere incompleto (rinominare in .partial: {})", "WARNING: output {} might be incomplete (rename to .partial: {})", part_path.display(), e),
+                                true,
+                            )),
+                        }
                     } else {
-                        let _ = std::fs::remove_file(&part_path);
+                        let verify_failed = failed_reason.as_deref().is_some_and(ffgui_core::verify::is_verify_failure);
+                        if verify_failed {
+                            self.logs.push((
+                                trf!("File non integro lasciato per controllo: {}", "Damaged file kept for inspection: {}", part_path.display()),
+                                true,
+                            ));
+                        } else {
+                            let _ = std::fs::remove_file(&part_path);
+                        }
                     }
                 }
             }
@@ -2090,7 +2350,13 @@ impl FfGuiApp {
                             } else {
                                 item.status = StepStatus::Failed;
                                 item.exit_code = exit_code_opt;
-                                item.error_message = failed_reason.or_else(|| exit_code_opt.map(|c| trf!("Uscita con codice {}", "Exit code {}", c)));
+                                // Per un Upscale fallito usa engines::explain_failure se dà un risultato.
+                                let explained = matches!(item.step, StepKind::Upscale(_))
+                                    .then(|| ffgui_core::engines::explain_failure(&item.logs))
+                                    .flatten();
+                                item.error_message = explained
+                                    .or(failed_reason)
+                                    .or_else(|| exit_code_opt.map(|c| trf!("Uscita con codice {}", "Exit code {}", c)));
                             }
                             let cancelled = self.queue.cascade_cancel_dependencies();
                             for c_id in cancelled {
@@ -2307,5 +2573,44 @@ impl FfGuiApp {
         self.set_toast(tr("Profilo video aggiornato con le impostazioni della pagina Converti!", "Video profile updated with the Convert page settings!"));
         self.trigger_batch_scan();
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_subs_multi_output_path() {
+        let dir = Path::new("/out");
+        // TranscribeOnly: <nome>.srt
+        assert_eq!(
+            subs_multi_output_path(dir, Path::new("/in/film.mp4"), SubtitleMode::TranscribeOnly),
+            PathBuf::from("/out/film.srt")
+        );
+        // mp4: estensione originale minuscola
+        assert_eq!(
+            subs_multi_output_path(dir, Path::new("/in/film.mp4"), SubtitleMode::BurnIntoVideo),
+            PathBuf::from("/out/film_sub.mp4")
+        );
+        assert_eq!(
+            subs_multi_output_path(dir, Path::new("/in/film.mkv"), SubtitleMode::ExtractAndTranscribeTrack),
+            PathBuf::from("/out/film_sub.mkv")
+        );
+        // MOV maiuscolo: minuscolo
+        assert_eq!(
+            subs_multi_output_path(dir, Path::new("/in/FILM.MOV"), SubtitleMode::BurnIntoVideo),
+            PathBuf::from("/out/FILM_sub.mov")
+        );
+        // avi: non nella lista, diventa mkv
+        assert_eq!(
+            subs_multi_output_path(dir, Path::new("/in/film.avi"), SubtitleMode::BurnIntoVideo),
+            PathBuf::from("/out/film_sub.mkv")
+        );
+        // m4v: nella lista
+        assert_eq!(
+            subs_multi_output_path(dir, Path::new("/in/film.m4v"), SubtitleMode::ExtractAndTranscribeTrack),
+            PathBuf::from("/out/film_sub.m4v")
+        );
     }
 }

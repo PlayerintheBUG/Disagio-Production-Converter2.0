@@ -442,7 +442,7 @@ Punti chiave del ciclo di vita:
 
 ### 6.3 I pannelli
 
-**Struttura della finestra** (`ui/shell.rs`, ordine in `main.rs::update`): barra laterale a sinistra (Converti, Batch, Strumenti, Upscaling; in fondo Impostazioni e Riduci, larghezza animata 184↔64 px); in basso il **pannello Log/Coda** (richiudibile e ridimensionabile, altezza in `app.dock_height`) e sopra di esso la **barra del comando** fissa (46 px): comando live su una riga sulla pagina Converti (passandoci sopra si vede intero con le note), riepilogo della coda sulle altre, avanzamento sotto forma di riempimento con %, velocità e Interrompi durante la conversione. Barra e pannello non compaiono nella pagina Upscaling, che ha il suo log. Le notifiche sono un toast in basso a destra. Il cambio di pagina fa una breve dissolvenza (`app.last_tab`, `app.tab_switch_time`).
+**Struttura della finestra** (`ui/shell.rs`, ordine in `main.rs::update`): barra laterale a sinistra (Converti, Batch, Strumenti, Upscaling; in fondo Impostazioni e Riduci, larghezza animata 184↔64 px); in basso il **pannello Log/Coda** (richiudibile e ridimensionabile, altezza in `app.dock_height`) e sopra di esso la **barra del comando** fissa (46 px): comando live su una riga sulla pagina Converti (passandoci sopra si vede intero con le note), riepilogo della coda sulle altre, avanzamento sotto forma di riempimento con %, velocità e Interrompi durante la conversione. Nella pagina Upscaling, che ha il suo log, la barra non compare e il pannello si vede solo se la coda non è vuota. Le notifiche sono un toast in basso a destra. Il cambio di pagina fa una breve dissolvenza (`app.last_tab`, `app.tab_switch_time`).
 
 **Apertura di un file**: dalla finestra, trascinandolo, o passandolo all'avvio (`ffgui FILE`, «Apri con»; una cartella va nel Batch; accettati anche gli indirizzi `file://`). `kind_of_source` riconosce foto, audio e video e `adapt_mode_to` imposta la modalità adatta, tornando a quella di prima al video successivo.
 
@@ -467,6 +467,8 @@ Punti chiave del ciclo di vita:
 | **Upscaling** | `ui/upscale_panel.rs`, `ui/upscale_engines.rs` | vedi §7 |
 
 **Esecuzione della coda** (`spawn_next_queue_items`, `app.rs:1156`): scheduler che avvia job fino a `parallel_jobs`, con **vincolo GPU**: i task GPU vivi non superano `max_gpu_sessions` (il job in eccesso resta pending e riparte al frame successivo). Il `StepKind::FfmpegTemplate` (batch) viene eseguito da un **thread orchestratore** che fa probe → instantiate → qualità → validate → build → run, trasformando tutto in un flusso uniforme di `Event` (con `attach_from` per propagare la cancellazione).
+
+**Più video insieme** (upscaling e sottotitoli): `multi::select` (core) scandisce file o cartella in un thread, saltando i risultati del programma; `upscale_panel::start_multi` accoda uno `StepKind::Upscale` per video con una copia delle opzioni, `start_subtitles_multi` accoda una terna di passaggi per video. `StepKind::exclusive` impedisce due upscaling o due trascrizioni insieme senza fermare i lavori dietro; un upscaling in coda aspetta anche quello singolo della sua pagina.
 
 **Fallback CPU automatico** (`poll_runner_events` in `app.rs`): job GPU fallito + `auto_cpu_fallback` + `looks_like_gpu_failure(logs)` → sostituzione automatica codec/parametri con la controparte CPU e **rimessa in coda** con log `[GPU Fallback]`.
 

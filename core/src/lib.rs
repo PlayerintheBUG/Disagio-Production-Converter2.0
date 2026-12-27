@@ -26,6 +26,7 @@ pub mod calibration;
 pub mod preview;
 pub mod temp_files;
 pub mod tools;
+pub mod multi;
 
 /// Evita che i processi console figli (ffmpeg, ffprobe, python) aprano
 /// una finestra visibile su Windows quando lanciati dall'applicazione GUI.

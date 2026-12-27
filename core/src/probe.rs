@@ -43,7 +43,7 @@ impl ProbeError {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct MediaStream {
     pub index: usize,
     pub kind: StreamKind,
@@ -145,7 +145,7 @@ impl TileGrid {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProbeResult {
     pub file: PathBuf,
     pub duration_s: Option<f64>,

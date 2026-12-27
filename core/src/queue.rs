@@ -1,6 +1,12 @@
+use crate::engines::{UpscaleEngine, UpscaleOptions};
 use crate::model::{Job, JobTemplate};
+use crate::probe::ProbeResult;
+use crate::runner::{Event, ProcessController};
+use crate::upscaler::{Video2xOptions, Video2xParams};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::Receiver;
+use crate::i18n::tr;
 use crate::trf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +42,71 @@ fn default_compute_type() -> String {
     "default".to_string()
 }
 
+/// Lavoro di upscaling accodato: copia le opzioni al momento dell'aggiunta.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UpscaleJob {
+    pub input: PathBuf,
+    pub output: PathBuf,
+    pub probe: ProbeResult,
+    pub options: UpscaleOptions,
+    /// Encoder già risolto con `engines::resolve_codec`.
+    pub codec: String,
+    pub video2x: Video2xOptions,
+    pub video2x_binary: String,
+}
+
+impl UpscaleJob {
+    /// Avvia l'upscaling con il motore salvato nelle opzioni.
+    /// `output` è il file su cui scrivere (di norma il provvisorio `.part`).
+    pub fn start(
+        &self,
+        ffmpeg: &Path,
+        output: &Path,
+        worker: &Path,
+    ) -> Result<(ProcessController, Receiver<Event>), String> {
+        match self.options.engine {
+            UpscaleEngine::Video2x => {
+                // Dimensioni grezze della traccia video, come SourceInfo nel pannello.
+                let source_size = self
+                    .probe
+                    .video_streams()
+                    .into_iter()
+                    .find(|s| !s.is_attached_pic)
+                    .and_then(|v| v.width.zip(v.height));
+                let params = Video2xParams {
+                    binary: self.video2x_binary.clone(),
+                    input: self.input.clone(),
+                    output: output.to_path_buf(),
+                    source_size,
+                    options: self.video2x.clone(),
+                };
+                crate::upscaler::start_video2x(&params)
+            }
+            _ => {
+                let source = crate::engines::SourceVideo::from_probe(&self.probe)
+                    .ok_or_else(|| tr("nessuna traccia video", "no video track").to_string())?;
+                let job = crate::engines::EngineJob {
+                    ffmpeg: ffmpeg.to_path_buf(),
+                    input: self.input.clone(),
+                    output: output.to_path_buf(),
+                    probe: &self.probe,
+                    source,
+                    options: self.options.clone(),
+                    codec: self.codec.clone(),
+                };
+                crate::engines::start(&job, worker)
+            }
+        }
+    }
+}
+
+/// Gruppo di lavori che non possono girare insieme.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Exclusive {
+    Upscale,
+    Whisper,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "job")]
 pub enum StepKind {
@@ -58,6 +129,7 @@ pub enum StepKind {
         #[serde(default)]
         batch: BatchRunInfo,
     },
+    Upscale(Box<UpscaleJob>),
 }
 
 impl StepKind {
@@ -69,6 +141,16 @@ impl StepKind {
             StepKind::FfmpegTemplate { output, .. } => Some(output),
             StepKind::Transcribe(t) => Some(&t.output_file),
             StepKind::FfmpegArgs { args, .. } => args.last().filter(|a| !a.starts_with('-')).map(Path::new),
+            StepKind::Upscale(job) => Some(&job.output),
+        }
+    }
+
+    /// Gruppo di lavori che non possono girare insieme (None = nessun vincolo).
+    pub fn exclusive(&self) -> Option<Exclusive> {
+        match self {
+            StepKind::Upscale(_) => Some(Exclusive::Upscale),
+            StepKind::Transcribe(_) => Some(Exclusive::Whisper),
+            _ => None,
         }
     }
 
@@ -86,7 +168,7 @@ impl StepKind {
             StepKind::FfmpegArgs { args, .. } => {
                 args.iter().rev().skip(1).for_each(|a| crate::temp_files::discard(Path::new(a)));
             }
-            StepKind::Ffmpeg(_) | StepKind::FfmpegTemplate { .. } => {}
+            StepKind::Ffmpeg(_) | StepKind::FfmpegTemplate { .. } | StepKind::Upscale(_) => {}
         }
     }
 }
@@ -282,9 +364,16 @@ impl JobQueue {
     }
 
     pub fn next_runnable_id(&self) -> Option<usize> {
+        self.next_runnable_where(|_| true)
+    }
+
+    /// Come `next_runnable_id`, ma considera solo i passaggi accettati da `allowed`.
+    /// Serve per scavalcare un lavoro bloccato (es. un Upscale in attesa) senza
+    /// fermare i lavori dietro di lui.
+    pub fn next_runnable_where(&self, allowed: impl Fn(&StepKind) -> bool) -> Option<usize> {
         self.items
             .iter()
-            .find(|item| item.status == StepStatus::Pending && self.is_dependency_satisfied(item))
+            .find(|item| item.status == StepStatus::Pending && self.is_dependency_satisfied(item) && allowed(&item.step))
             .map(|item| item.id)
     }
 
@@ -375,6 +464,53 @@ mod tests {
         assert_eq!(queue.find_mut(id2).unwrap().status, StepStatus::Cancelled);
         assert_eq!(queue.find_mut(id3).unwrap().status, StepStatus::Cancelled);
         assert!(!queue.has_runnable());
+    }
+
+    fn upscale_job(input: &str, output: &str) -> UpscaleJob {
+        UpscaleJob {
+            input: input.into(),
+            output: output.into(),
+            probe: ProbeResult {
+                file: input.into(),
+                duration_s: None,
+                format_name: None,
+                bit_rate: None,
+                size_bytes: None,
+                streams: vec![],
+            },
+            options: UpscaleOptions::default(),
+            codec: "libx264".into(),
+            video2x: Video2xOptions::default(),
+            video2x_binary: "video2x".into(),
+        }
+    }
+
+    #[test]
+    fn test_next_runnable_where_skips_blocked_upscale() {
+        let mut queue = JobQueue::default();
+        let up = queue.push("up", StepKind::Upscale(Box::new(upscale_job("in.mkv", "out_x2.mkv"))));
+        let ff = queue.push("ff", StepKind::FfmpegArgs { args: vec![], duration_s: None });
+        // Without filter: the Upscale comes first.
+        assert_eq!(queue.next_runnable_id(), Some(up));
+        // With filter excluding Upscale: the next job is the Ffmpeg one.
+        assert_eq!(
+            queue.next_runnable_where(|s| !matches!(s, StepKind::Upscale(_))),
+            Some(ff)
+        );
+        // Mark the Upscale as finished: both filters agree on the Ffmpeg job.
+        queue.find_mut(up).unwrap().status = StepStatus::Finished;
+        assert_eq!(queue.next_runnable_id(), Some(ff));
+        assert_eq!(
+            queue.next_runnable_where(|s| !matches!(s, StepKind::Upscale(_))),
+            Some(ff)
+        );
+    }
+
+    #[test]
+    fn test_upscale_output_in_pending_outputs() {
+        let mut queue = JobQueue::default();
+        queue.push("up", StepKind::Upscale(Box::new(upscale_job("in.mkv", "out_x2.mkv"))));
+        assert!(queue.pending_outputs().eq([Path::new("out_x2.mkv")]));
     }
 
     #[test]

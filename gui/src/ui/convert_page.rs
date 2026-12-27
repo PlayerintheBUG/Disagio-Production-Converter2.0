@@ -216,6 +216,12 @@ pub fn render(ui: &mut egui::Ui, app: &mut FfGuiApp) {
             ui.set_max_width(ui.available_width().min(1180.0));
             if app.input_path.is_none() {
                 render_empty(ui, app);
+                if app.mode == AppMode::Subtitles {
+                    ui.add_space(12.0);
+                    widgets::card(ui, |ui| {
+                        crate::ui::controls_panel::render_subtitles_controls(ui, app);
+                    });
+                }
                 return;
             }
             render_file_header(ui, app);
@@ -269,6 +275,13 @@ fn render_empty(ui: &mut egui::Ui, app: &mut FfGuiApp) {
         }
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+
+    ui.add_space(12.0);
+    ui.horizontal(|ui| {
+        if ui.button(tr("💬 Sottotitoli per più video…", "💬 Subtitles for multiple videos…")).clicked() {
+            app.set_mode(AppMode::Subtitles);
+        }
+    });
 }
 
 fn human_size(bytes: u64) -> String {

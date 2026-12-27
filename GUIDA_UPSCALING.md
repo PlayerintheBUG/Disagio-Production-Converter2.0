@@ -90,6 +90,15 @@ Per installare a mano, apri **Installazione manuale** nella pagina e incolla i c
 2. Scegli quanto ingrandire: **2×**, **3×** o **4×**. Da Full HD a 4K è 2×.
 3. Premi **Avvia upscaling**. Audio, sottotitoli e capitoli restano nel file. Se qualcosa non si può conservare, per esempio la copertina, la pagina lo dice prima di iniziare.
 
+### Più video insieme
+
+Premi **Scegli più video…** o **Scegli cartella…**, oppure trascina una cartella sulla pagina. Le opzioni valgono per tutti.
+
+- I video entrano nella coda e vengono elaborati **uno alla volta**, con le opzioni che c'erano quando hai premuto **Avvia**.
+- Da una cartella si prendono anche le sottocartelle. I video che sembrano già ingranditi, come `film_x2.mkv`, vengono saltati; se li scegli a mano vengono elaborati.
+- Ogni risultato va accanto all'originale, o nella cartella di uscita predefinita, senza coprire file esistenti.
+- Se un video dà errore gli altri proseguono: il motivo si legge nella coda. Un risultato interrotto resta con `.partial` nel nome.
+
 **ArtCNN**
 - **Rete**: *Veloce* va bene quasi sempre. *Accurata* cambia pochissimo ed è circa quattro volte più lenta.
 - **Aspetto**: *Nitido* toglie il rumore e definisce i contorni, *Neutro* ingrandisce e basta, *Morbido* toglie il rumore e ammorbidisce.

@@ -85,6 +85,9 @@ pub fn render_queue_list(ui: &mut egui::Ui, app: &mut FfGuiApp) {
                             if item.status == StepStatus::Running {
                                 ui.add(ProgressBar::new(item.progress as f32 / 100.0));
                             }
+                            if let (StepStatus::Failed, Some(reason)) = (item.status, &item.error_message) {
+                                ui.add(egui::Label::new(RichText::new(reason).small().color(crate::ui::widgets::ERR)).wrap());
+                            }
                         });
                     }
 

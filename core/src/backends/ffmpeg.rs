@@ -111,6 +111,9 @@ impl FfmpegBackend {
         let mut args = vec![
             "-hide_banner".to_string(),
             "-y".to_string(),
+            // Certi AVI non hanno i tempi dei fotogrammi: senza, la copia in MKV si ferma.
+            "-fflags".to_string(),
+            "+genpts".to_string(),
             "-i".to_string(),
             video_file.to_string_lossy().to_string(),
             "-i".to_string(),
@@ -268,6 +271,7 @@ mod tests {
         let out = Path::new("out.mkv");
         let args = FfmpegBackend::build_mux_subtitles_args(video, subs, out, Some("it"), true);
         let joined = args.join(" ");
+        assert!(joined.starts_with("-hide_banner -y -fflags +genpts -i video.mp4"));
         assert!(joined.contains("-disposition:s:0 default"));
         assert!(!joined.contains("-disposition:s:s:0"));
         assert!(joined.contains("-metadata:s:s:0 language=ita"));

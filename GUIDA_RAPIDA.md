@@ -111,6 +111,8 @@ In **Personalizza**, scheda **Sottotitoli**, il programma trascrive il parlato c
 
 Puoi aggiungere i sottotitoli come traccia, imprimerli nel video o salvare solo il file. I modelli più grandi sono più precisi ma più lenti. Con una scheda NVIDIA scegli **CUDA (GPU)**.
 
+**Su più video.** Premi **Scegli più video…** o **Scegli cartella…** (sottocartelle comprese). Senza file aperti li trovi con **Sottotitoli per più video…** nella pagina Converti. Le opzioni valgono per tutti e i video vengono trascritti uno alla volta, nella coda. I risultati si chiamano `nome_sub`, oppure `nome.srt` se salvi solo il file. Se un video non ha la traccia audio scelta o non contiene parlato viene segnalato, e gli altri proseguono.
+
 ---
 
 ## Dove finiscono i file

@@ -638,7 +638,7 @@ fn render_image_controls(ui: &mut egui::Ui, app: &mut FfGuiApp) {
     }
 }
 
-fn render_subtitles_controls(ui: &mut egui::Ui, app: &mut FfGuiApp) {
+pub(crate) fn render_subtitles_controls(ui: &mut egui::Ui, app: &mut FfGuiApp) {
     ui.label(RichText::new(tr("Generazione e gestione sottotitoli con Whisper", "Create and manage subtitles with Whisper")).strong());
     ui.add_space(4.0);
 
@@ -661,46 +661,103 @@ fn render_subtitles_controls(ui: &mut egui::Ui, app: &mut FfGuiApp) {
     });
 
     ui.add_space(6.0);
-    ui.group(|ui| {
-        // Bug 3.1: Audio track selection if multiple audio tracks exist
-        let audio_tracks: Vec<(usize, usize, String)> = if let Some(ref probe) = app.probe_result {
-            probe.streams
-                .iter()
-                .filter(|s| s.kind == StreamKind::Audio)
-                .enumerate()
-                .map(|(track_idx, s)| {
-                    let lang = s.language.clone().unwrap_or_else(|| "ind".to_string());
-                    let title = s.title.clone().unwrap_or_else(|| trf!("Traccia {}", "Track {}", track_idx + 1));
-                    let codec = s.codec_name.clone().unwrap_or_else(|| "audio".to_string());
-                    (track_idx, s.index, format!("#{} {} ({}, {})", track_idx, title, lang, codec))
-                })
-                .collect()
-        } else {
-            Vec::new()
+
+    // ---- Scelta multipla di video
+    let scanning = app.subs_multi_rx.is_some();
+    ui.horizontal_wrapped(|ui| {
+        if ui
+            .add_enabled(!scanning, egui::Button::new(tr("🎞 Scegli più video…", "🎞 Choose multiple videos…")))
+            .clicked()
+        {
+            if let Some(files) = rfd::FileDialog::new()
+                .add_filter("Video", &["mp4", "mkv", "mov", "avi", "webm", "m4v", "ts", "wmv", "flv"])
+                .add_filter(tr("Tutti i file", "All files"), &["*"])
+                .pick_files()
+            {
+                if !files.is_empty() {
+                    app.start_subs_multi_scan(ffgui_core::multi::Selection::Files(files));
+                }
+            }
+        }
+        if ui
+            .add_enabled(!scanning, egui::Button::new(tr("📂 Scegli cartella…", "📂 Choose folder…")))
+            .clicked()
+        {
+            if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                app.start_subs_multi_scan(ffgui_core::multi::Selection::Folder(folder));
+            }
+        }
+    });
+    if scanning {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            crate::ui::widgets::hint(ui, tr("Scansione dei video…", "Scanning videos…"));
+        });
+    }
+
+    let multi_active = app.subs_multi.is_some();
+    if multi_active {
+        let Some(multi) = app.subs_multi.take() else {
+            unreachable!();
         };
+        let clear = crate::ui::upscale_panel::render_multi_selection(ui, &multi, "subs_multi_list");
+        if !clear {
+            app.subs_multi = Some(multi);
+        }
+    }
 
-        if audio_tracks.len() > 1 {
+    ui.add_space(6.0);
+    ui.group(|ui| {
+        if multi_active {
+            // ---- Modalità multi-video: traccia audio come numero
             ui.horizontal(|ui| {
-                ui.label(tr("Traccia audio sorgente:", "Source audio track:"));
-                let current_label = audio_tracks
-                    .iter()
-                    .find(|(t, _, _)| *t == app.subtitle_options.selected_audio_track)
-                    .map(|(_, _, l)| l.as_str())
-                    .unwrap_or(tr("Seleziona traccia", "Select track"));
-
-                egui::ComboBox::from_id_salt("sub_audio_track_select")
-                    .selected_text(current_label)
-                    .show_ui(ui, |ui| {
-                        for (track_idx, _stream_idx, label) in &audio_tracks {
-                            ui.selectable_value(
-                                &mut app.subtitle_options.selected_audio_track,
-                                *track_idx,
-                                label,
-                            );
-                        }
-                    });
+                ui.label(tr("Traccia audio (stessa per tutti i video):", "Audio track (same for all videos):"));
+                let mut track_display = app.subtitle_options.selected_audio_track + 1;
+                ui.add(egui::DragValue::new(&mut track_display).range(1..=99));
+                app.subtitle_options.selected_audio_track = track_display.saturating_sub(1);
             });
-            ui.add_space(4.0);
+            ui.small(RichText::new(tr("Il file .srt esterno è ignorato nel lavoro multiplo.", "The external .srt file is ignored in the multi job.")).color(Color32::GRAY));
+        } else {
+            // Bug 3.1: Audio track selection if multiple audio tracks exist
+            let audio_tracks: Vec<(usize, usize, String)> = if let Some(ref probe) = app.probe_result {
+                probe.streams
+                    .iter()
+                    .filter(|s| s.kind == StreamKind::Audio)
+                    .enumerate()
+                    .map(|(track_idx, s)| {
+                        let lang = s.language.clone().unwrap_or_else(|| "ind".to_string());
+                        let title = s.title.clone().unwrap_or_else(|| trf!("Traccia {}", "Track {}", track_idx + 1));
+                        let codec = s.codec_name.clone().unwrap_or_else(|| "audio".to_string());
+                        (track_idx, s.index, format!("#{} {} ({}, {})", track_idx, title, lang, codec))
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+
+            if audio_tracks.len() > 1 {
+                ui.horizontal(|ui| {
+                    ui.label(tr("Traccia audio sorgente:", "Source audio track:"));
+                    let current_label = audio_tracks
+                        .iter()
+                        .find(|(t, _, _)| *t == app.subtitle_options.selected_audio_track)
+                        .map(|(_, _, l)| l.as_str())
+                        .unwrap_or(tr("Seleziona traccia", "Select track"));
+
+                    egui::ComboBox::from_id_salt("sub_audio_track_select")
+                        .selected_text(current_label)
+                        .show_ui(ui, |ui| {
+                            for (track_idx, _stream_idx, label) in &audio_tracks {
+                                ui.selectable_value(
+                                    &mut app.subtitle_options.selected_audio_track,
+                                    *track_idx,
+                                    label,
+                                );
+                            }
+                        });
+                });
+                ui.add_space(4.0);
+            }
         }
 
         ui.horizontal(|ui| {
@@ -748,34 +805,62 @@ fn render_subtitles_controls(ui: &mut egui::Ui, app: &mut FfGuiApp) {
             ui.small(tr("(es. 'it', 'en', oppure 'auto')", "(e.g. 'it', 'en', or 'auto')"));
         });
 
-        ui.horizontal(|ui| {
-            ui.label(tr("Sottotitoli esterni (.srt/.vtt):", "External subtitles (.srt/.vtt):"));
-            if ui.button(tr("📂 Sfoglia...", "📂 Browse...")).clicked() {
-                if let Some(sub) = rfd::FileDialog::new()
-                    .add_filter(tr("Sottotitoli", "Subtitles"), &["srt", "vtt", "ass"])
-                    .pick_file()
-                {
-                    app.subtitle_options.custom_sub_file = Some(sub);
+        if !multi_active {
+            ui.horizontal(|ui| {
+                ui.label(tr("Sottotitoli esterni (.srt/.vtt):", "External subtitles (.srt/.vtt):"));
+                if ui.button(tr("📂 Sfoglia...", "📂 Browse...")).clicked() {
+                    if let Some(sub) = rfd::FileDialog::new()
+                        .add_filter(tr("Sottotitoli", "Subtitles"), &["srt", "vtt", "ass"])
+                        .pick_file()
+                    {
+                        app.subtitle_options.custom_sub_file = Some(sub);
+                    }
                 }
-            }
-            if let Some(ref sub) = app.subtitle_options.custom_sub_file {
-                let name = sub.file_name().and_then(|n| n.to_str()).unwrap_or("sub.srt");
-                ui.label(RichText::new(name).monospace());
-                if ui.small_button("✖").clicked() {
-                    app.subtitle_options.custom_sub_file = None;
+                if let Some(ref sub) = app.subtitle_options.custom_sub_file {
+                    let name = sub.file_name().and_then(|n| n.to_str()).unwrap_or("sub.srt");
+                    ui.label(RichText::new(name).monospace());
+                    if ui.small_button("✖").clicked() {
+                        app.subtitle_options.custom_sub_file = None;
+                    }
+                } else {
+                    ui.small(tr("(opzionale: se presente, salta la trascrizione)", "(optional: if present, skips transcription)"));
                 }
-            } else {
-                ui.small(tr("(opzionale: se presente, salta la trascrizione)", "(optional: if present, skips transcription)"));
-            }
-        });
+            });
+        }
 
         ui.add_space(4.0);
         ui.separator();
         ui.add_space(2.0);
 
-        let can_start_sub = app.input_path.is_some() && app.output_path.is_some() && !app.is_running;
-        if ui.add_enabled(can_start_sub, egui::Button::new(RichText::new(tr("▶ Avvia Pipeline Sottotitoli", "▶ Create subtitles")).color(Color32::GREEN).strong())).clicked() {
-            app.start_subtitles_pipeline();
+        if multi_active {
+            let n = app.subs_multi.as_ref().map(|m| m.files.len()).unwrap_or(0);
+            let installing = app.is_whisper_setup_running;
+            let can_start = n > 0 && is_ready && !installing;
+            if ui
+                .add_enabled(
+                    can_start,
+                    egui::Button::new(
+                        RichText::new(trf!("▶ Crea sottotitoli per {} video", "▶ Create subtitles for {} videos", n))
+                            .color(Color32::GREEN)
+                            .strong(),
+                    ),
+                )
+                .clicked()
+            {
+                app.start_subtitles_multi();
+            }
+            if !is_ready && !installing {
+                ui.small(RichText::new(tr("Whisper non è pronto: installa l'ambiente per creare i sottotitoli.", "Whisper is not ready: install the environment to create subtitles.")).color(Color32::GRAY));
+            } else if installing {
+                ui.small(RichText::new(tr("Installazione Whisper in corso…", "Whisper installation in progress…")).color(Color32::GRAY));
+            } else if n == 0 {
+                ui.small(RichText::new(tr("Nessun video valido nella selezione.", "No valid videos in the selection.")).color(Color32::GRAY));
+            }
+        } else {
+            let can_start_sub = app.input_path.is_some() && app.output_path.is_some() && !app.is_running;
+            if ui.add_enabled(can_start_sub, egui::Button::new(RichText::new(tr("▶ Avvia Pipeline Sottotitoli", "▶ Create subtitles")).color(Color32::GREEN).strong())).clicked() {
+                app.start_subtitles_pipeline();
+            }
         }
     });
 }

@@ -100,6 +100,7 @@ impl eframe::App for FfGuiApp {
         // Eventi di upscaling anche FUORI dalla sua tab: senza drain i canali
         // mpsc crescono illimitati e lo stato resta congelato.
         ui::upscale_panel::poll_events(ctx, self);
+        self.poll_subs_multi(ctx);
         ui::compare_view::poll(ctx, self);
 
         // Repaint periodico mentre ci sono lavori o attività in background
@@ -113,16 +114,24 @@ impl eframe::App for FfGuiApp {
             || self.upscale.running
             || self.upscale.probing
             || self.upscale.engines.is_busy()
+            || self.upscale.multi_rx.is_some()
+            || self.subs_multi_rx.is_some()
         {
             ctx.request_repaint_after(Duration::from_millis(50));
         }
 
-        // Drag & drop: cartella → Batch; file → tab Upscaling se è quella
-        // attiva, altrimenti File Singolo.
+        // Drag & drop: cartella → Batch (o scansione multipla se la pagina
+        // Upscaling è attiva); file → tab Upscaling se è quella attiva,
+        // altrimenti File Singolo.
         let dropped = ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone()));
         if let Some(path) = dropped {
             if path.is_dir() {
-                self.open_folder(path);
+                if self.active_tab == MainTab::Upscaling && !self.upscale.running && self.upscale.multi_rx.is_none() {
+                    let ffprobe = self.ffprobe_bin();
+                    self.upscale.start_multi_scan(ffgui_core::multi::Selection::Folder(path), ffprobe);
+                } else {
+                    self.open_folder(path);
+                }
             } else if self.active_tab == MainTab::Upscaling {
                 if !self.upscale.running {
                     let ffprobe = self.ffprobe_bin();
@@ -136,8 +145,10 @@ impl eframe::App for FfGuiApp {
 
         // Cornice: barra laterale, pannello Log/Coda, barra del comando, avvisi.
         ui::shell::render_nav(ctx, self);
-        if self.active_tab != MainTab::Upscaling {
+        if self.active_tab != MainTab::Upscaling || !self.queue.is_empty() {
             ui::shell::render_dock(ctx, self);
+        }
+        if self.active_tab != MainTab::Upscaling {
             ui::shell::render_command_bar(ctx, self);
         }
         ui::shell::render_toast(ctx, self);
@@ -196,6 +207,26 @@ fn debug_screenshot(ctx: &egui::Context, app: &mut FfGuiApp) {
                 app.open_file(f);
             }
         }
+        // Scansione multipla di una cartella (per gli screenshot di sviluppo).
+        if let Ok(dir) = std::env::var("FFGUI_MULTI_DIR") {
+            app.active_tab = MainTab::Upscaling;
+            let ffprobe = app.ffprobe_bin();
+            app.upscale.start_multi_scan(ffgui_core::multi::Selection::Folder(dir.into()), ffprobe);
+        }
+        // Sottotitoli multi-video: pagina Converti, modalità Subtitles.
+        if let Ok(dir) = std::env::var("FFGUI_SUBS_MULTI_DIR") {
+            app.active_tab = MainTab::SingleFile;
+            app.mode = app::AppMode::Subtitles;
+            app.start_subs_multi_scan(ffgui_core::multi::Selection::Folder(dir.into()));
+        }
+        if let Ok(m) = std::env::var("FFGUI_SUBS_MODE") {
+            app.subtitle_options.mode = match m.as_str() {
+                "srt" => app::SubtitleMode::TranscribeOnly,
+                "burn" => app::SubtitleMode::BurnIntoVideo,
+                "soft" => app::SubtitleMode::ExtractAndTranscribeTrack,
+                _ => app.subtitle_options.mode,
+            };
+        }
         use ffgui_core::engines::UpscaleEngine;
         match std::env::var("FFGUI_ENGINE").as_deref() {
             Ok("artcnn") => app.settings.upscale.engine = UpscaleEngine::ArtCnn,
@@ -251,8 +282,10 @@ fn debug_screenshot(ctx: &egui::Context, app: &mut FfGuiApp) {
         match std::env::var("FFGUI_ACTION").as_deref() {
             Ok("convert") => app.start_current_job(),
             Ok("subtitles") => app.start_subtitles_pipeline(),
+            Ok("subtitles_multi") => app.start_subtitles_multi(),
             Ok("batch") => app.enqueue_batch_plan_v2(true),
             Ok("upscale") => ui::upscale_panel::start(app),
+            Ok("upscale_multi") => ui::upscale_panel::start_multi(app),
             Ok("install") => ui::upscale_engines::start_install(app),
             _ => {}
         }
