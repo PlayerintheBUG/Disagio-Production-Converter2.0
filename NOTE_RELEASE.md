@@ -1,3 +1,20 @@
+# DPC 2.0 — v1.7.0-beta.1 (27/12/2026) · più video insieme (versione di prova)
+
+## ✨ Novità
+- **Upscaling di più video**: scegli i file o una cartella, anche con sottocartelle. Entrano nella coda e vengono elaborati uno alla volta, con ArtCNN, NVIDIA RTX o Video2X.
+- **Sottotitoli Whisper su più video**: come traccia, impressi nel video o solo `.srt`. Li trovi in Personalizza, Sottotitoli, oppure con «Sottotitoli per più video…» nella pagina Converti.
+- Un video che dà errore non ferma gli altri, e i file esistenti non vengono coperti.
+
+## 🛠 Correzioni
+- **La coda mostra il motivo degli errori**, non solo «Fallito».
+- **Sottotitoli negli AVI**: con alcuni file l'aggiunta della traccia falliva e lasciava un video rotto.
+- **Video senza parlato**: il programma lo dice, invece di dare un errore incomprensibile o un `.srt` vuoto.
+
+## 🧪 Da provare
+- Video2X su più video è stato provato solo con un programma simulato: segnala eventuali problemi.
+
+---
+
 # DPC 2.0 — v1.6.2 (24/12/2026) · codec
 
 ## 🛠 Correzioni
