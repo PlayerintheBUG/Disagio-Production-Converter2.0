@@ -1,3 +1,21 @@
+# DPC 2.0 — v1.7.0-beta.2 (29/12/2026) · confronto prima/dopo (versione di prova)
+
+## ✨ Novità
+- **Confronto su 5 punti del video**, prima di convertire o ingrandire: «🔍 Confronta prima/dopo» in Converti e in Upscaling (ArtCNN e NVIDIA RTX). Linea da trascinare, zoom con la rotella, altri punti a caso o un momento preciso.
+- **Heatmap con la scala dei colori**: mostra dove l'immagine cambia e di quanto.
+- **💾 Esporta**: salva in una cartella le immagini prima, dopo e heatmap di tutti i punti.
+
+## 🛠 Correzioni
+- **Heatmap in bianco e nero**: ora è a colori.
+- **Foto JPG**: il confronto dava sempre errore.
+- **Video girati in verticale**: nel confronto, se copiati senza ricodifica, uscivano schiacciati.
+
+## 🧪 Da provare
+- La finestra del confronto con il mouse e su Windows: segnala eventuali problemi.
+- Con Video2X il confronto non c'è ancora.
+
+---
+
 # DPC 2.0 — v1.7.0-beta.1 (27/12/2026) · più video insieme (versione di prova)
 
 ## ✨ Novità
