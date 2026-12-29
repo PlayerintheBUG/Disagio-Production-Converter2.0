@@ -58,7 +58,7 @@ Prima di avviare puoi controllare:
 - **Tracce**: quali video, audio e sottotitoli tenere.
 - **Dimensione stimata**. **Stima precisa** codifica alcuni pezzi per avvicinarsi di più.
 - **Prova 10 s**: converte solo l'inizio.
-- **Confronta prima/dopo**: lo stesso fotogramma nelle due versioni, con le differenze colorate.
+- **Confronta prima/dopo**: prova la conversione in 5 punti del video. Trascina la linea per passare da prima a dopo e usa la rotella per lo zoom. **Heatmap** colora le zone cambiate di più, con una scala che dice quanto; **Altri punti** ne sceglie di nuovi e **Esporta** salva prima, dopo e heatmap di tutti i punti in una cartella. C'è anche nella pagina Upscaling.
 
 In basso c'è sempre il comando FFmpeg che verrà eseguito, da copiare se ti serve. **Accoda** mette la conversione in coda, così ne prepari altre e le avvii insieme.
 

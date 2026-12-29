@@ -309,7 +309,7 @@ impl SourceVideo {
     }
 
     /// Filtro `setparams` con i colori conosciuti.
-    fn color_params(&self, range: &str) -> String {
+    pub(crate) fn color_params(&self, range: &str) -> String {
         let mut s = format!("setparams=range={}:colorspace={}", range, self.matrix_name());
         if let Some(p) = &self.color_primaries {
             s.push_str(&format!(":color_primaries={}", p));

@@ -90,6 +90,16 @@ Per installare a mano, apri **Installazione manuale** nella pagina e incolla i c
 2. Scegli quanto ingrandire: **2×**, **3×** o **4×**. Da Full HD a 4K è 2×.
 3. Premi **Avvia upscaling**. Audio, sottotitoli e capitoli restano nel file. Se qualcosa non si può conservare, per esempio la copertina, la pagina lo dice prima di iniziare.
 
+### Vedere prima come verrà
+
+Premi **Confronta prima/dopo**: il programma ingrandisce circa 2 secondi in 5 punti del video, con le opzioni scelte. A sinistra della linea c'è l'originale ingrandito normalmente, a destra il risultato.
+
+- Rotella per lo zoom, trascina per spostarti, doppio clic per rivedere tutto.
+- **Heatmap** mostra dove l'immagine è cambiata di più. Non sono errori: è dove il motore ha lavorato. La scala sotto l'immagine dice quanto: il rosso pieno è una differenza dal 12,5% in su.
+- **💾 Esporta** salva in una cartella le immagini prima, dopo e heatmap di tutti i punti pronti.
+- Cambi un'opzione? Premi **Aggiorna**: i punti restano gli stessi.
+- Con più video selezionati scegli dall'elenco quale provare. Con Video2X il confronto non c'è ancora.
+
 ### Più video insieme
 
 Premi **Scegli più video…** o **Scegli cartella…**, oppure trascina una cartella sulla pagina. Le opzioni valgono per tutti.

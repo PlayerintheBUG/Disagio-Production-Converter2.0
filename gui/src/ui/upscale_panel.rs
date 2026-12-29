@@ -997,6 +997,7 @@ fn render_run(ui: &mut egui::Ui, app: &mut FfGuiApp) {
     let command = current_command(app);
     let multi_count = app.upscale.multi.as_ref().map(|m| m.files.len()).unwrap_or(0);
     let has_multi = app.upscale.multi.is_some();
+    let compare_blocked_by_problems = !problems.is_empty() || app.upscale.source_error.is_some();
     if !has_multi && app.upscale.input.is_none() {
         problems.insert(
             0,
@@ -1020,9 +1021,57 @@ fn render_run(ui: &mut egui::Ui, app: &mut FfGuiApp) {
     if has_multi && multi_count == 0 {
         problems.push(tr("Nessun video valido nella selezione.", "No valid videos in the selection.").to_string());
     }
+    if !has_multi && app.preview_tools.upscale_compare_running() {
+        problems.push(tr(
+            "Un confronto di upscaling è in corso: annulla o chiudi la sua finestra prima di avviarlo.",
+            "An upscaling comparison is running: cancel or close its window before starting it.",
+        ).to_string());
+    }
 
     widgets::card(ui, |ui| {
         widgets::section_title(ui, tr("Avvio", "Run"));
+        ui.add_space(6.0);
+
+        let compare_choices: Vec<PathBuf> = if has_multi {
+            app.upscale.multi.as_ref().map(|m| m.files.iter().map(|(p, _)| p.clone()).collect()).unwrap_or_default()
+        } else {
+            app.upscale.input.iter().cloned().collect()
+        };
+        if compare_choices.len() > 1 {
+            let selected = app.preview_tools.compare_input.clone()
+                .filter(|p| compare_choices.contains(p))
+                .or_else(|| compare_choices.first().cloned());
+            egui::ComboBox::from_id_salt("compare_upscale_input")
+                .selected_text(selected.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+                .show_ui(ui, |ui| {
+                    for path in &compare_choices {
+                        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        if ui.selectable_label(app.preview_tools.compare_input.as_ref() == Some(path), name).clicked() {
+                            app.preview_tools.compare_input = Some(path.clone());
+                        }
+                    }
+                });
+        }
+        let video2x = app.settings.upscale.engine == UpscaleEngine::Video2x;
+        let compare_disabled = video2x || app.upscale.running || queue_upscale_running
+            || app.preview_tools.upscale_compare_running()
+            || compare_blocked_by_problems || compare_choices.is_empty();
+        let compare_hover = if video2x {
+            tr("Il confronto non è disponibile con Video2X: scegli ArtCNN o NVIDIA.", "Comparison is unavailable with Video2X: choose ArtCNN or NVIDIA.")
+        } else if app.preview_tools.upscale_compare_running() {
+            tr("Un confronto di upscaling è già in corso.", "An upscaling comparison is already running.")
+        } else if queue_upscale_running {
+            tr("Attendi la fine di un upscaling della coda.", "Wait for a queue upscaling to finish.")
+        } else {
+            tr("Confronta fino a 5 punti del video scelto con ArtCNN o NVIDIA.", "Compare up to 5 points of the chosen video with ArtCNN or NVIDIA.")
+        };
+        if ui.add_enabled(!compare_disabled, egui::Button::new(tr("🔍 Confronta prima/dopo", "🔍 Compare before/after")))
+            .on_hover_text(compare_hover)
+            .on_disabled_hover_text(compare_hover)
+            .clicked()
+        {
+            super::compare_view::start_upscale_compare(app);
+        }
         ui.add_space(6.0);
 
         if app.upscale.running {
@@ -1266,6 +1315,13 @@ pub fn flush_settings(app: &mut FfGuiApp) {
 }
 
 pub fn start(app: &mut FfGuiApp) {
+    if app.preview_tools.upscale_compare_running() {
+        app.upscale.error = Some(tr(
+            "Un confronto di upscaling è in corso: annulla o chiudi la sua finestra prima di avviarlo.",
+            "An upscaling comparison is running: cancel or close its window before starting it.",
+        ).into());
+        return;
+    }
     flush_settings(app);
     let engine = app.settings.upscale.engine;
     let (started, output) = match engine {

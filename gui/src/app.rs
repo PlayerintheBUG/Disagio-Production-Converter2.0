@@ -1142,12 +1142,13 @@ impl FfGuiApp {
 
     /// C'è qualcosa che la chiusura del programma interromperebbe?
     pub fn is_working(&self) -> bool {
-        self.is_running || self.is_queue_running || self.upscale.running || self.upscale.engines.is_busy()
+        self.is_running || self.is_queue_running || self.upscale.running || self.upscale.engines.is_busy() || self.preview_tools.compare_running() || self.preview_tools.exporting()
     }
 
     /// Chiusura del programma: nessun ffmpeg deve continuare di nascosto, e un file a metà
     /// non serve a nessuno.
     pub fn stop_conversions(&mut self) {
+        self.preview_tools.kill();
         self.is_queue_running = false;
         for task in self.running_tasks.drain(..) {
             task.controller.kill_now();
@@ -1636,8 +1637,8 @@ impl FfGuiApp {
             // Gruppi già in esecuzione: un lavoro dello stesso gruppo aspetta,
             // senza fermare i lavori dietro di lui.
             let running_exclusive: Vec<Exclusive> = self.running_tasks.iter().filter_map(|t| t.exclusive).collect();
-            // Un Upscale aspetta anche se l'upscaling singolo è in corso dalla sua pagina.
-            let single_upscale_running = self.upscale.running;
+            // Un Upscale aspetta anche durante un singolo lavoro o un confronto.
+            let single_upscale_running = self.upscale.running || self.preview_tools.upscale_compare_running();
             let next_id = self.queue.next_runnable_where(|step| match step.exclusive() {
                 Some(Exclusive::Upscale) => !running_exclusive.contains(&Exclusive::Upscale) && !single_upscale_running,
                 Some(group) => !running_exclusive.contains(&group),

@@ -116,6 +116,7 @@ impl eframe::App for FfGuiApp {
             || self.upscale.engines.is_busy()
             || self.upscale.multi_rx.is_some()
             || self.subs_multi_rx.is_some()
+            || self.preview_tools.busy()
         {
             ctx.request_repaint_after(Duration::from_millis(50));
         }
@@ -186,6 +187,7 @@ impl eframe::App for FfGuiApp {
 /// Solo per sviluppo: con FFGUI_SCREENSHOT=percorso.png salva uno screenshot
 /// della finestra dopo qualche fotogramma ed esce (FFGUI_TAB e FFGUI_OPEN
 /// scelgono pagina e file). Serve a controllare la grafica senza mouse.
+/// FFGUI_COMPARE_EXPORT=cartella esporta i confronti 900 fotogrammi prima.
 fn debug_screenshot(ctx: &egui::Context, app: &mut FfGuiApp) {
     let Ok(path) = std::env::var("FFGUI_SCREENSHOT") else {
         return;
@@ -286,8 +288,31 @@ fn debug_screenshot(ctx: &egui::Context, app: &mut FfGuiApp) {
             Ok("batch") => app.enqueue_batch_plan_v2(true),
             Ok("upscale") => ui::upscale_panel::start(app),
             Ok("upscale_multi") => ui::upscale_panel::start_multi(app),
+            Ok("compare") => {
+                if app.active_tab == MainTab::Upscaling {
+                    ui::compare_view::start_upscale_compare(app);
+                } else {
+                    ui::compare_view::start_convert_compare(app);
+                }
+                if std::env::var("FFGUI_COMPARE_VIEW").as_deref() == Ok("heat") {
+                    app.preview_tools.compare_heat = true;
+                }
+                if let Ok(zoom) = std::env::var("FFGUI_COMPARE_ZOOM") {
+                    if let Ok(zoom) = zoom.parse() {
+                        app.preview_tools.compare_zoom = zoom;
+                    }
+                }
+            }
             Ok("install") => ui::upscale_engines::start_install(app),
             _ => {}
+        }
+    }
+    // Esportazione dei confronti per sviluppo: FFGUI_COMPARE_EXPORT=cartella avvia
+    // start_export 900 fotogrammi prima di quello dello screenshot.
+    if let Ok(dir) = std::env::var("FFGUI_COMPARE_EXPORT") {
+        let shot = env_frame("FFGUI_FRAME", 90);
+        if shot >= 900 && frame == shot - 900 {
+            ui::compare_view::start_export(app, PathBuf::from(dir));
         }
     }
     // Come premere la X della finestra
