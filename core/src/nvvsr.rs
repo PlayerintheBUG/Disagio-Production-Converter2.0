@@ -42,6 +42,15 @@ pub enum Matrix {
     Bt2020,
 }
 
+/// Un passaggio del modello sulla scheda.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct VsrPass {
+    /// Modello da usare (valori di `QualityLevel`).
+    pub quality: u32,
+    /// Forza da 0 a 1 (`Strength`).
+    pub strength: f32,
+}
+
 /// Tutto quello che serve al processo di elaborazione (passato come JSON).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VsrJob {
@@ -60,8 +69,8 @@ pub struct VsrJob {
     pub matrix: Matrix,
     /// Il sorgente usa i livelli pieni 0–255 (l'uscita è sempre limitata).
     pub full_range: bool,
-    /// Livello di qualità del modello (valori di `QualityLevel`).
-    pub quality: u32,
+    /// Passaggi in ordine: il primo porta alla misura di uscita, gli altri la mantengono.
+    pub passes: Vec<VsrPass>,
     pub fps: f64,
 }
 
@@ -157,6 +166,7 @@ type Status = i32;
 type FnCreate = unsafe extern "C" fn(*const c_char, *mut Handle) -> Status;
 type FnDestroy = unsafe extern "C" fn(Handle);
 type FnSetU32 = unsafe extern "C" fn(Handle, *const c_char, u32) -> Status;
+type FnSetF32 = unsafe extern "C" fn(Handle, *const c_char, f32) -> Status;
 type FnSetImage = unsafe extern "C" fn(Handle, *const c_char, *mut NvImage) -> Status;
 type FnSetStream = unsafe extern "C" fn(Handle, *const c_char, Stream) -> Status;
 type FnLoad = unsafe extern "C" fn(Handle) -> Status;
@@ -173,6 +183,7 @@ struct Api {
     create: FnCreate,
     destroy: FnDestroy,
     set_u32: FnSetU32,
+    set_f32: FnSetF32,
     set_image: FnSetImage,
     set_stream: FnSetStream,
     load: FnLoad,
@@ -280,6 +291,7 @@ impl Api {
                 create: sym(&libs[effects], "NvVFX_CreateEffect")?,
                 destroy: sym(&libs[effects], "NvVFX_DestroyEffect")?,
                 set_u32: sym(&libs[effects], "NvVFX_SetU32")?,
+                set_f32: sym(&libs[effects], "NvVFX_SetF32")?,
                 set_image: sym(&libs[effects], "NvVFX_SetImage")?,
                 set_stream: sym(&libs[effects], "NvVFX_SetCudaStream")?,
                 load: sym(&libs[effects], "NvVFX_Load")?,
@@ -343,14 +355,16 @@ unsafe impl Send for HostFrame {}
 /// Effetto NVIDIA pronto all'uso con i suoi fotogrammi sulla GPU.
 struct Model {
     api: Api,
-    effect: Handle,
+    /// Un effetto per passaggio, già collegati uno all'altro.
+    effects: Vec<Handle>,
     stream: Stream,
     ten_bit: bool,
     /// Copia sulla GPU del fotogramma NV12 in ingresso/uscita (solo 8 bit).
     yuv_in: Box<NvImage>,
     yuv_out: Box<NvImage>,
-    rgb_in: Box<NvImage>,
-    rgb_out: Box<NvImage>,
+    /// Ingresso, eventuali risultati intermedi e uscita: uno in più degli effetti.
+    #[allow(clippy::vec_box)] // la libreria tiene i puntatori: indirizzi fissi
+    rgb: Vec<Box<NvImage>>,
     /// Memoria d'appoggio che la libreria ridimensiona da sola.
     scratch: Box<NvImage>,
 }
@@ -358,11 +372,13 @@ struct Model {
 impl Model {
     fn new(job: &VsrJob) -> Result<Self, String> {
         let api = Api::load(&job.lib_dir)?;
-        let (mut effect, mut stream): (Handle, Stream) = (std::ptr::null_mut(), std::ptr::null_mut());
+        if job.passes.is_empty() {
+            return Err(tr("nessun passaggio da eseguire", "no pass to run").into());
+        }
+        let mut stream: Stream = std::ptr::null_mut();
         let name = |s: &str| CString::new(s).map_err(|e| e.to_string());
         // SAFETY: puntatori validi per tutta la chiamata, come da header.
         unsafe {
-            api.check(tr("creazione del modello", "creating the model"), (api.create)(name("VideoSuperRes")?.as_ptr(), &mut effect))?;
             api.check(tr("apertura della scheda video", "opening the GPU"), (api.stream_create)(&mut stream))?;
         }
         let matrix = match job.matrix {
@@ -392,28 +408,36 @@ impl Model {
             let range = if job.full_range { CS_FULL_RANGE } else { 0 };
             (gpu_image(iw, ih, true, matrix | range)?, gpu_image(ow, oh, true, matrix)?)
         };
+        let mut rgb = vec![gpu_image(iw, ih, false, 0)?];
+        for _ in &job.passes {
+            rgb.push(gpu_image(ow, oh, false, 0)?);
+        }
         let mut model = Self {
             yuv_in,
             yuv_out,
-            rgb_in: gpu_image(iw, ih, false, 0)?,
-            rgb_out: gpu_image(ow, oh, false, 0)?,
+            rgb,
             scratch: Box::new(NvImage::empty()),
             api,
-            effect,
+            effects: Vec::new(),
             stream,
             ten_bit: job.ten_bit,
         };
-        let api = &model.api;
-        // SAFETY: le immagini sono in Box, quindi il loro indirizzo resta valido
-        // finché vive il modello.
-        unsafe {
-            let e = model.effect;
-            api.check(tr("formato dei colori", "color format"), (api.set_u32)(e, name("ImageEncodingMode")?.as_ptr(), job.ten_bit as u32))?;
-            api.check(tr("immagine in ingresso", "input image"), (api.set_image)(e, name("SrcImage0")?.as_ptr(), &mut *model.rgb_in))?;
-            api.check(tr("immagine in uscita", "output image"), (api.set_image)(e, name("DstImage0")?.as_ptr(), &mut *model.rgb_out))?;
-            api.check(tr("flusso CUDA", "CUDA stream"), (api.set_stream)(e, name("CudaStream")?.as_ptr(), model.stream))?;
-            api.check(tr("livello di qualità", "quality level"), (api.set_u32)(e, name("QualityLevel")?.as_ptr(), job.quality))?;
-            api.check(tr("caricamento del modello", "loading the model"), (api.load)(e))?;
+        for (i, pass) in job.passes.iter().enumerate() {
+            let api = &model.api;
+            // SAFETY: le immagini sono in Box, quindi il loro indirizzo resta valido
+            // finché vive il modello.
+            unsafe {
+                let mut e: Handle = std::ptr::null_mut();
+                api.check(tr("creazione del modello", "creating the model"), (api.create)(name("VideoSuperRes")?.as_ptr(), &mut e))?;
+                model.effects.push(e);
+                api.check(tr("formato dei colori", "color format"), (api.set_u32)(e, name("ImageEncodingMode")?.as_ptr(), job.ten_bit as u32))?;
+                api.check(tr("immagine in ingresso", "input image"), (api.set_image)(e, name("SrcImage0")?.as_ptr(), &mut *model.rgb[i]))?;
+                api.check(tr("immagine in uscita", "output image"), (api.set_image)(e, name("DstImage0")?.as_ptr(), &mut *model.rgb[i + 1]))?;
+                api.check(tr("flusso CUDA", "CUDA stream"), (api.set_stream)(e, name("CudaStream")?.as_ptr(), model.stream))?;
+                api.check(tr("livello di qualità", "quality level"), (api.set_u32)(e, name("QualityLevel")?.as_ptr(), pass.quality))?;
+                api.check(tr("intensità", "strength"), (api.set_f32)(e, name("Strength")?.as_ptr(), pass.strength.clamp(0.0, 1.0)))?;
+                api.check(tr("caricamento del modello", "loading the model"), (api.load)(e))?;
+            }
         }
         Ok(model)
     }
@@ -439,6 +463,7 @@ impl Model {
     fn process(&mut self, input: &mut HostFrame, output: &mut HostFrame) -> Result<(), String> {
         let api = &self.api;
         let st = self.stream;
+        let last = self.rgb.len() - 1;
         // Lo spazio colore dei fotogrammi in memoria deve coincidere con quello
         // della copia sulla GPU, altrimenti la libreria rifiuta la copia.
         input.image.colorspace = self.yuv_in.colorspace;
@@ -447,14 +472,18 @@ impl Model {
         // fotogrammi restano in nostro possesso fino alla sincronizzazione.
         unsafe {
             if self.ten_bit {
-                api.check(tr("invio alla scheda", "sending to the GPU"), (api.transfer)(&input.image, &mut *self.rgb_in, 1.0, st, &mut *self.scratch))?;
-                api.check(tr("elaborazione", "processing"), (api.run)(self.effect, 0))?;
-                api.check(tr("lettura dalla scheda", "reading from the GPU"), (api.transfer)(&*self.rgb_out, &mut output.image, 1.0, st, &mut *self.scratch))?;
+                api.check(tr("invio alla scheda", "sending to the GPU"), (api.transfer)(&input.image, &mut *self.rgb[0], 1.0, st, &mut *self.scratch))?;
+                for e in &self.effects {
+                    api.check(tr("elaborazione", "processing"), (api.run)(*e, 0))?;
+                }
+                api.check(tr("lettura dalla scheda", "reading from the GPU"), (api.transfer)(&*self.rgb[last], &mut output.image, 1.0, st, &mut *self.scratch))?;
             } else {
                 api.check(tr("invio alla scheda", "sending to the GPU"), (api.transfer)(&input.image, &mut *self.yuv_in, 1.0, st, std::ptr::null_mut()))?;
-                api.check(tr("conversione colori", "color conversion"), (api.transfer)(&*self.yuv_in, &mut *self.rgb_in, 1.0, st, &mut *self.scratch))?;
-                api.check(tr("elaborazione", "processing"), (api.run)(self.effect, 0))?;
-                api.check(tr("conversione colori", "color conversion"), (api.transfer)(&*self.rgb_out, &mut *self.yuv_out, 1.0, st, &mut *self.scratch))?;
+                api.check(tr("conversione colori", "color conversion"), (api.transfer)(&*self.yuv_in, &mut *self.rgb[0], 1.0, st, &mut *self.scratch))?;
+                for e in &self.effects {
+                    api.check(tr("elaborazione", "processing"), (api.run)(*e, 0))?;
+                }
+                api.check(tr("conversione colori", "color conversion"), (api.transfer)(&*self.rgb[last], &mut *self.yuv_out, 1.0, st, &mut *self.scratch))?;
                 api.check(tr("lettura dalla scheda", "reading from the GPU"), (api.transfer)(&*self.yuv_out, &mut output.image, 1.0, st, std::ptr::null_mut()))?;
             }
             api.check(tr("sincronizzazione", "synchronization"), (api.stream_sync)(st))
@@ -464,9 +493,13 @@ impl Model {
 
 impl Drop for Model {
     fn drop(&mut self) {
-        // SAFETY: handle creato da NvVFX_CreateEffect e non ancora distrutto.
+        // SAFETY: handle creati da NvVFX_CreateEffect e non ancora distrutti.
         // La memoria dei fotogrammi la libera la fine del processo.
-        unsafe { (self.api.destroy)(self.effect) };
+        // Dopo un errore possono esserci operazioni ancora in corso: prima si aspettano.
+        unsafe { (self.api.stream_sync)(self.stream) };
+        for e in &self.effects {
+            unsafe { (self.api.destroy)(*e) };
+        }
     }
 }
 
@@ -784,7 +817,7 @@ mod tests {
             ten_bit: false,
             matrix: Matrix::Bt709,
             full_range: false,
-            quality: 3,
+            passes: vec![VsrPass { quality: 3, strength: 1.0 }],
             fps: 23.976,
         };
         let json = serde_json::to_string(&job).unwrap();
@@ -824,7 +857,7 @@ mod tests {
             ten_bit: false,
             matrix: Matrix::Bt709,
             full_range: false,
-            quality: 0,
+            passes: Vec::new(),
             fps: 25.0,
         };
         let child = Mutex::new(None);

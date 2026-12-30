@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::batch::QualityTier;
 use crate::components::Component;
 use crate::model::{subtitle_plan, StreamKind, SubtitlePlan};
-use crate::nvvsr::{self, Matrix, VsrJob};
+use crate::nvvsr::{self, Matrix, VsrJob, VsrPass};
 use crate::probe::{MediaStream, ProbeResult};
 use crate::quality::{base_quality, nvenc_max_rate_kbps, Tier};
 use crate::runner::{Event, ProcessController, ProgressParser, Runner};
@@ -101,6 +101,25 @@ impl NvQuality {
     }
 }
 
+/// Rifinitura NVIDIA a parità di risoluzione (scala 1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum NvRefine {
+    /// Nitidezza (Deblur NVIDIA).
+    #[default]
+    Sharpen,
+    /// Pulizia (Denoise NVIDIA).
+    Clean,
+    /// Pulizia e nitidezza insieme, in quest'ordine.
+    Both,
+}
+
+/// Livelli del modello NVIDIA per la rifinitura, misurati con VMAF NEG: Deblur 12
+/// è quello che interviene di più; Denoise 9 pulisce quasi come 11 ed è tre volte
+/// più veloce. A metà forza c'è il compromesso migliore.
+const NV_DEBLUR: u32 = 12;
+const NV_DENOISE: u32 = 9;
+
 /// Valore di `codec` che sceglie da solo la codifica più veloce disponibile.
 pub const AUTO_CODEC: &str = "auto";
 
@@ -109,11 +128,17 @@ pub const AUTO_CODEC: &str = "auto";
 #[serde(default)]
 pub struct UpscaleOptions {
     pub engine: UpscaleEngine,
-    /// Ingrandimento 2/3/4.
+    /// Scala 1-4: 1 lascia la risoluzione invariata (rifinitura).
     pub scale: u32,
     pub artcnn_size: ArtCnnSize,
     pub artcnn_style: ArtCnnStyle,
     pub nv_quality: NvQuality,
+    /// Rifinitura NVIDIA con scala 1.
+    pub nv_refine: NvRefine,
+    /// Nitidezza a scala 1, percentuale 0-100.
+    pub nv_sharpen: u32,
+    /// Pulizia a scala 1, percentuale 0-100.
+    pub nv_clean: u32,
     /// Encoder ffmpeg oppure [`AUTO_CODEC`].
     pub codec: String,
     /// Qualità del file: un livello tarato per ogni encoder, oppure `None` per
@@ -138,6 +163,9 @@ impl Default for UpscaleOptions {
             artcnn_size: ArtCnnSize::default(),
             artcnn_style: ArtCnnStyle::default(),
             nv_quality: NvQuality::default(),
+            nv_refine: NvRefine::default(),
+            nv_sharpen: 50,
+            nv_clean: 50,
             codec: AUTO_CODEC.into(),
             // Misurato in 4K: indistinguibile dal risultato senza perdita, con
             // file grandi quasi la metà rispetto ad "Alta".
@@ -154,7 +182,9 @@ impl Default for UpscaleOptions {
 /// Riporta le opzioni in uno stato coerente (file di impostazioni modificati a
 /// mano, cambio di encoder).
 pub fn normalize(opts: &mut UpscaleOptions) {
-    opts.scale = opts.scale.clamp(2, 4);
+    opts.scale = opts.scale.clamp(1, 4);
+    opts.nv_sharpen = opts.nv_sharpen.min(100);
+    opts.nv_clean = opts.nv_clean.min(100);
     if opts.codec.trim().is_empty() {
         opts.codec = AUTO_CODEC.into();
     }
@@ -511,13 +541,20 @@ impl EngineJob<'_> {
     // ------------------------------------------------------------ ArtCNN ----
 
     /// Passaggi libplacebo con lo shader. La rete raddoppia: per 3× e 4× serve
-    /// un secondo passaggio (a 3× il risultato si riduce alla misura voluta).
+    /// un secondo passaggio (a 3× il risultato si riduce alla misura voluta);
+    /// a 1× si parte da metà lato e il passaggio con shader riporta a W×H.
     fn artcnn_filters(&self, shader: &Path, format: &str) -> String {
         let (w, h) = self.source.even_size();
         let (ow, oh) = self.source.output_size(self.options.scale);
         let path = filter_value(&shader.to_string_lossy());
         let last = format!("libplacebo=w={}:h={}:custom_shader_path={}:format={}", ow, oh, path, format);
-        if self.options.scale > 2 {
+        if self.options.scale == 1 {
+            // Senza shader: solo dimezza (lati pari, minimo 2). In 4:4:4, così il
+            // colore, già a metà risoluzione nei video, non si dimezza ancora.
+            let half = if format.contains("10") { "yuv444p10le" } else { "yuv444p" };
+            let (hw, hh) = (((w / 2) & !1).max(2), ((h / 2) & !1).max(2));
+            format!("libplacebo=w={}:h={}:format={},{}", hw, hh, half, last)
+        } else if self.options.scale > 2 {
             format!("libplacebo=w={}:h={}:custom_shader_path={},{}", w * 2, h * 2, path, last)
         } else {
             last
@@ -652,7 +689,20 @@ impl EngineJob<'_> {
             ten_bit,
             matrix: src.matrix(),
             full_range: src.full_range,
-            quality: self.options.nv_quality.level(),
+            // A scala 1 il modello fa Pulizia/Nitidezza: uscita = ingresso.
+            passes: if self.options.scale == 1 {
+                let o = &self.options;
+                let pass = |quality, strength| VsrPass { quality, strength: strength as f32 / 100.0 };
+                match o.nv_refine {
+                    NvRefine::Sharpen => vec![pass(NV_DEBLUR, o.nv_sharpen)],
+                    NvRefine::Clean => vec![pass(NV_DENOISE, o.nv_clean)],
+                    // Prima pulisce, poi definisce i bordi: al contrario la
+                    // nitidezza rinforza anche il rumore.
+                    NvRefine::Both => vec![pass(NV_DENOISE, o.nv_clean), pass(NV_DEBLUR, o.nv_sharpen)],
+                }
+            } else {
+                vec![VsrPass { quality: self.options.nv_quality.level(), strength: 1.0 }]
+            },
             fps: src.fps.0 as f64 / src.fps.1.max(1) as f64,
         }
     }
@@ -674,7 +724,13 @@ impl EngineJob<'_> {
                     "{}\n  | NVIDIA VSR (livello {}, {}×{} ▶ {}×{})\n  | {}",
                     "{}\n  | NVIDIA VSR (level {}, {}×{} ▶ {}×{})\n  | {}",
                     show(&job.decoder),
-                    job.quality,
+                    job.passes.iter().map(|p| {
+                        if p.strength < 1.0 {
+                            format!("{} {:.0}%", p.quality, p.strength * 100.0)
+                        } else {
+                            p.quality.to_string()
+                        }
+                    }).collect::<Vec<_>>().join(" + "),
                     job.in_width,
                     job.in_height,
                     job.out_width,
@@ -961,6 +1017,62 @@ mod tests {
         assert!(a.contains("libplacebo=w=3840:h=2160:") && a.contains("libplacebo=w=5760:h=3240:"));
     }
 
+    /// A 1× la rete raddoppia: si dimezza prima (lati pari) e il passaggio con
+    /// shader riporta alle dimensioni originali.
+    #[test]
+    fn test_artcnn_refine_at_1x() {
+        let p = probe_1080p();
+        let mut j = job(&p, "/v/out.mkv", "hevc_nvenc");
+        j.options.scale = 1;
+        let c = j.artcnn_commands(Path::new("/s"));
+        let fast = c[0].args.join(" ");
+        assert!(fast.contains("libplacebo=w=960:h=540:format=yuv444p,libplacebo=w=1920:h=1080:custom_shader_path=/s/ArtCNN_C4F16_DS.glsl:format=nv12"), "{}", fast);
+        let mut j = job(&p, "/v/out.mkv", "libx264");
+        j.options.scale = 1;
+        let a = j.artcnn_commands(Path::new("/s"))[0].args.join(" ");
+        assert!(a.contains("libplacebo=w=960:h=540:format=yuv444p,libplacebo=w=1920:h=1080:custom_shader_path=/s/ArtCNN_C4F16_DS.glsl:format=yuv420p"), "{}", a);
+
+        // 1366x768: metà di 1366 è dispari, si scende al pari (682).
+        let mut p = probe_1080p();
+        p.streams[0].width = Some(1366);
+        p.streams[0].height = Some(768);
+        let mut j = job(&p, "/v/out.mkv", "libx264");
+        j.options.scale = 1;
+        let a = j.artcnn_commands(Path::new("/s"))[0].args.join(" ");
+        assert!(a.contains("libplacebo=w=682:h=384:format=yuv444p,libplacebo=w=1366:h=768:custom_shader_path="), "{}", a);
+    }
+
+    /// A 1× NVIDIA usa la rifinitura (Deblur/Denoise) e uscita = ingresso.
+    #[test]
+    fn test_nvidia_refine_at_1x() {
+        let p = probe_1080p();
+        let mut j = job(&p, "/v/out.mkv", "hevc_nvenc");
+        j.options.engine = UpscaleEngine::Nvidia;
+        j.options.scale = 1;
+        let vsr = j.nvidia_job(Path::new("/l"));
+        assert_eq!((vsr.in_width, vsr.in_height), (vsr.out_width, vsr.out_height));
+        // Default: solo Nitidezza al 50%.
+        assert_eq!(vsr.passes, vec![VsrPass { quality: NV_DEBLUR, strength: 0.5 }]);
+        j.options.nv_refine = NvRefine::Clean;
+        j.options.nv_clean = 80;
+        assert_eq!(j.nvidia_job(Path::new("/l")).passes, vec![VsrPass { quality: NV_DENOISE, strength: 0.8 }]);
+        // Insieme: prima Pulizia, poi Nitidezza (al contrario rinforza il rumore).
+        j.options.nv_refine = NvRefine::Both;
+        assert_eq!(
+            j.nvidia_job(Path::new("/l")).passes,
+            vec![
+                VsrPass { quality: NV_DENOISE, strength: 0.8 },
+                VsrPass { quality: NV_DEBLUR, strength: 0.5 },
+            ]
+        );
+        // A scala 2 vale nv_quality, invariato.
+        j.options.scale = 2;
+        assert_eq!(
+            j.nvidia_job(Path::new("/l")).passes,
+            vec![VsrPass { quality: NvQuality::High.level(), strength: 1.0 }]
+        );
+    }
+
     #[test]
     fn test_tracks_follow_container_rules() {
         let p = probe_1080p();
@@ -1051,8 +1163,15 @@ mod tests {
         let mut o = UpscaleOptions { scale: 9, preset: "p7".into(), codec: "libx264".into(), ..Default::default() };
         normalize(&mut o);
         assert_eq!((o.scale, o.preset.as_str()), (4, ""));
+        let mut o = UpscaleOptions { scale: 0, nv_sharpen: 150, nv_clean: 9, ..Default::default() };
+        normalize(&mut o);
+        assert_eq!((o.scale, o.nv_sharpen, o.nv_clean), (1, 100, 9));
         let old: UpscaleOptions = serde_json::from_str(r#"{"engine":"nvidia"}"#).unwrap();
         assert_eq!((old.engine, old.scale), (UpscaleEngine::Nvidia, 2));
+        assert_eq!((old.nv_refine, old.nv_sharpen, old.nv_clean), (NvRefine::Sharpen, 50, 50));
+        // Il vecchio campo salvato viene ignorato: valgono i default 50/50.
+        let old: UpscaleOptions = serde_json::from_str(r#"{"nv_refine_strength":2}"#).unwrap();
+        assert_eq!((old.nv_sharpen, old.nv_clean), (50, 50));
     }
 
     /// Se il percorso rapido fallisce subito si passa a quello compatibile; se

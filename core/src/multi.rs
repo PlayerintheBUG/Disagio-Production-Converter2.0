@@ -54,8 +54,8 @@ fn base_stem(path: &Path) -> String {
 pub fn is_result_stem(stem: &str, kind: MultiKind, siblings: &[&str]) -> bool {
     match kind {
         MultiKind::Upscale => {
-            // _x2 _x3 _x4: sempre risultati.
-            for suffix in ["_x2", "_x3", "_x4"] {
+            // _x2 _x3 _x4 e la rifinitura a 1×: sempre risultati.
+            for suffix in ["_x2", "_x3", "_x4", "_rifinito", "_refined"] {
                 if let Some(base) = stem.strip_suffix(suffix) {
                     return !base.is_empty();
                 }
@@ -173,6 +173,8 @@ mod tests {
         assert!(is_result_stem("film_x2", MultiKind::Upscale, no_siblings));
         assert!(is_result_stem("film_x3", MultiKind::Upscale, no_siblings));
         assert!(is_result_stem("film_x4", MultiKind::Upscale, no_siblings));
+        assert!(is_result_stem("film_rifinito", MultiKind::Upscale, no_siblings));
+        assert!(is_result_stem("film_refined", MultiKind::Upscale, no_siblings));
         // _<n>xfps: sempre risultati.
         assert!(is_result_stem("film_2xfps", MultiKind::Upscale, no_siblings));
         assert!(is_result_stem("film_3xfps", MultiKind::Upscale, no_siblings));

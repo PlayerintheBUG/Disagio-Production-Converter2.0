@@ -6,7 +6,7 @@ use eframe::egui::{self, CornerRadius, RichText, Stroke};
 use ffgui_core::batch::QualityTier;
 use ffgui_core::components::{self, Component};
 use ffgui_core::engines::{
-    self, ArtCnnSize, ArtCnnStyle, EngineJob, NvQuality, UpscaleEngine, AUTO_CODEC,
+    self, ArtCnnSize, ArtCnnStyle, EngineJob, NvQuality, NvRefine, UpscaleEngine, AUTO_CODEC,
 };
 use ffgui_core::nvvsr;
 use ffgui_core::runner::{Event, ProcessController};
@@ -430,7 +430,12 @@ pub fn render_options(ui: &mut egui::Ui, app: &mut FfGuiApp, step: u32) {
             egui::Grid::new("engine_options").num_columns(2).spacing([14.0, 10.0]).show(ui, |ui| {
                 widgets::grid_label(ui, tr("Dimensione", "Size"));
                 ui.vertical(|ui| {
-                    choice(ui, &mut o.scale, &[(2, "2×", ""), (3, "3×", ""), (4, "4×", "")]);
+                    choice(ui, &mut o.scale, &[
+                        (1, tr("1× · Rifinisci", "1× · Refine"), tr("Stessa risoluzione, immagine migliorata.", "Same resolution, improved image.")),
+                        (2, "2×", ""),
+                        (3, "3×", ""),
+                        (4, "4×", ""),
+                    ]);
                     if let Some((w, h, _)) = source {
                         widgets::hint(ui, &format!("{}×{}  ⏵  {}×{}", w, h, (w & !1) * o.scale, (h & !1) * o.scale));
                     }
@@ -446,12 +451,57 @@ pub fn render_options(ui: &mut egui::Ui, app: &mut FfGuiApp, step: u32) {
                         ]);
                         ui.end_row();
                         widgets::grid_label(ui, tr("Aspetto", "Look"));
-                        choice(ui, &mut o.artcnn_style, &[
-                            (ArtCnnStyle::Sharp, tr("Nitido", "Sharp"), tr("Toglie il rumore e definisce i contorni.", "Removes noise and sharpens edges.")),
-                            (ArtCnnStyle::Neutral, tr("Neutro", "Neutral"), tr("Ingrandisce senza cambiare l'aspetto.", "Upscales without changing the look.")),
-                            (ArtCnnStyle::Soft, tr("Morbido", "Soft"), tr("Toglie il rumore e ammorbidisce.", "Removes noise and softens.")),
-                        ]);
+                        ui.vertical(|ui| {
+                            choice(ui, &mut o.artcnn_style, &[
+                                (ArtCnnStyle::Sharp, tr("Nitido", "Sharp"), tr("Toglie il rumore e definisce i contorni.", "Removes noise and sharpens edges.")),
+                                (ArtCnnStyle::Neutral, tr("Neutro", "Neutral"), tr("Ingrandisce senza cambiare l'aspetto.", "Upscales without changing the look.")),
+                                (ArtCnnStyle::Soft, tr("Morbido", "Soft"), tr("Toglie il rumore e ammorbidisce.", "Removes noise and softens.")),
+                            ]);
+                            if o.scale == 1 {
+                                widgets::hint(ui, tr("Dimezza l'immagine e la ricostruisce. Adatto ai video ingranditi male (4K finti); su un video già nitido può togliere dettagli fini.",
+                                    "Halves the image and rebuilds it. Suitable for badly upscaled video (fake 4K); on already sharp video it can remove fine details."));
+                            }
+                        });
                         ui.end_row();
+                    }
+                    UpscaleEngine::Nvidia if o.scale == 1 => {
+                        widgets::grid_label(ui, tr("Rifinitura", "Refine"));
+                        ui.vertical(|ui| {
+                            choice(ui, &mut o.nv_refine, &[
+                                (NvRefine::Sharpen, tr("Nitidezza", "Sharpen"), ""),
+                                (NvRefine::Clean, tr("Pulizia", "Clean"), ""),
+                                (NvRefine::Both, tr("Pulizia + Nitidezza", "Clean + Sharpen"), ""),
+                            ]);
+                            widgets::hint(ui, match o.nv_refine {
+                                NvRefine::Sharpen => tr("Per immagini morbide o 4K ricavati da video più piccoli. Oltre il 50% può rendere ruvidi i bordi e rinforzare il rumore.",
+                                    "For soft images or 4K made from smaller videos. Over 50% can make edges rough and reinforce noise."),
+                                NvRefine::Clean => tr("Per rumore e blocchi di compressione. Ammorbidisce un po'.",
+                                    "For noise and compression blocks. Softens a bit."),
+                                NvRefine::Both => tr("Prima toglie il rumore, poi definisce i bordi. Per video morbidi e rumorosi; impiega circa il doppio.",
+                                    "First removes noise, then defines edges. For soft and noisy video; takes about twice as long."),
+                            });
+                        });
+                        ui.end_row();
+                        match o.nv_refine {
+                            NvRefine::Sharpen => {
+                                widgets::grid_label(ui, tr("Intensità", "Intensity"));
+                                ui.add(egui::Slider::new(&mut o.nv_sharpen, 0..=100).suffix("%").text(tr("Nitidezza", "Sharpen")));
+                                ui.end_row();
+                            }
+                            NvRefine::Clean => {
+                                widgets::grid_label(ui, tr("Intensità", "Intensity"));
+                                ui.add(egui::Slider::new(&mut o.nv_clean, 0..=100).suffix("%").text(tr("Pulizia", "Clean")));
+                                ui.end_row();
+                            }
+                            NvRefine::Both => {
+                                widgets::grid_label(ui, tr("Forza pulizia", "Clean strength"));
+                                ui.add(egui::Slider::new(&mut o.nv_clean, 0..=100).suffix("%"));
+                                ui.end_row();
+                                widgets::grid_label(ui, tr("Forza nitidezza", "Sharpen strength"));
+                                ui.add(egui::Slider::new(&mut o.nv_sharpen, 0..=100).suffix("%"));
+                                ui.end_row();
+                            }
+                        }
                     }
                     UpscaleEngine::Nvidia => {
                         widgets::grid_label(ui, tr("Qualità", "Quality"));

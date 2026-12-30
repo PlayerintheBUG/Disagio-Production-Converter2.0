@@ -499,6 +499,7 @@ Misure su RTX 4070 SUPER, 1080p → 4K, H.265 NVENC `p3`: ArtCNN Veloce 159 fps,
 
   `start_first_working` passa al successivo se un comando fallisce **prima** di produrre fotogrammi.
 - **3× e 4×**: la rete raddoppia, quindi servono due passaggi `libplacebo`.
+- **1× (Rifinisci)**: ArtCNN dimezza l'immagine in 4:4:4, per non perdere altro colore, e la rete la riporta alla misura di partenza. NVIDIA usa i modelli Deblur 12 e Denoise 9 di `QualityLevel`, che vogliono uscita uguale all'ingresso. Il numero sceglie il modello, non la forza: quella è `Strength` (0–1). `NvRefine::Both` li esegue in fila sulla scheda (`VsrJob.passes`), prima la pulizia. Ingrandire e poi ridurre è stato misurato e scartato: cambia quasi nulla.
 - **Tracce** (`track_args`): audio copiato se il contenitore lo ammette, altrimenti AAC; sottotitoli secondo `model::subtitle_plan`; font allegati nei MKV; capitoli e metadati. Ciò che non si può conservare compare come nota nella pagina.
 - **Colori**: se il sorgente non dichiara la matrice, si scrive quella che i lettori avrebbero usato alla sua risoluzione. Senza, un video in definizione standard ingrandito cambierebbe tinta.
 - **Codifica automatica** (`resolve_codec`): `hevc_nvenc`, `hevc_qsv`, `hevc_amf`, altrimenti `libx264`. Qualità Alta/Media/Bassa da `quality::base_quality`.

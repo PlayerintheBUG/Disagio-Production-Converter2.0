@@ -927,7 +927,17 @@ pub fn render_window(ctx: &egui::Context, app: &mut FfGuiApp) {
                     }
                 }
                 CompareKind::Upscale => {
-                    ui.label(RichText::new(tr("Colori caldi: dove l'upscaling ha cambiato di più rispetto all'ingrandimento normale. Non sono errori.", "Warm colors: where upscaling changed most compared with normal scaling. These are not errors.")).small().color(Color32::GRAY));
+                    // A scala 1 il lavoro rifinisce: il termine di confronto è l'originale.
+                    let refine = matches!(&app.preview_tools.compare_source,
+                        Some(CompareSource::Upscale { job, .. }) if job.options.scale == 1);
+                    let note = if refine {
+                        tr("Colori caldi: dove la rifinitura ha cambiato di più rispetto all'originale. Non sono errori.",
+                            "Warm colors: where refining changed most compared with the original. These are not errors.")
+                    } else {
+                        tr("Colori caldi: dove l'upscaling ha cambiato di più rispetto all'ingrandimento normale. Non sono errori.",
+                            "Warm colors: where upscaling changed most compared with normal scaling. These are not errors.")
+                    };
+                    ui.label(RichText::new(note).small().color(Color32::GRAY));
                 }
             }
         });

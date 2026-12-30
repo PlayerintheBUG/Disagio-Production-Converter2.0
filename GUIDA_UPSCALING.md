@@ -87,7 +87,7 @@ Per installare a mano, apri **Installazione manuale** nella pagina e incolla i c
 ## Usarlo
 
 1. Scegli il video, oppure trascinalo nella finestra.
-2. Scegli quanto ingrandire: **2×**, **3×** o **4×**. Da Full HD a 4K è 2×.
+2. Scegli quanto ingrandire: **2×**, **3×** o **4×**. Da Full HD a 4K è 2×. Con **1× · Rifinisci** la risoluzione resta la stessa e l'immagine viene migliorata.
 3. Premi **Avvia upscaling**. Audio, sottotitoli e capitoli restano nel file. Se qualcosa non si può conservare, per esempio la copertina, la pagina lo dice prima di iniziare.
 
 ### Vedere prima come verrà
@@ -100,12 +100,23 @@ Premi **Confronta prima/dopo**: il programma ingrandisce circa 2 secondi in 5 pu
 - Cambi un'opzione? Premi **Aggiorna**: i punti restano gli stessi.
 - Con più video selezionati scegli dall'elenco quale provare. Con Video2X il confronto non c'è ancora.
 
+### Migliorare un video senza ingrandirlo
+
+Scegli **1× · Rifinisci**: un 4K resta 4K. Utile se il video è morbido, compresso male o è un «4K finto», cioè ricavato da uno più piccolo.
+
+- **NVIDIA RTX, Nitidezza**: è la più efficace sulle immagini morbide. Parti dal 50%: più su i bordi possono diventare ruvidi e il rumore risalta.
+- **NVIDIA RTX, Pulizia**: toglie rumore e blocchi di compressione, ma ammorbidisce un po'.
+- **NVIDIA RTX, Pulizia + Nitidezza**: prima toglie il rumore, poi definisce i bordi, con due intensità separate. È la scelta per i video morbidi e rumorosi, e impiega circa il doppio.
+- **ArtCNN**: dimezza l'immagine e la ricostruisce. È più discreto e adatto ai 4K finti; su un video già nitido può togliere dettagli fini.
+- Il risultato si chiama `film_rifinito.mkv`. Prova prima con **Confronta prima/dopo**: dipende molto dal video.
+- Con Video2X non c'è.
+
 ### Più video insieme
 
 Premi **Scegli più video…** o **Scegli cartella…**, oppure trascina una cartella sulla pagina. Le opzioni valgono per tutti.
 
 - I video entrano nella coda e vengono elaborati **uno alla volta**, con le opzioni che c'erano quando hai premuto **Avvia**.
-- Da una cartella si prendono anche le sottocartelle. I video che sembrano già ingranditi, come `film_x2.mkv`, vengono saltati; se li scegli a mano vengono elaborati.
+- Da una cartella si prendono anche le sottocartelle. I video che sembrano già ingranditi, come `film_x2.mkv` o `film_rifinito.mkv`, vengono saltati; se li scegli a mano vengono elaborati.
 - Ogni risultato va accanto all'originale, o nella cartella di uscita predefinita, senza coprire file esistenti.
 - Se un video dà errore gli altri proseguono: il motivo si legge nella coda. Un risultato interrotto resta con `.partial` nel nome.
 

@@ -1252,7 +1252,13 @@ fn auto_output_for(app: &FfGuiApp, input: &Path) -> PathBuf {
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "video".into());
     let suffix = match o.processor {
-        _ if app.settings.upscale.engine != UpscaleEngine::Video2x => format!("x{}", app.settings.upscale.scale),
+        _ if app.settings.upscale.engine != UpscaleEngine::Video2x => {
+            if app.settings.upscale.scale == 1 {
+                tr("rifinito", "refined").to_string()
+            } else {
+                format!("x{}", app.settings.upscale.scale)
+            }
+        }
         Processor::Rife => format!("{}xfps", o.frame_rate_mul),
         Processor::Libplacebo if o.libplacebo_size_mode == SizeMode::Resolution => {
             format!("{}p", o.height)
