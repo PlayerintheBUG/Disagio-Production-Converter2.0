@@ -1,3 +1,17 @@
+# DPC 2.0 — v1.7.0-beta.3 (30/12/2026) · rifinire senza ingrandire (versione di prova)
+
+## ✨ Novità
+- **1× · Rifinisci** nella pagina Upscaling: migliora il video e lascia la stessa risoluzione, un 4K resta 4K. Funziona anche con più video in coda e con «Confronta prima/dopo».
+- **Con NVIDIA RTX**: Nitidezza, Pulizia oppure **Pulizia + Nitidezza** insieme, con intensità da 0 a 100%.
+- **Con ArtCNN**: dimezza l'immagine e la ricostruisce, utile per i «4K finti» ricavati da video più piccoli.
+
+## 🧪 Da provare
+- Riprese vere, video HDR e Windows: finora le prove sono state fatte su Linux con immagini in movimento. Segnala eventuali problemi.
+- In 4K serve memoria video libera: chiudi giochi e programmi di montaggio.
+- Con Video2X la rifinitura non c'è.
+
+---
+
 # DPC 2.0 — v1.7.0-beta.2 (29/12/2026) · confronto prima/dopo (versione di prova)
 
 ## ✨ Novità
